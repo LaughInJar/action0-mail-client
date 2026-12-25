@@ -8,10 +8,11 @@
 import { formatSendAtMarker, type Schedule } from "../../core/schedule";
 import { MailError } from "../../core/errors";
 import {
-  attachmentOf,
+  draftAttachments,
   type Draft,
   type DraftInput,
   type OutgoingAttachment,
+  type SentDraft,
 } from "../../core/compose";
 import {
   asCursor,
@@ -399,9 +400,7 @@ export class ImapProvider implements MailProvider {
       subject: message.subject,
       html,
       text: message.body.text ?? "",
-      attachments: message.attachments.map((part) =>
-        attachmentOf(message.id, part),
-      ),
+      attachments: draftAttachments(message),
       threading: {
         ...(message.threadId === undefined
           ? {}
@@ -419,10 +418,9 @@ export class ImapProvider implements MailProvider {
   }
 
   /**
-   * Sends over SMTP (without the Bcc header), keeps a copy in Sent (with
-   * it) unless the server does that itself, and deletes the draft.
+   * Over SMTP, with a copy in Sent (unless the server keeps one). A copy
+   * that fails doesn't matter: the mail went out.
    */
-  /** Over SMTP, with a copy in Sent (unless the server keeps one). */
   async sendCalendarMail(
     mail: CalendarMail,
     signal?: AbortSignal,
@@ -449,17 +447,19 @@ export class ImapProvider implements MailProvider {
       throw this.#error(error);
     }
     if (!this.#options.savesSent)
-      await this.#append(
-        await this.#roleFolder("sent", signal),
-        ["\\Seen"],
-        message,
-      );
+      await this.#roleFolder("sent", signal)
+        .then((sent) => this.#append(sent, ["\\Seen"], message))
+        .catch(() => undefined);
   }
 
+  /**
+   * Sends over SMTP (without the Bcc header), keeps a copy in Sent (with
+   * it) unless the server does that itself, and deletes the draft.
+   */
   async sendDraft(
     draft: DraftInput & { readonly id: DraftId },
     signal?: AbortSignal,
-  ): Promise<{ readonly messageId: MessageId }> {
+  ): Promise<SentDraft> {
     const messageId = newMessageId(this.#from(draft).address);
     const date = new Date();
     const attachments = await this.#attachments(draft.attachments, signal);
@@ -481,15 +481,47 @@ export class ImapProvider implements MailProvider {
     } catch (error) {
       throw this.#error(error);
     }
+    // The server has the mail. Nothing from here on may look like it wasn't
+    // sent, or the user sends it a second time.
     let sentId: string = draft.id;
     if (!this.#options.savesSent) {
-      const sent = await this.#roleFolder("sent", signal);
-      sentId = (await this.#append(sent, ["\\Seen"], build(false))).id;
+      try {
+        const sent = await this.#roleFolder("sent", signal);
+        sentId = (await this.#append(sent, ["\\Seen"], build(false))).id;
+      } catch (error) {
+        return this.#draftAsCopy(draft.id, error, signal);
+      }
     }
     await this.#call("delete", { ids: [draft.id] }, signal).catch(
       () => undefined,
     );
     return { messageId: asMessageId(sentId) };
+  }
+
+  /**
+   * The copy in Sent failed (`cause`; no room, say): the sent mail's draft
+   * becomes the copy, as moving it needs no room. If that fails too, the
+   * draft stays and the result says that there's no copy.
+   */
+  async #draftAsCopy(
+    draftId: DraftId,
+    cause: unknown,
+    signal: AbortSignal | undefined,
+  ): Promise<SentDraft> {
+    const messageId = asMessageId(draftId);
+    try {
+      const sent = await this.#roleFolder("sent", signal);
+      await this.#call("move", { ids: [draftId], to: sent.id }, signal);
+    } catch {
+      return { messageId, copyFailed: cause };
+    }
+    // It's no draft any more; not worth a word if that doesn't work.
+    await this.#call(
+      "flags",
+      { ids: [draftId], seen: true, draft: false },
+      signal,
+    ).catch(() => undefined);
+    return { messageId };
   }
 
   /** Stores the draft with the marker: action0 sends it when it's due. */

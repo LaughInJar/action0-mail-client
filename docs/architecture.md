@@ -185,9 +185,11 @@ Right-click, a long press (`useLongPress`) or the Menu key / Shift+F10 (`isMenuK
 
 ### Drafts, sending and undo send
 
-The composer's content lives in the UI store (`ComposerSession`), never in browser storage. `useComposerEffects` (`src/ui/composer/`) saves it to the account's Drafts about 2 s after typing stops (every 30 s for drafts with more than 1 MB of files), when it closes and before sending. `createDraftSync()` (`src/data/drafts.ts`) runs one save after another per composer, remembers the draft ID across saves and keeps attachment bytes in memory so repeated saves don't download them again.
+The composer's content lives in the UI store (`ComposerSession`), never in browser storage. `useComposerEffects` (`src/ui/composer/`) saves it to the account's Drafts about 2 s after typing stops (every 30 s for drafts with more than 1 MB of files), when it closes and before sending. `createDraftSync()` (`src/data/drafts.ts`) runs one save after another per composer, remembers the draft ID across saves (IMAP's changes with every save, so the remembered one wins over the composer's) and keeps attachment bytes in memory so repeated saves don't download them again.
 
-Send saves once more, then moves the session into the send queue (`pendingSends`) for the undo-send period (a setting, default 30 s); a timer sends it, Undo takes it back into the composer, "Send now" skips the wait, and leaving the page meanwhile asks first. Changing From to another account's address moves the draft: its attachments are loaded as bytes, it's deleted in the old account and saved in the new one; a save that finishes for the old account afterwards is ignored.
+Send saves once more, then moves the session into the send queue (`pendingSends`) for the undo-send period (a setting, default 30 s); a timer sends it, Undo takes it back into the composer, "Send now" skips the wait, and leaving the page meanwhile asks first. The mail stays in the queue until it's sent: if sending fails, `SendQueueBar` says why and offers **Try again** and **Open** until it goes out or is back in the composer. Quitting the desktop app or restarting it for an update goes through `useLeave()` (`src/ui/desktop/useLeave.ts`): unsaved text is saved as a draft, and for mail in the queue the user chooses between sending it now and keeping it as a draft.
+
+Changing From to another account's address moves the draft: its attachments are loaded as bytes, it's deleted in the old account and saved in the new one; a save that finishes for the old account afterwards is ignored.
 
 ### Calendar
 

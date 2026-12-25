@@ -190,6 +190,62 @@ describe("ImapProvider", () => {
     });
   });
 
+  describe("when the copy in Sent fails after sending", () => {
+    /** The server takes no new mail into Sent (over quota), and maybe no moves. */
+    function overQuota({ moves }: { moves: boolean }) {
+      const setup = provider();
+      const { append, call } = setup.bridge;
+      const quota = new MailServerError("server", "Quota exceeded");
+      vi.spyOn(setup.bridge, "append").mockImplementation(
+        (key, request, raw) =>
+          request.mailboxId === "f:Sent"
+            ? Promise.reject(quota)
+            : append(key, request, raw),
+      );
+      vi.spyOn(setup.bridge, "call").mockImplementation((key, name, request) =>
+        name === "move" && !moves
+          ? Promise.reject(quota)
+          : call(key, name, request),
+      );
+      return setup;
+    }
+
+    it("makes the draft the copy", async () => {
+      const { imap, sent, store } = overQuota({ moves: true });
+      const { id } = await imap.saveDraft(draft);
+      const result = await imap.sendDraft({ ...draft, id });
+      expect(result).toEqual({ messageId: id });
+      expect(sent).toHaveLength(1);
+      expect(store.get(id)?.message).toMatchObject({
+        mailboxIds: ["f:Sent"],
+        draft: false,
+        flags: { seen: true },
+      });
+    });
+
+    it("says so if that fails too, but never that the mail wasn't sent", async () => {
+      const { imap, sent, store } = overQuota({ moves: false });
+      const { id } = await imap.saveDraft(draft);
+      const result = await imap.sendDraft({ ...draft, id });
+      expect(result.copyFailed).toMatchObject({ message: "Quota exceeded" });
+      expect(sent).toHaveLength(1);
+      expect(store.get(id)?.message.mailboxIds).toEqual(["f:Drafts"]);
+    });
+
+    it("doesn't matter for calendar mail", async () => {
+      const { imap, sent } = overQuota({ moves: false });
+      await imap.sendCalendarMail({
+        from: { address: me },
+        to: [{ address: "anna@example.org" }],
+        subject: "Accepted: Lunch",
+        text: "Yes",
+        html: "<p>Yes</p>",
+        attachments: [],
+      } as never);
+      expect(sent).toHaveLength(1);
+    });
+  });
+
   it("doesn't add a Sent copy when the server keeps one itself", async () => {
     const { imap, appended } = provider({}, { savesSent: true });
     const { id } = await imap.saveDraft(draft);
@@ -213,6 +269,8 @@ describe("ImapProvider", () => {
               filename: "plan.pdf",
               mimeType: "application/pdf",
               size: 10,
+              // As Gmail and others mark every file.
+              contentId: "f_abc",
             },
           ],
         }),
@@ -228,6 +286,8 @@ describe("ImapProvider", () => {
       filename: "plan.pdf",
       source: { messageId: "d1", attachmentId: "2" },
     });
+    // Not an inline image nobody sees: it stays a file when it's sent.
+    expect(saved.attachments[0]).not.toHaveProperty("contentId");
   });
 
   it("keeps signatures in the app and sends from the account's address", async () => {

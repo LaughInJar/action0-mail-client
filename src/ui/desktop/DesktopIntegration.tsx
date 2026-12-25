@@ -1,15 +1,17 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useCommands } from "../../keyboard/context";
 import type { Command } from "../../keyboard/registry";
 import { readJson, writeJson } from "../../lib/storage";
 import { usePlatform } from "../../platform/context";
 import type { AppUpdate, DesktopControls } from "../../platform/types";
 import { useUi } from "../../state/context";
+import { hasUnsentMail } from "../../state/uiStore";
 import { useT } from "../../i18n/context";
 import { browserLanguages } from "../../i18n/locale";
 import { errorMessage } from "../common/errorMessage";
 import type { ComposeActions } from "../composer/useComposeActions";
 import { applySpelling } from "../settings/spelling";
+import { useLeave } from "./useLeave";
 
 /** localStorage: the "still running in the tray" notice was shown. */
 const TRAY_NOTICE_KEY = "a0.settings.trayNoticeShown";
@@ -20,8 +22,9 @@ const UPDATE_CHECK_MS = 24 * 60 * 60 * 1000;
  * What the app does on the desktop besides the web app's job: tells the
  * shell the close-to-tray setting and the tray's texts, writes mails for
  * `mailto:` links, says once that closing keeps it in the tray, sets the
- * spelling languages (Linux), quits on Ctrl/⌘+Q, and offers updates.
- * Renders the update bar (desktop only).
+ * spelling languages (Linux), quits on Ctrl/⌘+Q or when the tray asks
+ * (never losing mail, see {@link useLeave}), and offers updates. Renders
+ * the update bar (desktop only).
  */
 export function DesktopIntegration({ compose }: { compose: ComposeActions }) {
   const platform = usePlatform();
@@ -31,6 +34,13 @@ export function DesktopIntegration({ compose }: { compose: ComposeActions }) {
   const spellLanguages = useUi((state) => state.settings.spellLanguages.join());
   const t = useT();
   const { composeFrom } = compose;
+  const unsent = useUi(hasUnsentMail);
+  const leave = useLeave();
+  const quit = useCallback(() => {
+    void leave("quit").then((ok) => {
+      if (ok) desktop?.quit();
+    });
+  }, [desktop, leave]);
 
   useEffect(() => {
     desktop?.configure({ closeToTray, texts: t.desktop.tray });
@@ -46,6 +56,23 @@ export function DesktopIntegration({ compose }: { compose: ComposeActions }) {
   }, [spelling, spellLanguages, t.locale]);
 
   useEffect(() => platform.onCompose(composeFrom), [platform, composeFrom]);
+
+  useEffect(() => {
+    if (!desktop || !unsent) return;
+    desktop.setUnsent(true);
+    return () => {
+      desktop.setUnsent(false);
+    };
+  }, [desktop, unsent]);
+
+  useEffect(
+    () =>
+      desktop?.onQuitRequest(() => {
+        desktop.setUnsent(unsent);
+        quit();
+      }),
+    [desktop, quit, unsent],
+  );
 
   useEffect(
     () =>
@@ -71,11 +98,11 @@ export function DesktopIntegration({ compose }: { compose: ComposeActions }) {
                 group: "general",
                 description: t.shortcuts.quit,
                 keys: ["ctrl+q", "meta+q"],
-                run: desktop.quit,
+                run: quit,
               },
             ]
           : [],
-      [desktop, t],
+      [desktop, quit, t],
     ),
   );
 
@@ -89,6 +116,7 @@ function UpdateBar({ desktop }: { desktop: DesktopControls }) {
     "offer",
   );
   const [failure, setFailure] = useState<string>();
+  const leave = useLeave();
   const t = useT();
   const d = t.desktop;
 
@@ -122,10 +150,17 @@ function UpdateBar({ desktop }: { desktop: DesktopControls }) {
         onClick={() => {
           setState("installing");
           setFailure(undefined);
-          update.install().catch((error: unknown) => {
-            setState("offer");
-            setFailure(d.updateFailed(errorMessage(error, t)));
-          });
+          update
+            .install(() => leave("update"))
+            .then(
+              (installed) => {
+                if (!installed) setState("offer");
+              },
+              (error: unknown) => {
+                setState("offer");
+                setFailure(d.updateFailed(errorMessage(error, t)));
+              },
+            );
         }}
         className="rounded-md bg-blue-600 px-3 py-1 font-medium text-white hover:bg-blue-700 disabled:opacity-60 pointer-coarse:min-h-11"
       >

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AccountRegistry } from "../accounts/AccountRegistry";
 import type { ComposerContent } from "../compose/session";
 import { createDemoData, DEMO_MAILBOX } from "../providers/fake/demoData";
@@ -20,7 +20,7 @@ async function setup() {
     (await provider.listMessages({ mailboxId, limit: 50 })).items.map(
       (m) => m.subject,
     );
-  return { sync, subjects };
+  return { sync, subjects, provider };
 }
 
 const content = (subject: string): ComposerContent => ({
@@ -58,5 +58,63 @@ describe("DraftSync", () => {
     void sync.save(3, DEMO_ACCOUNT.id, content("Gone"), undefined);
     await sync.discard(3, DEMO_ACCOUNT.id, undefined);
     expect(await subjects(DEMO_MAILBOX.drafts)).not.toContain("Gone");
+  });
+
+  it("uses the latest draft where every save changes its id, as over IMAP", async () => {
+    const { sync, subjects, provider } = await setup();
+    const saveDraft = provider.saveDraft.bind(provider);
+    vi.spyOn(provider, "saveDraft").mockImplementation(async (draft) => {
+      const { id, ...content } = draft;
+      const saved = await saveDraft(content);
+      if (id !== undefined) await provider.deleteDraft(id);
+      return saved;
+    });
+    const { id } = await sync.save(
+      1,
+      DEMO_ACCOUNT.id,
+      content("One"),
+      undefined,
+    );
+    const second = await sync.save(1, DEMO_ACCOUNT.id, content("Two"), id);
+    expect(second.id).not.toBe(id);
+    // The composer still has the first id, whatever it does next.
+    await sync.save(1, DEMO_ACCOUNT.id, content("Three"), id);
+    expect(await subjects(DEMO_MAILBOX.drafts)).toContain("Three");
+    expect(await subjects(DEMO_MAILBOX.drafts)).not.toContain("Two");
+    await sync.send(1, DEMO_ACCOUNT.id, content("Final"), id);
+    expect(await subjects(DEMO_MAILBOX.sent)).toContain("Final");
+    expect(await subjects(DEMO_MAILBOX.drafts)).not.toContain("Three");
+  });
+
+  it("sends the same draft when trying again after a failure", async () => {
+    const { sync, subjects, provider } = await setup();
+    vi.spyOn(provider, "sendDraft").mockRejectedValueOnce(new Error("offline"));
+    const mail = content("Once");
+    await expect(
+      sync.send(1, DEMO_ACCOUNT.id, mail, undefined),
+    ).rejects.toThrow("offline");
+    await sync.send(1, DEMO_ACCOUNT.id, mail, undefined);
+    expect(
+      (await subjects(DEMO_MAILBOX.sent)).filter((s) => s === "Once"),
+    ).toHaveLength(1);
+    expect(await subjects(DEMO_MAILBOX.drafts)).not.toContain("Once");
+  });
+
+  it("never leaves a sent scheduled mail in Drafts, where it would go out again", async () => {
+    const { sync, subjects, provider } = await setup();
+    const messageId = await sync.schedule(
+      1,
+      DEMO_ACCOUNT.id,
+      content("Report"),
+      undefined,
+      { sendAt: new Date("2026-10-18T11:59:00Z"), by: "dev1" },
+    );
+    vi.spyOn(provider, "sendDraft").mockResolvedValueOnce({
+      messageId,
+      copyFailed: new Error("Quota exceeded"),
+    });
+    const sent = await sync.sendScheduled(DEMO_ACCOUNT.id, messageId);
+    expect(sent?.copyFailed).toBeInstanceOf(Error);
+    expect(await subjects(DEMO_MAILBOX.drafts)).not.toContain("Report");
   });
 });

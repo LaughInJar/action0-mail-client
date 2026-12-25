@@ -120,7 +120,10 @@ export interface MailActions {
   /** Report spam; inside Spam: not spam (back to the Inbox). */
   readonly spam: (keys?: readonly MessageKey[], options?: ExactOption) => void;
   /** Asks for confirmation, then deletes permanently (only inside Trash or Spam). */
-  readonly requestDeleteForever: (keys?: readonly MessageKey[]) => void;
+  readonly requestDeleteForever: (
+    keys?: readonly MessageKey[],
+    options?: ExactOption,
+  ) => void;
   /** Asks for confirmation, then empties the Trash or Spam being shown. */
   readonly requestEmpty: () => void;
   /** Runs a confirmed destructive action (called by the confirmation dialog). */
@@ -268,6 +271,8 @@ export function useMailActions(): MailActions {
      * Rows → messages: a conversation stands for all its messages. In a
      * folder (folder accounts), actions that move mail take only its
      * messages in that folder, like Outlook: sent replies stay in Sent.
+     * Deleting forever does so in every account: only what's in the Trash
+     * or Spam being shown goes, never the conversation's other messages.
      */
     const expand = (
       group: Group,
@@ -280,10 +285,13 @@ export function useMailActions(): MailActions {
       const folder = source.scope;
       // Flags and labels (categories) go on every message of it.
       if (kind === "set-flags" || kind === "set-labels") return all;
-      if (folder?.kind !== "folder") return all;
+      if (folder?.kind !== "folder" && kind !== "delete-forever") return all;
       const inFolder = new Set(
         cachedSummaries(queryClient, accountId, all)
-          .filter((message) => message.mailboxIds.includes(folder.id))
+          .filter(
+            (message) =>
+              folder !== undefined && message.mailboxIds.includes(folder.id),
+          )
           .map((message) => message.id),
       );
       return all.filter((id) => inFolder.has(id));
@@ -974,20 +982,47 @@ export function useMailActions(): MailActions {
         );
       },
 
-      requestDeleteForever: (explicit) => {
+      requestDeleteForever: (explicit, { exact = false } = {}) => {
         const keys = keysOf(explicit);
         if (keys.length === 0) return;
         const group = oneAccount(keys);
         if (!group || !capabilitiesOf(group.accountId)?.deleteForever) return;
         if (!trashIn(group) && !spamIn(group)) return;
+        const { scope } = group.source;
+        const conversations = group.source.conversations && !exact;
+        // What goes is settled here, before the user confirms it: what the
+        // list shows as being here (other cached lists may be older).
+        const isHere = (message: MessageSummary) =>
+          scope !== undefined && message.mailboxIds.includes(scope.id);
+        const shown = group.ids.map((id) => ({
+          id,
+          messages: conversations
+            ? rows?.find((row) => row.key === messageKey(group.accountId, id))
+                ?.thread?.messages
+            : undefined,
+        }));
+        const ids = shown.flatMap(({ id, messages }) => {
+          if (messages) return messages.filter(isHere).map((m) => m.id);
+          return conversations ? expand(group, [id], "delete-forever") : [id];
+        });
+        if (ids.length === 0) return;
+        const others = shown.some(({ messages }) =>
+          messages?.some((message) => !isHere(message)),
+        );
         store.getState().setConfirm({
-          title: a.deleteForeverTitle(count(group.ids.length)),
-          message: a.cantBeUndone,
+          title: a.deleteForeverTitle(
+            (conversations ? count : t.common.messages)(group.ids.length),
+          ),
+          message:
+            others && scope
+              ? a.deleteForeverOnlyIn(nameOf(group.accountId, scope.id))
+              : a.cantBeUndone,
           confirmLabel: a.deleteForever,
           action: {
             kind: "delete-forever",
             accountId: group.accountId,
-            ids: group.ids,
+            ids,
+            conversations,
           },
         });
       },
@@ -1021,7 +1056,10 @@ export function useMailActions(): MailActions {
             {
               done: (what) => a.deletedForever(what),
               failure: a.couldntDelete,
+              messages: !action.conversations,
             },
+            // Exactly what the user confirmed.
+            true,
           );
           return;
         }

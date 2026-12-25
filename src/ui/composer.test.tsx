@@ -1,8 +1,9 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import type { Editor } from "@tiptap/core";
 import { describe, expect, it, vi } from "vitest";
+import { createDemoData } from "../providers/fake/demoData";
 import type { FakeMailProvider } from "../providers/fake/FakeMailProvider";
-import { demoHash, renderApp } from "../test/renderApp";
+import { demoHash, renderApp, TEST_NOW } from "../test/renderApp";
 
 const subject = (name: string) =>
   screen.findByRole("heading", { level: 1, name });
@@ -213,6 +214,33 @@ describe("replies and forwards", () => {
       ).getByText("invoice-2026-1043.pdf"),
     ).toBeInTheDocument();
     expect(field("To")).toHaveFocus();
+  });
+
+  it("forwards a file that has a Content-ID the text doesn't show", async () => {
+    const { user } = renderApp({
+      hash: demoHash("inbox", "invoice"),
+      data: () => {
+        const data = createDemoData(TEST_NOW);
+        return {
+          ...data,
+          messages: data.messages.map((message) => ({
+            ...message,
+            attachments: message.attachments.map((part) => ({
+              contentId: "f_abc",
+              ...part,
+            })),
+          })),
+        };
+      },
+    });
+    await subject("Your invoice 2026-1043");
+    await user.keyboard("f");
+    const forward = await composer("Fwd: Your invoice 2026-1043");
+    expect(
+      within(
+        within(forward).getByRole("list", { name: "Attachments" }),
+      ).getByText("invoice-2026-1043.pdf"),
+    ).toBeInTheDocument();
   });
 });
 

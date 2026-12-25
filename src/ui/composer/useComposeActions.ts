@@ -12,8 +12,8 @@ import {
 } from "../../compose/session";
 import { megabytes } from "../common/files";
 import {
-  attachmentOf,
   defaultSender,
+  draftAttachments,
   forwardSubject,
   replyFrom,
   replyRecipients,
@@ -25,7 +25,6 @@ import type { Draft } from "../../core/compose";
 import { parseMailto } from "../../core/mailto";
 import type { AccountId, DraftId, MessageRef } from "../../core/ids";
 import type { EmailAddress, Message, Sender } from "../../core/model";
-import { referencedInlineImages } from "../../data/hooks";
 import { useDraftSync, type DraftSync } from "../../data/drafts";
 import { useRoute, useRouter, useUi, useUiStore } from "../../state/context";
 import type { Route } from "../../state/router";
@@ -82,9 +81,12 @@ export interface ComposeActions {
   readonly discard: () => void;
   /** Queues the mail for sending after the undo-send period (a setting). */
   readonly send: () => void;
-  /** Takes a queued mail back into the composer (the newest, by default). */
+  /**
+   * Takes a queued mail back into the composer (by default the newest that
+   * waits out its undo period); one that's being sent stays.
+   */
   readonly undoSend: (id?: number) => void;
-  /** Sends a queued mail right away. */
+  /** Sends a queued mail right away (also one that couldn't be sent). */
   readonly sendNow: (id: number) => void;
   /**
    * Schedules the composer's mail for `sendAt` (Send later) and closes the
@@ -138,27 +140,44 @@ export function saveSession(
   );
 }
 
-/** Sends a queued mail now (when its undo period ends, or on "Send now"). */
-export function sendQueued(
+/**
+ * Sends a queued mail now (when its undo period ends, on "Send now" or
+ * "Try again"). It stays in the queue until it went out: if it can't be
+ * sent, the queue bar says why and keeps offering it. Resolves with whether
+ * it went out.
+ */
+export async function sendQueued(
   store: UiStore,
   sync: DraftSync,
   id: number,
   t: I18n,
-): void {
-  const pending = store.getState().takePendingSend(id);
-  if (!pending) return;
+): Promise<boolean> {
+  const { pendingSends, markPendingSend, takePendingSend, showToast } =
+    store.getState();
+  const pending = pendingSends.find((p) => p.id === id);
+  if (!pending || pending.state === "sending") return false;
+  markPendingSend(id, { state: "sending" });
   const { session } = pending;
-  sync.send(session.key, session.accountId, session, session.draftId).then(
-    () => {
-      store.getState().showToast({ message: t.composer.sent, tone: "info" });
-    },
-    (error: unknown) => {
-      store.getState().showToast({
-        message: t.composer.couldntSend(errorMessage(error, t)),
-        tone: "error",
-      });
-    },
-  );
+  try {
+    const { copyFailed } = await sync.send(
+      session.key,
+      session.accountId,
+      session,
+      session.draftId,
+    );
+    takePendingSend(id);
+    showToast({
+      message:
+        copyFailed === undefined
+          ? t.composer.sent
+          : t.composer.sentWithoutCopy(errorMessage(copyFailed, t)),
+      tone: "info",
+    });
+    return true;
+  } catch (error) {
+    markPendingSend(id, { state: "failed", failure: errorMessage(error, t) });
+    return false;
+  }
 }
 
 /**
@@ -501,26 +520,13 @@ export function useComposeActions(): ComposeActions {
           original,
           c.couldntForward,
           (accountId, message, _senders, from) => {
-            const inline = new Set(
-              referencedInlineImages(message).map((image) => image.id),
-            );
             open({
               accountId,
               kind: "forward",
               ...startingAs(from),
               subject: forwardSubject(message.subject),
               quote: forwardQuote(message, quoteTexts),
-              attachments: message.attachments
-                .filter(
-                  (part) => part.contentId === undefined || inline.has(part.id),
-                )
-                .map((part) => {
-                  const attachment = attachmentOf(message.id, part);
-                  if (inline.has(part.id)) return attachment;
-                  // A Content-ID that the body doesn't show makes it a file.
-                  const { contentId, ...file } = attachment;
-                  return file;
-                }),
+              attachments: draftAttachments(message),
               threading: { ...threadingFor(message), forward: true },
               focus: "to",
             });
@@ -592,9 +598,10 @@ export function useComposeActions(): ComposeActions {
         const { pendingSends, composer } = store.getState();
         const pending =
           id === undefined
-            ? pendingSends.at(-1)
+            ? pendingSends.findLast((p) => p.state === "waiting")
             : pendingSends.find((p) => p.id === id);
-        if (!pending || !store.getState().takePendingSend(pending.id)) return;
+        if (!pending || pending.state === "sending") return;
+        store.getState().takePendingSend(pending.id);
         if (composer) void saveSession(store, sync, composer, t);
         const { session } = pending;
         store.getState().openComposer({
@@ -606,7 +613,7 @@ export function useComposeActions(): ComposeActions {
       },
 
       sendNow: (id) => {
-        sendQueued(store, sync, id, t);
+        void sendQueued(store, sync, id, t);
       },
 
       sendLater: (sendAt) => {

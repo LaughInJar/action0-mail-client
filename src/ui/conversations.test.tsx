@@ -127,6 +127,64 @@ describe("conversation view", () => {
     expect(await tripRow()).toHaveTextContent(/3 messages/);
   });
 
+  /** Two of the trip's three messages in Trash, opened there. */
+  async function openTripInTrash() {
+    const app = openTrip({ hash: demoHash("inbox", "welcome") });
+    await app.provider.trash([asMessageId("trip-1"), asMessageId("trip-2")]);
+    const forever = vi.spyOn(app.provider, "deleteForever");
+    await app.user.click(
+      await screen.findByRole("treeitem", { name: /^Trash/ }),
+    );
+    await app.user.click(await tripRow());
+    await subject(/Trip to Lake Como/);
+    return { ...app, forever };
+  }
+  const deleted = (forever: { mock: { calls: unknown[][] } }) =>
+    forever.mock.calls.flatMap(([ids]) => ids as string[]).sort();
+
+  it("deletes forever only what's in Trash, and says so", async () => {
+    const { user, provider, forever } = await openTripInTrash();
+    await user.keyboard("{Shift>}{Delete}{/Shift}");
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Delete 1 conversation forever?",
+    });
+    expect(dialog).toHaveTextContent(
+      "Only what’s in Trash is deleted; other messages of the conversation stay.",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Delete forever" }),
+    );
+    await toastText("Deleted 1 conversation forever");
+    await waitFor(() => {
+      expect(deleted(forever)).toEqual(["trip-1", "trip-2"]);
+    });
+    expect(
+      (await provider.getMessage(asMessageId("trip-3"))).mailboxIds,
+    ).toContain("inbox");
+  });
+
+  it("deletes one message of a conversation forever, not the others", async () => {
+    const { user, forever } = await openTripInTrash();
+    const [first] = messageItems();
+    await user.pointer({
+      keys: "[MouseRight]",
+      target: within(first!).getByText("Anna Berger"),
+    });
+    await user.click(
+      await screen.findByRole("menuitem", { name: /^Delete forever/ }),
+    );
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Delete 1 message forever?",
+    });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Delete forever" }),
+    );
+    await toastText("Deleted 1 message forever");
+    await waitFor(() => {
+      expect(deleted(forever)).toEqual(["trip-1"]);
+    });
+  });
+
   it("stars the newest message, or unstars them all", async () => {
     const { user, provider } = openTrip();
     await subject(/Trip to Lake Como/);

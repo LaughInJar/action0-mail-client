@@ -72,7 +72,11 @@ pub async fn flags<S: Transport>(
 ) -> Result<(), MailServerError> {
     let mut add: Vec<&str> = Vec::new();
     let mut remove: Vec<&str> = Vec::new();
-    for (wanted, flag) in [(request.seen, "\\Seen"), (request.flagged, "\\Flagged")] {
+    for (wanted, flag) in [
+        (request.seen, "\\Seen"),
+        (request.flagged, "\\Flagged"),
+        (request.draft, "\\Draft"),
+    ] {
         match wanted {
             Some(true) => add.push(flag),
             Some(false) => remove.push(flag),
@@ -755,6 +759,7 @@ mod tests {
             ids: vec!["l:f:INBOX:1:5".into()],
             seen: Some(true),
             flagged: Some(false),
+            draft: None,
             add: Vec::new(),
             remove: Vec::new(),
             remove_prefix: None,

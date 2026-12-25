@@ -123,7 +123,7 @@ In the app (`src/platform/native/desktop.ts`, `src/ui/desktop/DesktopIntegration
 
 1. `UpdateBar` calls `desktop.checkForUpdate()` when the app starts and then every 24 hours (`UPDATE_CHECK_MS`). It wraps `check()` from `@tauri-apps/plugin-updater`; any error counts as "no update", so being offline stays silent.
 2. If there's a newer version, a bar says so (by version number; release notes aren't shown) with **Install** and **Later**. Nothing installs without that click.
-3. **Install** calls `downloadAndInstall()`, which verifies the signature against the built-in public key, then `relaunch()` from `@tauri-apps/plugin-process`. If it fails, the bar shows the error and offers Install again.
+3. **Install** calls `download()`, which verifies the signature against the built-in public key, then asks about mail that isn't sent yet (`useLeave()`; cancelling brings the bar back), then calls `install()` (on Windows this ends the app) and `relaunch()` from `@tauri-apps/plugin-process`. If it fails, the bar shows the error and offers Install again.
 4. Settings → App shows the running version and has **Check for updates** (`src/ui/settings/DesktopSettings.tsx`), which goes through the same steps.
 
 The capabilities `updater:default` and `process:allow-restart` (`src-tauri/capabilities/desktop.json`) allow exactly this.

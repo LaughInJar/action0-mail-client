@@ -401,8 +401,14 @@ interface CustomToggle {
   readonly test: string;
   /** From the end of the test (or the comment) to the end. */
   readonly after: string;
-  /** How it's switched off: `if false # …`, `if allof (false, …)`, or a bare `if false` (can't be switched on). */
-  readonly form: "on" | "comment" | "allof" | "bare";
+  /**
+   * How it's switched off: `if false # …`, `if allof (false, …)`, `if false
+   * { … }` around a whole if/elsif/else (`test` is the rule inside), or a
+   * bare `if false` (can't be switched on).
+   */
+  readonly form: "on" | "comment" | "allof" | "wrapped" | "bare";
+  /** It has `elsif` or `else`: those would run if only its test were false. */
+  readonly chained: boolean;
 }
 
 /** A piece of a script with its exact text. */
@@ -544,7 +550,14 @@ export function parseScript(
         rule: { ...read.rule, ...(name ? { name } : {}) },
       });
     } else {
-      const toggle = customToggle(command, source, comments, head, last.end);
+      const toggle = customToggle(
+        command,
+        source,
+        comments,
+        head,
+        last.end,
+        chained,
+      );
       chunks.push({
         kind: "custom",
         text: chunkText,
@@ -1001,6 +1014,7 @@ function customToggle(
   comments: readonly Comment[],
   head: string,
   end: number,
+  chained: boolean,
 ): CustomToggle {
   const [test] = command.tests;
   const before =
@@ -1011,8 +1025,20 @@ function customToggle(
       test: "",
       after: source.slice(command.start, end),
       form: "bare",
+      chained,
     };
   if (test.name === "false" && test.args.length === 0) {
+    const inside = chained
+      ? undefined
+      : wrappedChain(command, source.slice(test.end, end));
+    if (inside !== undefined)
+      return {
+        before: head,
+        test: inside,
+        after: "",
+        form: "wrapped",
+        chained,
+      };
     const comment = comments.find(
       (c) =>
         c.start >= test.end && /^[ \t]*$/.test(source.slice(test.end, c.start)),
@@ -1023,12 +1049,14 @@ function customToggle(
         test: comment.text.slice(1).trim(),
         after: source.slice(comment.end, end),
         form: "comment",
+        chained,
       };
     return {
       before,
       test: "",
       after: source.slice(test.end, end),
       form: "bare",
+      chained,
     };
   }
   const [first, inner] = test.tests;
@@ -1044,13 +1072,33 @@ function customToggle(
       test: source.slice(inner.start, inner.end),
       after: source.slice(test.end, end),
       form: "allof",
+      chained,
     };
   return {
     before,
     test: source.slice(test.start, test.end),
     after: source.slice(test.end, end),
     form: "on",
+    chained,
   };
+}
+
+/**
+ * The if/elsif/else that is all an `if false { … }` holds (how a rule with
+ * other branches is switched off); `rest` is what follows its test.
+ */
+function wrappedChain(command: Command, rest: string): string | undefined {
+  const [first, ...others] = command.block ?? [];
+  if (
+    first?.name !== "if" ||
+    others.length === 0 ||
+    !others.every(({ name }) => name === "elsif" || name === "else")
+  )
+    return undefined;
+  const inside = /^\s*\{([\s\S]*)\}$/.exec(rest)?.[1]?.trim();
+  // Nothing else in there, like a comment, that would get lost.
+  const length = (others.at(-1)?.end ?? first.end) - first.start;
+  return inside?.length === length ? inside : undefined;
 }
 
 /**
@@ -1065,6 +1113,12 @@ export function toggledCustom(
   const { before, test, after, form } = chunk.toggle;
   if (enabled === (form === "on")) return chunk.text;
   if (form === "bare") return undefined;
+  if (form === "wrapped") return before + test;
+  if (!enabled && chunk.toggle.chained) {
+    // With only its test false, its elsif and else would run for every mail.
+    const marker = chunk.text.slice(0, -chunk.code.length);
+    return `${marker}if false${eol}{${eol}${chunk.code}${eol}}`;
+  }
   const ifAt = before.lastIndexOf("if");
   const head = before.slice(0, ifAt) + "if ";
   if (enabled) {

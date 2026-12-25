@@ -118,6 +118,7 @@ pub fn run() {
             shell::shell_info,
             shell::shell_print,
             shell::shell_quit,
+            shell::shell_set_unsent,
             shell::shell_default_mail_app,
             shell::shell_open_file,
             spelling::spelling_dictionaries,

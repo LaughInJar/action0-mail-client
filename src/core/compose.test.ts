@@ -2,13 +2,14 @@
 import { describe, expect, it } from "vitest";
 import {
   defaultSender,
+  draftAttachments,
   forwardSubject,
   replyFrom,
   replyRecipients,
   replySubject,
   threadingFor,
 } from "./compose";
-import { asMessageId, asThreadId } from "./ids";
+import { asAttachmentId, asMessageId, asThreadId } from "./ids";
 import type { EmailAddress, Message, Sender } from "./model";
 
 const ME = "me@example.com";
@@ -173,5 +174,49 @@ describe("replyFrom", () => {
         { catchAll: ["family.example"] },
       )?.address,
     ).toBe("me@example.com");
+  });
+});
+
+describe("a message's parts in a draft made from it", () => {
+  const part = (id: string, contentId?: string) => ({
+    id: asAttachmentId(id),
+    filename: `${id}.png`,
+    mimeType: "image/png",
+    size: 3,
+    ...(contentId === undefined ? {} : { contentId }),
+  });
+
+  it("are inline only if the text shows them; a Content-ID alone means nothing", () => {
+    const parts = draftAttachments({
+      id: asMessageId("m1"),
+      body: {
+        html: '<img src="cid:logo@x"><img src="cid:a%2Bb%40x">',
+      },
+      attachments: [
+        part("logo", "logo@x"),
+        part("encoded", "a+b@x"),
+        part("offer", "f_abc"),
+        part("plain"),
+      ],
+    });
+    expect(parts.map((p) => [p.filename, p.contentId])).toEqual([
+      ["logo.png", "logo@x"],
+      ["encoded.png", "a+b@x"],
+      ["offer.png", undefined],
+      ["plain.png", undefined],
+    ]);
+    expect(parts[2]?.source).toEqual({
+      messageId: "m1",
+      attachmentId: "offer",
+    });
+  });
+
+  it("are files in a mail without HTML", () => {
+    const [file] = draftAttachments({
+      id: asMessageId("m1"),
+      body: { text: "cid:f_abc" },
+      attachments: [part("offer", "f_abc")],
+    });
+    expect(file).not.toHaveProperty("contentId");
   });
 });

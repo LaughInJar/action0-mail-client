@@ -5,6 +5,7 @@
 import { isValidAddress } from "../core/addresses";
 import {
   fromAddress,
+  showsPart,
   type DraftInput,
   type OutgoingAttachment,
   type Threading,
@@ -152,8 +153,7 @@ function sentAttachments(
   html: string,
 ): OutgoingAttachment[] {
   return content.attachments.filter(
-    (part) =>
-      part.contentId === undefined || html.includes(`cid:${part.contentId}`),
+    (part) => part.contentId === undefined || showsPart(html, part.contentId),
   );
 }
 

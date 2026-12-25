@@ -572,6 +572,22 @@ describe("GraphProvider drafts", () => {
     expect(graph.requests("POST", /\/send$/)[0]?.body).toBeUndefined();
   });
 
+  it("keeps a OneDrive link in a draft that action0 can't show", async () => {
+    const { graph, provider } = setup();
+    const notes = file("notes.txt", "notes");
+    const saved = await provider.saveDraft({ ...base, attachments: [notes] });
+    const draft = graph.messages.find((m) => m.id === saved.id);
+    draft?.attachments?.push({
+      "@odata.type": "#microsoft.graph.referenceAttachment",
+      id: "link-1",
+      name: "Budget.xlsx",
+    });
+    await provider.saveDraft({ ...base, id: saved.id, attachments: [] });
+    expect(draft?.attachments?.map((a) => a.name)).toEqual(["Budget.xlsx"]);
+    await provider.sendDraft({ ...base, id: saved.id });
+    expect(draft?.attachments?.map((a) => a.name)).toEqual(["Budget.xlsx"]);
+  });
+
   it("sends from another address with its Reply-To, and says when Outlook refuses it", async () => {
     const { graph, provider } = setup();
     const alias = {

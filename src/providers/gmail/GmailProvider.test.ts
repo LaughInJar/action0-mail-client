@@ -915,6 +915,8 @@ describe("GmailProvider drafts and sending", () => {
               attachmentId: "att9",
               size: 10,
               partId: "1",
+              // Gmail gives every file one.
+              headers: [{ name: "Content-ID", value: "<f_abc>" }],
             }),
           ]),
         });
@@ -964,6 +966,8 @@ describe("GmailProvider drafts and sending", () => {
         filename: "x.pdf",
       }),
     ]);
+    // Not an inline image nobody sees: it stays a file when it's sent.
+    expect(loaded.attachments[0]).not.toHaveProperty("contentId");
 
     await gmail.deleteDraft(asDraftId("d1"));
     expect(deleted).toBe(true);

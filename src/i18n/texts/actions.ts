@@ -49,6 +49,8 @@ const en = {
   couldntNotSpam: "Couldn’t mark as not spam",
   deleteForeverTitle: (what: string) => `Delete ${what} forever?`,
   cantBeUndone: "This can’t be undone.",
+  deleteForeverOnlyIn: (where: string) =>
+    `Only what’s in ${where} is deleted; other messages of the conversation stay. This can’t be undone.`,
   deleteForever: "Delete forever",
   deletedForever: (what: string) => `Deleted ${what} forever`,
   couldntDelete: "Couldn’t delete",
@@ -130,6 +132,8 @@ const de: typeof en = {
   couldntNotSpam: "Markieren als „Kein Spam“ fehlgeschlagen",
   deleteForeverTitle: (what) => `${what} endgültig löschen?`,
   cantBeUndone: "Das lässt sich nicht rückgängig machen.",
+  deleteForeverOnlyIn: (where) =>
+    `Gelöscht wird nur, was in „${where}“ liegt; andere Nachrichten der Konversation bleiben. Das lässt sich nicht rückgängig machen.`,
   deleteForever: "Endgültig löschen",
   deletedForever: (what) => `${what} endgültig gelöscht`,
   couldntDelete: "Löschen fehlgeschlagen",

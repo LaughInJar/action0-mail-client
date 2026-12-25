@@ -162,6 +162,8 @@ export interface ImapCalls {
       readonly ids: readonly string[];
       readonly seen?: boolean;
       readonly flagged?: boolean;
+      /** Marked as a draft (`\Draft`). */
+      readonly draft?: boolean;
       /** Keywords to set and to clear (Snooze's). */
       readonly add?: readonly string[];
       readonly remove?: readonly string[];

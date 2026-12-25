@@ -80,7 +80,10 @@ export interface ConfirmState {
     | {
         readonly kind: "delete-forever";
         readonly accountId: AccountId;
+        /** Exactly the messages to delete (conversations already expanded). */
         readonly ids: readonly MessageId[];
+        /** The user deletes conversations: messages count them, not mails. */
+        readonly conversations: boolean;
       }
     | {
         readonly kind: "empty";
@@ -255,12 +258,31 @@ export interface ContactImportState {
   readonly list: string;
 }
 
-/** A sent mail waiting out its undo period. */
+/**
+ * A mail on its way out: it waits out its undo period, is being sent, or
+ * couldn't be sent. It leaves the queue only once it went out or the user
+ * took it back into the composer, so its content is never lost.
+ */
 export interface PendingSend {
   readonly id: number;
   readonly session: ComposerSession;
   readonly queuedAt: number;
   readonly sendAt: number;
+  readonly state: "waiting" | "sending" | "failed";
+  /** Why it couldn't be sent (`failed`). */
+  readonly failure?: string;
+}
+
+/** Whether leaving now would lose mail: one that didn't go out yet, or unsaved text. */
+export function hasUnsentMail({
+  composer,
+  pendingSends,
+}: Pick<UiState, "composer" | "pendingSends">): boolean {
+  return (
+    pendingSends.length > 0 ||
+    (composer !== null &&
+      (composer.saving || composer.revision > composer.savedRevision))
+  );
 }
 
 /** UI state that isn't server data and isn't in the URL. */
@@ -307,7 +329,7 @@ export interface UiState extends selection.SelectionState {
   readonly addAccountOpen: boolean;
   /** The open composer. */
   readonly composer: ComposerSession | null;
-  /** Sent mails within their undo period, oldest first. */
+  /** Mails on their way out, oldest first. */
   readonly pendingSends: readonly PendingSend[];
   /** Messages whose list the user left in this session. Session only. */
   readonly unsubscribed: ReadonlySet<MessageId>;
@@ -423,7 +445,12 @@ export interface UiActions {
    * Send now) like {@link queueSend}: Undo opens it in the composer.
    */
   readonly queueDraft: (init: ComposerInit, delayMs: number) => PendingSend;
-  /** Removes a pending send (sent, failed or undone) and returns it. */
+  /** Records that a queued mail is being sent, or why it couldn't be. */
+  readonly markPendingSend: (
+    id: number,
+    result: { state: "sending" } | { state: "failed"; failure: string },
+  ) => void;
+  /** Removes a pending send (sent or undone) and returns it. */
   readonly takePendingSend: (id: number) => PendingSend | undefined;
   readonly markUnsubscribed: (id: MessageId) => void;
   readonly setContextMenu: (menu: ContextMenuState | null) => void;
@@ -784,6 +811,7 @@ export function createUiStore(storage: Storage | undefined): UiStore {
               session: composer,
               queuedAt: now,
               sendAt: now + delayMs,
+              state: "waiting",
             };
             set({ composer: null, pendingSends: [...pendingSends, pending] });
             return pending;
@@ -795,9 +823,19 @@ export function createUiStore(storage: Storage | undefined): UiStore {
               session: newSession(init),
               queuedAt: now,
               sendAt: now + delayMs,
+              state: "waiting",
             };
             set((s) => ({ pendingSends: [...s.pendingSends, pending] }));
             return pending;
+          },
+          markPendingSend: (id, result) => {
+            set((s) => ({
+              pendingSends: s.pendingSends.map((pending) => {
+                if (pending.id !== id) return pending;
+                const { failure: _failure, ...rest } = pending;
+                return { ...rest, ...result };
+              }),
+            }));
           },
           takePendingSend: (id) => {
             const pending = get().pendingSends.find((p) => p.id === id);

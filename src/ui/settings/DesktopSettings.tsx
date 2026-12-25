@@ -7,6 +7,7 @@ import type {
 import { useUi } from "../../state/context";
 import { useT } from "../../i18n/context";
 import { errorMessage } from "../common/errorMessage";
+import { useLeave } from "../desktop/useLeave";
 import { ChoiceGroup, SettingsSection } from "./controls";
 
 const BUTTON =
@@ -25,6 +26,7 @@ export function DesktopSettings({
 }) {
   const t = useT();
   const d = t.desktop;
+  const leave = useLeave();
   const closeToTray = useUi((state) => state.settings.closeToTray);
   const update = useUi((state) => state.updateSettings);
   const [autostart, setAutostart] = useState<boolean>();
@@ -136,12 +138,20 @@ export function DesktopSettings({
               if (updates.kind === "found") {
                 const found = updates.update;
                 setUpdates({ kind: "installing" });
-                found.install().catch((error: unknown) => {
-                  setUpdates({
-                    kind: "failed",
-                    message: d.updateFailed(errorMessage(error, t)),
-                  });
-                });
+                found
+                  .install(() => leave("update"))
+                  .then(
+                    (installed) => {
+                      if (!installed)
+                        setUpdates({ kind: "found", update: found });
+                    },
+                    (error: unknown) => {
+                      setUpdates({
+                        kind: "failed",
+                        message: d.updateFailed(errorMessage(error, t)),
+                      });
+                    },
+                  );
                 return;
               }
               setUpdates({ kind: "checking" });

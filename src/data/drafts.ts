@@ -9,7 +9,7 @@ import { useMemo } from "react";
 import { useAccountRegistry } from "../accounts/context";
 import type { AccountRegistry } from "../accounts/AccountRegistry";
 import { draftInputOf, type ComposerContent } from "../compose/session";
-import type { Draft, OutgoingAttachment } from "../core/compose";
+import type { Draft, OutgoingAttachment, SentDraft } from "../core/compose";
 import type { Schedule } from "../core/schedule";
 import { isMailError, MailError } from "../core/errors";
 import type { AccountId, DraftId, MessageId } from "../core/ids";
@@ -46,7 +46,7 @@ export interface DraftSync {
     accountId: AccountId,
     content: ComposerContent,
     draftId: DraftId | undefined,
-  ) => Promise<MessageId>;
+  ) => Promise<SentDraft>;
   /**
    * Saves the final content and schedules it (Send later). Resolves with
    * the scheduled message's id.
@@ -92,7 +92,7 @@ export interface DraftSync {
     accountId: AccountId,
     messageId: MessageId,
     skip?: (draftId: DraftId) => boolean,
-  ) => Promise<MessageId | undefined>;
+  ) => Promise<SentDraft | undefined>;
   /** Deletes the composer's draft, if it has one. */
   readonly discard: (
     key: number,
@@ -153,9 +153,10 @@ export function createDraftSync(
     const previous = chains.get(key) ?? Promise.resolve();
     const next = previous.catch(() => undefined).then(task);
     chains.set(key, next);
-    void next.finally(() => {
+    const done = () => {
       if (chains.get(key) === next) chains.delete(key);
-    });
+    };
+    next.then(done, done);
     return next;
   };
 
@@ -230,6 +231,30 @@ export function createDraftSync(
     });
   };
 
+  /**
+   * The draft a composer works on: the one it saved last (a draft's id can
+   * change with every save, as IMAP's do), else the one it was opened with.
+   */
+  const currentDraft = (key: number, openedWith: DraftId | undefined) =>
+    saved.get(key)?.id ?? openedWith;
+
+  /**
+   * The draft to send or schedule. A new one is remembered right away, so
+   * that trying again after a failure doesn't make another.
+   */
+  const ensureDraft = async (
+    key: number,
+    provider: MailProvider,
+    content: ComposerContent,
+    openedWith: DraftId | undefined,
+  ): Promise<DraftId> => {
+    const id = currentDraft(key, openedWith);
+    if (id !== undefined) return id;
+    const created = await provider.saveDraft(draftInputOf(content));
+    saved.set(key, created);
+    return created.id;
+  };
+
   /** Takes a draft's old message out of cached lists right away. */
   const dropRow = (accountId: AccountId, messageId: MessageId) => {
     queryClient.setQueriesData<MessageListData>(
@@ -275,7 +300,7 @@ export function createDraftSync(
   return {
     save: (key, accountId, content, draftId) =>
       queue(key, async () => {
-        const id = draftId ?? saved.get(key)?.id;
+        const id = currentDraft(key, draftId);
         const ready = await prepared(accountId, content);
         const result = await providerOf(accountId).saveDraft(
           draftInputOf(ready, id),
@@ -289,25 +314,23 @@ export function createDraftSync(
       queue(key, async () => {
         const provider = providerOf(accountId);
         const ready = await prepared(accountId, content);
-        let id = draftId ?? saved.get(key)?.id;
-        id ??= (await provider.saveDraft(draftInputOf(ready))).id;
+        const id = await ensureDraft(key, provider, ready, draftId);
         const previous = saved.get(key);
-        const { messageId } = await provider.sendDraft({
+        const sent = await provider.sendDraft({
           ...draftInputOf(ready, id),
           id,
         });
         saved.delete(key);
         if (previous) dropRow(accountId, previous.messageId);
         refresh(accountId, true);
-        return messageId;
+        return sent;
       }),
 
     schedule: (key, accountId, content, draftId, schedule) =>
       queue(key, async () => {
         const provider = providerOf(accountId);
         const ready = await prepared(accountId, content);
-        let id = draftId ?? saved.get(key)?.id;
-        id ??= (await provider.saveDraft(draftInputOf(ready))).id;
+        const id = await ensureDraft(key, provider, ready, draftId);
         const previous = saved.get(key);
         const { messageId } = await provider.scheduleDraft(
           { ...draftInputOf(ready, id), id },
@@ -370,10 +393,13 @@ export function createDraftSync(
       // Changed meanwhile (saved again): that version decides.
       if (draft.messageId !== messageId || !draft.schedule) return undefined;
       const { schedule: _schedule, ...content } = draft;
-      const { messageId: sent } = await provider.sendDraft({
+      const sent = await provider.sendDraft({
         ...content,
         attachments: await loadParts(accountId, content.attachments),
       });
+      // Left in Drafts it would still be due, and go out a second time.
+      if (sent.copyFailed !== undefined)
+        await provider.deleteDraft(id).catch(() => undefined);
       dropRow(accountId, messageId);
       refresh(accountId, true);
       return sent;
@@ -381,7 +407,7 @@ export function createDraftSync(
 
     discard: (key, accountId, draftId) =>
       queue(key, async () => {
-        const id = draftId ?? saved.get(key)?.id;
+        const id = currentDraft(key, draftId);
         const previous = saved.get(key);
         saved.delete(key);
         if (previous) dropRow(accountId, previous.messageId);

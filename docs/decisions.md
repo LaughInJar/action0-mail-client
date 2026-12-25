@@ -87,7 +87,7 @@ Why action0 is built the way it is. Each entry gives the context, the decision, 
 
 **Why.** One row per message behaves the same for every provider, including IMAP, which has no conversations. Conversations came later, on top, using each provider's own grouping (Gmail threads, Outlook's conversation ID).
 
-**Trade-offs.** Actions on a conversation need rules: flags and labels go on all its messages; moves in folder accounts only take its messages in the current folder (like Outlook), so sent replies stay in Sent Items.
+**Trade-offs.** Actions on a conversation need rules: flags and labels go on all its messages; moves in folder accounts only take its messages in the current folder (like Outlook), so sent replies stay in Sent Items. Deleting forever only takes what's in the Trash or Spam being shown, in every account.
 
 ## Translations without a library
 

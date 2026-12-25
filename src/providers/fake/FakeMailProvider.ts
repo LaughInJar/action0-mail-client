@@ -1,4 +1,10 @@
-import { attachmentOf, type Draft, type DraftInput } from "../../core/compose";
+import {
+  attachmentOf,
+  draftAttachments,
+  type Draft,
+  type DraftInput,
+  type SentDraft,
+} from "../../core/compose";
 import { MailError } from "../../core/errors";
 import {
   asAttachmentId,
@@ -700,9 +706,7 @@ export class FakeMailProvider implements MailProvider {
       id,
       messageId: message.id,
       // The parts now belong to the draft's own message.
-      attachments: message.attachments.map((part) =>
-        attachmentOf(message.id, part),
-      ),
+      attachments: draftAttachments(message),
     };
   }
 
@@ -718,7 +722,7 @@ export class FakeMailProvider implements MailProvider {
   async sendDraft(
     draft: DraftInput & { readonly id: DraftId },
     signal?: AbortSignal,
-  ): Promise<{ readonly messageId: MessageId }> {
+  ): Promise<SentDraft> {
     await this.#refuseIfFailing(signal);
     const saved = this.#drafts.get(draft.id);
     if (!saved)
