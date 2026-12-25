@@ -104,7 +104,7 @@ describe("the native CalDAV bridge", () => {
       ),
     );
     const error: unknown = await bridge
-      .connect({ urls: ["https://x/"], login: { sameAsMail: true } })
+      .connect({ url: "https://x/", login: { sameAsMail: true } })
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(MailServerError);
     expect(error).toMatchObject({ kind: "untrusted", server: "caldav" });

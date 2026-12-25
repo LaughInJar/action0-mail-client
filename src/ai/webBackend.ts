@@ -81,6 +81,8 @@ export function createWebAiBackend(options: WebAiBackendOptions): AiBackend {
         ...(signal ? { signal } : {}),
         referrerPolicy: "no-referrer",
         credentials: "omit",
+        // Following one would take the key and the mail to another server.
+        redirect: "error",
       });
     },
     saveKey,

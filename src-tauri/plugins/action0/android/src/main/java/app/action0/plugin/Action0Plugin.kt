@@ -4,6 +4,7 @@ import android.Manifest
 import android.accounts.Account
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -236,6 +237,21 @@ class Action0Plugin(private val activity: Activity) : Plugin(activity) {
     trigger("incoming", event)
   }
 
+  /**
+   * Whether a shared file is really another app's. action0 opens it with
+   * its own rights, so an app could otherwise name one of action0's private
+   * files (`file:` addresses, or action0's own provider) and have it
+   * attached to a mail.
+   */
+  private fun fromAnotherApp(uri: Uri): Boolean {
+    if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
+    // Authorities can name a user of the phone: "0@app.example.files".
+    val authority = uri.authority?.substringAfterLast('@') ?: return false
+    val provider = activity.packageManager.resolveContentProvider(authority, 0)
+    // Android hides most other apps' providers (null), but never action0's own.
+    return provider?.packageName != activity.packageName
+  }
+
   /** What another app shared: text, a subject, addresses, files (copied into the cache). */
   private fun shared(intent: Intent): JSObject {
     val uris = mutableListOf<Uri>()
@@ -248,7 +264,7 @@ class Action0Plugin(private val activity: Activity) : Plugin(activity) {
     }
     val files = JSArray()
     val folder = File(activity.cacheDir, "shared/${UUID.randomUUID()}").apply { mkdirs() }
-    for (uri in uris) {
+    for (uri in uris.filter(::fromAnotherApp)) {
       try {
         val name = displayName(uri) ?: "file"
         val file = File(folder, name.replace('/', '_'))

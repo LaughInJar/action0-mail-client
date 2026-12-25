@@ -13,6 +13,8 @@ import {
 import type { AccountHandle } from "../../accounts/types";
 import { useCalendarServers } from "../../data/calendarServers";
 import { useT, type I18n } from "../../i18n/context";
+import { ConnectQuestionStep } from "../calendar/ConnectQuestionStep";
+import { hostOf, useCalendarConnect } from "../calendar/useCalendarConnect";
 import {
   CertificateStep,
   ErrorNote,
@@ -199,10 +201,10 @@ export function MailServerFlow({
 }
 
 /**
- * After the mail: the account's calendar server is looked for (with the
- * mail login), and if one answers, the user decides whether its calendars
- * show. Nothing found, or a server that wants more: done (they can be set
- * up later in the calendar).
+ * After the mail: the account's calendar server is looked for, without
+ * signing in anywhere. If one is found, the user decides whether its
+ * calendars show, and only then the mail login goes there. Nothing found:
+ * done (they can be set up later in the calendar).
  */
 function CalendarStep({
   titleId,
@@ -217,10 +219,8 @@ function CalendarStep({
   const c = t.calendar.calendarStep;
   const sources = useCalendarServers();
   const mailServers = useMailServerAccounts();
-  const [found, setFound] = useState<{
-    readonly host: string;
-    readonly contacts: boolean;
-  }>();
+  /** The server's address, once it's found. */
+  const [url, setUrl] = useState<string>();
   const done = useRef(false);
   const finish = useRef(onDone);
   useEffect(() => {
@@ -228,94 +228,80 @@ function CalendarStep({
   });
   const key = handle.account.id;
 
+  const end = async () => {
+    if (done.current) return;
+    done.current = true;
+    await finish.current();
+  };
+  const { connect, busy, error, question, agree, decline } = useCalendarConnect(
+    async (info) => {
+      // Skipped while it connected: not wanted.
+      if (done.current) await sources?.servers.remove(info.key);
+      else await end();
+    },
+  );
+
   useEffect(() => {
     if (!sources) return;
-    const run = { skipped: false };
+    const run = { cancelled: false };
     void (async () => {
-      try {
-        const info = await mailServers?.info(key);
-        const candidates = await sources.servers.discover(
-          handle.account.email,
-          info?.settings.imap.host,
-        );
-        if (candidates.length === 0) throw new Error("none");
-        const server = await sources.servers.connect({
-          key,
-          urls: candidates.map((candidate) => candidate.url),
-          login: { sameAsMail: true },
-        });
-        // Skipped meanwhile: not wanted.
-        if (run.skipped || done.current) {
-          await sources.servers.remove(key);
-          return;
-        }
-        setFound({
-          host: new URL(server.home).host,
-          contacts: server.contacts !== undefined,
-        });
-      } catch {
-        if (!run.skipped && !done.current) {
-          done.current = true;
-          await finish.current();
-        }
+      const info = await mailServers?.info(key).catch(() => undefined);
+      const found = await sources.servers
+        .discover(handle.account.email, info?.settings.imap.host)
+        .catch(() => undefined);
+      if (run.cancelled || done.current) return;
+      if (found) setUrl(found.url);
+      else {
+        done.current = true;
+        await finish.current();
       }
     })();
     return () => {
-      run.skipped = true;
+      run.cancelled = true;
     };
   }, [sources, mailServers, key, handle.account.email]);
 
-  const end = async (keep: boolean) => {
-    if (done.current) return;
-    done.current = true;
-    if (!keep) await sources?.servers.remove(key).catch(() => undefined);
-    await finish.current();
-  };
-
+  if (question)
+    return (
+      <ConnectQuestionStep
+        titleId={titleId}
+        question={question}
+        busy={busy}
+        onAgree={agree}
+        onDecline={decline}
+      />
+    );
   return (
     <StepFrame titleId={titleId} title={handle.account.email}>
-      {found === undefined ? (
-        <>
-          <p className="text-sm text-zinc-600 dark:text-zinc-400" role="status">
-            {c.looking}
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              void end(false);
-            }}
-            className={SECONDARY_BUTTON}
-          >
-            {c.notNow}
-          </button>
-        </>
+      {url === undefined ? (
+        <p className="text-sm text-zinc-600 dark:text-zinc-400" role="status">
+          {c.looking}
+        </p>
       ) : (
         <>
-          <p className="text-sm">
-            {found.contacts
-              ? c.foundWithContacts(found.host)
-              : c.found(found.host)}
-          </p>
+          <p className="text-sm">{c.found(hostOf(url))}</p>
+          <ErrorNote message={error} />
           <button
             type="button"
+            disabled={busy}
             onClick={() => {
-              void end(true);
+              void connect({ key, url, login: { sameAsMail: true } });
             }}
             className={PRIMARY_BUTTON}
           >
-            {c.show}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              void end(false);
-            }}
-            className={SECONDARY_BUTTON}
-          >
-            {c.notNow}
+            {busy ? t.calendar.server.connecting : c.show}
           </button>
         </>
       )}
+      <button
+        type="button"
+        onClick={() => {
+          void end();
+        }}
+        className={SECONDARY_BUTTON}
+      >
+        {c.notNow}
+      </button>
     </StepFrame>
   );
 }
@@ -750,6 +736,7 @@ function errorText(
       case "tooBig":
       case "rejected":
       case "changed":
+      case "elsewhere":
       case "server":
         return e.server(failure.message);
     }

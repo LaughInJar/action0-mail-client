@@ -37,6 +37,10 @@ pub enum ErrorKind {
     /// The filters were changed elsewhere since they were read.
     #[serde(rename = "changed")]
     Changed,
+    /// The calendar server leads to another domain (`host`): the login goes
+    /// there only if the user agrees.
+    #[serde(rename = "elsewhere")]
+    Elsewhere,
     /// The server answered NO or BAD (or something else unexpected).
     #[serde(rename = "server")]
     Server,
@@ -71,7 +75,7 @@ pub struct MailServerCertificate {
     pub server: ServerRole,
 }
 
-/// A failed call, as the UI gets it: `{kind, message, server?, certificate?}`.
+/// A failed call, as the UI gets it: `{kind, message, server?, certificate?, host?}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, thiserror::Error)]
 #[serde(rename_all = "camelCase")]
 #[error("{kind:?}: {message}")]
@@ -82,6 +86,9 @@ pub struct MailServerError {
     pub server: Option<ServerRole>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub certificate: Option<Box<MailServerCertificate>>,
+    /// Where [`ErrorKind::Elsewhere`] leads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 impl MailServerError {
@@ -91,6 +98,7 @@ impl MailServerError {
             message: message.into(),
             server: None,
             certificate: None,
+            host: None,
         }
     }
 

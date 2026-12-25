@@ -10,7 +10,7 @@ const SCOPE = "https://www.googleapis.com/auth/gmail.modify";
 const NOW = 1_000_000;
 
 type Outcome =
-  | { kind: "token"; scope?: string; expiresIn?: number }
+  | { kind: "token"; scope?: string; expiresIn?: number; email?: string }
   | {
       kind: "error";
       type: "popup_closed" | "popup_failed_to_open" | "unknown";
@@ -22,6 +22,8 @@ function fakeGis(outcomes: Outcome[]) {
   /** The scope of each token request. */
   const scopes: string[] = [];
   const revoked: string[] = [];
+  /** Whose token each one is. */
+  const owners = new Map<string, string>();
   let issued = 0;
   const oauth2 = {
     initTokenClient: (config: google.accounts.oauth2.TokenClientConfig) => ({
@@ -41,6 +43,7 @@ function fakeGis(outcomes: Outcome[]) {
             return;
           }
           issued++;
+          owners.set(`token-${issued}`, outcome.email ?? "jane@example.com");
           config.callback({
             access_token: `token-${issued}`,
             expires_in: String(outcome.expiresIn ?? 3599),
@@ -58,7 +61,7 @@ function fakeGis(outcomes: Outcome[]) {
       done();
     },
   } as unknown as GoogleOAuth2;
-  return { oauth2, requests, scopes, revoked };
+  return { oauth2, requests, scopes, revoked, owners };
 }
 
 function setup(
@@ -72,6 +75,7 @@ function setup(
     scope: SCOPE,
     ...(optionalScope ? { optionalScope } : {}),
     loginHint: "jane@example.com",
+    identify: (token) => Promise.resolve(gis.owners.get(token) ?? ""),
     tokenStore: sessionTokenStore("gmail:jane@example.com", storage),
     now: () => NOW,
     gis: { peek: () => gis.oauth2, load: () => Promise.resolve(gis.oauth2) },
@@ -102,6 +106,38 @@ describe("GoogleAuthSession", () => {
     expect(session.expiresAt).toBe(NOW + 3599 * 1000);
     await expect(session.getAccessToken()).resolves.toBe("token-1");
     expect(storage.dump()).toContain("token-1");
+  });
+
+  it("refuses the token of another account and keeps the one it has", async () => {
+    const { session, storage, revoked } = setup([
+      { kind: "token", email: "Jane@Example.com" },
+      { kind: "token", email: "private@example.net" },
+      { kind: "token", email: "private@example.net" },
+    ]);
+    await session.signIn();
+    const error: unknown = await session.signIn().catch((e: unknown) => e);
+    expect(isMailError(error, "auth-required")).toBe(true);
+    expect(error).toMatchObject({
+      reason: "wrongAccount",
+      params: { actual: "private@example.net", expected: "jane@example.com" },
+    });
+    await expect(session.getAccessToken()).resolves.toBe("token-1");
+
+    session.markExpired();
+    await expect(session.requestScopes(["x"])).rejects.toThrow(/private@/);
+    expect(session.status).toBe("expired");
+    expect(storage.length).toBe(0);
+    // Revoking would take access from that account if it's connected too.
+    expect(revoked).toEqual([]);
+  });
+
+  it("stays signed out when a popup is answered after signing out", async () => {
+    const { session, storage } = setup();
+    const signingIn = session.signIn().catch((e: unknown) => e);
+    await session.signOut();
+    expect(isMailError(await signingIn, "auth-required")).toBe(true);
+    expect(session.status).toBe("signed-out");
+    expect(storage.length).toBe(0);
   });
 
   it("restores a still-valid token after a reload", async () => {

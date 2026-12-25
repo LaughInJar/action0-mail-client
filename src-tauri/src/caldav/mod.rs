@@ -17,8 +17,11 @@
 //! - `dav.rs`: the little XML that walk needs.
 //!
 //! A login lives only in `caldav.vault` (encrypted with the accounts' key),
-//! or is the mail account's own (`imap.vault`); it's only ever sent to the
-//! hosts the server was found on, never handed to the UI.
+//! or is the mail account's own (`imap.vault`), and is never handed to the
+//! UI. Looking for a server sends none; connecting sends it to the domain
+//! the user chose and to others only once they agreed (`Elsewhere`), later
+//! requests only to the hosts the server was found on. It's never sent
+//! without encryption unless the user typed `http://` and confirmed it.
 
 pub mod dav;
 pub mod discover;
@@ -133,6 +136,29 @@ impl CalendarServer {
             }
         }
     }
+
+    /// The origins the login goes to now: unencrypted ones only if the
+    /// server itself is (hosts kept earlier can have others).
+    fn login_hosts(&self) -> Vec<String> {
+        let secure = self.home.starts_with("https:");
+        self.hosts
+            .iter()
+            .filter(|host| !secure || host.starts_with("https:"))
+            .cloned()
+            .collect()
+    }
+
+    /// The names of its hosts, if `url` is on one of them: what the user
+    /// agreed to before holds when the login changes.
+    fn agreed(&self, url: &url::Url) -> Vec<String> {
+        if !http::allowed(url, &self.hosts) {
+            return Vec::new();
+        }
+        self.hosts
+            .iter()
+            .filter_map(|host| url::Url::parse(host).ok()?.host_str().map(str::to_string))
+            .collect()
+    }
 }
 
 /// A connected server, as the UI knows it (`CalendarServerInfo`).
@@ -177,7 +203,14 @@ pub struct Setup {
     pub key: Option<String>,
     #[serde(default)]
     pub label: Option<String>,
-    pub urls: Vec<String>,
+    /// Where the server is: found, or typed in.
+    pub url: String,
+    /// Hosts on other domains the user agreed to send the login to.
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    /// The user typed `http://` and agreed to go without encryption.
+    #[serde(default)]
+    pub insecure: bool,
     pub login: SetupLogin,
     #[serde(default)]
     pub trust: Option<String>,
@@ -304,7 +337,18 @@ impl Caldav {
                 Login::SameAsMail
             }
         };
+        let address = url::Url::parse(setup.url.trim())
+            .map_err(|_| MailServerError::server("Not a web address.").on(ServerRole::Caldav))?;
+        if address.scheme() != "https" && !setup.insecure {
+            return Err(
+                MailServerError::tls("The address isn't encrypted (https).").on(ServerRole::Caldav)
+            );
+        }
         let kept = self.vault().get(&key);
+        let mut agreed = setup.hosts.clone();
+        if let Some(kept) = &kept {
+            agreed.extend(kept.agreed(&address));
+        }
         let pin = match setup.trust.as_deref() {
             Some(text) => Some(trusted(text)?),
             None => kept.and_then(|server| server.pinned),
@@ -312,7 +356,7 @@ impl Caldav {
         let (config, seen) = tls::client_config(pin.as_deref())?;
         let http = http::client(config)?;
         let mut authorizer = Authorizer::new(imap, &key, &login);
-        let found = http::find(&http, &seen, &setup.urls, &mut authorizer).await?;
+        let found = http::find(&http, &seen, address.as_str(), &agreed, &mut authorizer).await?;
         // Address books: on the same principal, else the provider's own
         // contacts server. Never in the way of the calendars.
         let contacts = match found.contacts.clone() {
@@ -409,10 +453,11 @@ impl Caldav {
         let server = self.server(&meta.key)?;
         let url = url::Url::parse(&meta.url)
             .map_err(|_| MailServerError::server("Not a web address.").on(ServerRole::Caldav))?;
-        if !http::allowed(&url, &server.hosts) {
+        let hosts = server.login_hosts();
+        if !http::allowed(&url, &hosts) {
             return Err(MailServerError::server(format!(
                 "This calendar's login is only sent to {}.",
-                server.hosts.join(", ")
+                hosts.join(", ")
             ))
             .on(ServerRole::Caldav));
         }
@@ -426,7 +471,6 @@ impl Caldav {
             body,
         };
         let mut authorizer = Authorizer::new(imap, &meta.key, &server.login);
-        let hosts = server.hosts.clone();
         let follow = |next: &url::Url| http::allowed(next, &hosts);
         let authorization = authorizer.header().await?;
         let answer = http::send(
@@ -460,17 +504,26 @@ fn contacts_candidates(key: &str, login: &Login, home: &str) -> Vec<String> {
         Login::Password { username, .. } if username.contains('@') => Some(username.as_str()),
         _ => None,
     });
+    let home = url::Url::parse(home).ok();
     let by_address = address
         .and_then(|address| address.rsplit_once('@'))
         .and_then(|(_, domain)| discover::contacts_for_domain(domain));
-    let by_host = || {
-        url::Url::parse(home)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_string))
-            .and_then(|host| discover::contacts_for_calendar_host(&host))
+    let by_host = home
+        .as_ref()
+        .and_then(url::Url::host_str)
+        .and_then(discover::contacts_for_calendar_host);
+    // The mail's own login belongs to the address's provider. A login of
+    // the calendar server stays there, even if it looks like an address.
+    let fits = |candidate: &&str| {
+        *login == Login::SameAsMail
+            || home.as_ref().is_some_and(|home| {
+                url::Url::parse(candidate).is_ok_and(|url| http::same_site(&url, home))
+            })
     };
-    by_address
-        .or_else(by_host)
+    [by_address, by_host]
+        .into_iter()
+        .flatten()
+        .find(fits)
         .map(str::to_string)
         .into_iter()
         .collect()
@@ -513,16 +566,16 @@ pub fn frame(meta: &ResponseMeta, body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Where an address's calendar server may be, best first.
+/// The calendar server of an address, if one is found (without signing in).
 #[tauri::command]
 pub async fn caldav_discover(
     address: String,
     mail_host: Option<String>,
-) -> Result<Vec<Candidate>, MailServerError> {
+) -> Result<Option<Candidate>, MailServerError> {
     discover::discover(&address, mail_host.as_deref()).await
 }
 
-/// Signs in at the first address that is a calendar server and keeps the login.
+/// Signs in at a calendar server, finds the calendars and keeps the login.
 #[tauri::command]
 pub async fn caldav_connect(
     imap: State<'_, Imap>,

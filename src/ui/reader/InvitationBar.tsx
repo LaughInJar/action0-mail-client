@@ -37,6 +37,7 @@ export function InvitationBar({
   return (
     <InvitationContent
       accountId={accountId}
+      message={message}
       uid={invitation.uid}
       method={invitation.method}
       {...(invitation.ics ? { ics: invitation.ics } : {})}
@@ -46,11 +47,13 @@ export function InvitationBar({
 
 function InvitationContent({
   accountId,
+  message,
   uid,
   method,
   ics,
 }: {
   accountId: AccountId;
+  message: Message;
   uid: string;
   method: "request" | "cancel" | "reply";
   /** The mail's iCalendar part, for providers that answer from it. */
@@ -70,8 +73,7 @@ function InvitationContent({
   );
   const { data: applied } = useAppliedReply(
     method === "reply" ? source : undefined,
-    uid,
-    ics,
+    message,
   );
   const [allowing, setAllowing] = useState(false);
   const [settingUp, setSettingUp] = useState(false);

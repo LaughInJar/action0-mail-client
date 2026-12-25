@@ -202,7 +202,7 @@ function ServiceRow({ service }: { readonly service: AiServiceConfig }) {
       {!has && kind.setup === "signIn" && (
         <SignIn
           service={service}
-          onDone={(account) => {
+          onDone={(_, account) => {
             settings.change({ ...service, ...(account ? { account } : {}) });
           }}
         />
@@ -261,13 +261,20 @@ function cancelled(error: unknown): boolean {
   return error.message === "closed" || kind === "cancelled";
 }
 
-/** Signing in at OpenRouter or ChatGPT; `onDone` gets who signed in (ChatGPT). */
+/**
+ * Signing in at OpenRouter or ChatGPT; `onDone` gets the service and who
+ * signed in (ChatGPT). `adding`: the service isn't added yet, so a sign-in
+ * that comes back after the user stopped waiting is forgotten again. Each
+ * one gets a service id of its own for that, so it's never a later one's.
+ */
 function SignIn({
-  service,
+  service: config,
+  adding = false,
   onDone,
 }: {
   readonly service: AiServiceConfig;
-  readonly onDone: (account?: string) => void;
+  readonly adding?: boolean;
+  readonly onDone: (service: AiServiceConfig, account?: string) => void;
 }) {
   const t = useT();
   const s = t.ai.settings;
@@ -275,19 +282,23 @@ function SignIn({
   const [waiting, setWaiting] = useState(false);
   const [failure, setFailure] = useState<string>();
   const attempt = useRef(0);
-  const chatgpt = service.kind === "chatgpt";
+  const chatgpt = config.kind === "chatgpt";
   const start = () => {
     const mine = ++attempt.current;
+    const service = adding ? { ...config, id: crypto.randomUUID() } : config;
     setWaiting(true);
     setFailure(undefined);
     const signIn = chatgpt
       ? ai.backend.signIn.chatgpt?.(service).then(({ account }) => account)
       : ai.backend.signIn.openrouter(service).then(() => undefined);
     void (signIn ?? Promise.reject(new Error("unavailable")))
-      .then((account) => {
-        if (mine !== attempt.current) return;
+      .then(async (account) => {
+        if (mine !== attempt.current) {
+          if (adding) await ai.backend.forget(service);
+          return;
+        }
         setWaiting(false);
-        onDone(account);
+        onDone(service, account);
       })
       .catch((error: unknown) => {
         if (mine !== attempt.current) return;
@@ -353,8 +364,9 @@ function AddService({ onDone }: { readonly onDone: () => void }) {
   const [remember, setRemember] = useState(false);
   const [testing, setTesting] = useState(false);
   const [failure, setFailure] = useState<string>();
-  // One id per form, so a sign-in and its key end up under the same service.
   const [id] = useState(() => crypto.randomUUID());
+  // Cancelled: a test or sign-in that's still running adds nothing.
+  const gaveUp = useRef(false);
   const info = AI_KINDS[kind];
   const kindName = useId();
   const keyId = useId();
@@ -368,18 +380,25 @@ function AddService({ onDone }: { readonly onDone: () => void }) {
     ...(web && remember && info.keyHeader ? { remember: true } : {}),
   });
 
-  /** Checks the service answers (lists its models), then adds it. */
+  /**
+   * Checks the service answers (lists its models), then adds it. If it
+   * isn't added, its key or sign-in isn't kept either.
+   */
   const testAndAdd = async (service: AiServiceConfig, newKey: string) => {
     setTesting(true);
     setFailure(undefined);
     try {
       if (newKey) await ai.backend.saveKey(service, newKey);
       const models = await ai.client(service).models();
+      if (gaveUp.current) {
+        await ai.backend.forget(service);
+        return;
+      }
       queryClient.setQueryData(aiModelsKey(service), models);
       settings.add(service);
       onDone();
     } catch (error) {
-      if (newKey) await ai.backend.forget(service).catch(() => undefined);
+      await ai.backend.forget(service).catch(() => undefined);
       setFailure(
         info.setup === "url" &&
           (error as { kind?: unknown } | null)?.kind === "unreachable"
@@ -391,9 +410,10 @@ function AddService({ onDone }: { readonly onDone: () => void }) {
     }
   };
 
-  const signInDone = (account?: string) => {
-    const service = { ...config(), ...(account ? { account } : {}) };
-    if (kind === "chatgpt") {
+  const signInDone = (signedIn: AiServiceConfig, account?: string) => {
+    const service = { ...signedIn, ...(account ? { account } : {}) };
+    if (gaveUp.current) void ai.backend.forget(service).catch(() => undefined);
+    else if (service.kind === "chatgpt") {
       settings.add(service);
       onDone();
     } else void testAndAdd(service, "");
@@ -479,7 +499,7 @@ function AddService({ onDone }: { readonly onDone: () => void }) {
         </Field>
       )}
       {info.setup === "signIn" && (
-        <SignIn service={config()} onDone={signInDone} />
+        <SignIn key={kind} service={config()} adding onDone={signInDone} />
       )}
       {(needsKey || kind === "openrouter" || kind === "compatible") && (
         <Field
@@ -536,7 +556,14 @@ function AddService({ onDone }: { readonly onDone: () => void }) {
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2">
-        <button type="button" onClick={onDone} className={BUTTON}>
+        <button
+          type="button"
+          onClick={() => {
+            gaveUp.current = true;
+            onDone();
+          }}
+          className={BUTTON}
+        >
           {t.common.cancel}
         </button>
         {kind !== "chatgpt" && (

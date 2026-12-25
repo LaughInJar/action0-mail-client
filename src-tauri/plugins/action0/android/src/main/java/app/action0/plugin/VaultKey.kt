@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -20,14 +21,25 @@ object VaultKey {
   private const val PREFERENCES = "action0"
   private const val ENTRY = "vault-key"
 
-  /** The vault's key (base64), or null if there's none yet. */
+  /**
+   * The vault's key (base64), or null if there's none yet, or none that can
+   * be opened: the app's data came back from a backup, but the Keystore's
+   * key never leaves its phone. A new key (and an empty vault) then takes
+   * its place. A Keystore that only fails right now throws instead, so the
+   * accounts aren't given up for that.
+   */
   fun load(context: Context): String? {
     val stored = preferences(context).getString(ENTRY, null) ?: return null
-    val bytes = Base64.decode(stored, Base64.NO_WRAP)
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.DECRYPT_MODE, wrappingKey(), GCMParameterSpec(128, bytes, 0, 12))
-    val key = cipher.doFinal(bytes, 12, bytes.size - 12)
-    return Base64.encodeToString(key, Base64.NO_WRAP)
+    val wrapping = keystoreKey() ?: return null
+    return try {
+      val bytes = Base64.decode(stored, Base64.NO_WRAP)
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.DECRYPT_MODE, wrapping, GCMParameterSpec(128, bytes, 0, 12))
+      val key = cipher.doFinal(bytes, 12, bytes.size - 12)
+      Base64.encodeToString(key, Base64.NO_WRAP)
+    } catch (_: AEADBadTagException) {
+      null
+    }
   }
 
   /** Keeps the vault's key (base64). */
@@ -44,9 +56,14 @@ object VaultKey {
   private fun preferences(context: Context) =
     context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
-  private fun wrappingKey(): SecretKey {
+  /** The Keystore's key, if this phone has one for action0. */
+  private fun keystoreKey(): SecretKey? {
     val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+    return store.getKey(ALIAS, null) as? SecretKey
+  }
+
+  private fun wrappingKey(): SecretKey {
+    keystoreKey()?.let { return it }
     val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
     generator.init(
       KeyGenParameterSpec.Builder(

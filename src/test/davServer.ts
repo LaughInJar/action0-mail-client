@@ -53,8 +53,8 @@ export interface FakeDavOptions {
   readonly connected?: readonly string[];
   /** The user's calendar address. */
   readonly address?: string;
-  /** Candidates `discover` finds. */
-  readonly candidates?: readonly CalendarServerCandidate[];
+  /** What `discover` finds (`null`: nothing). Default: the server. */
+  readonly found?: CalendarServerCandidate | null;
   /** Failures `connect` throws first, in order. */
   readonly connectFailures?: readonly MailServerError[];
   /** PUT answers leave out the ETag (some servers do). */
@@ -327,7 +327,9 @@ ${token === undefined ? "" : `<d:sync-token>${token}</d:sync-token>`}
   const bridge: CaldavBridge = {
     discover: vi.fn<CaldavBridge["discover"]>(() =>
       Promise.resolve(
-        options.candidates ?? [{ url: `${DAV_ORIGIN}/`, source: "wellKnown" }],
+        options.found === null
+          ? undefined
+          : (options.found ?? { url: `${DAV_ORIGIN}/`, source: "wellKnown" }),
       ),
     ),
     connect: vi.fn<CaldavBridge["connect"]>((setup) => {

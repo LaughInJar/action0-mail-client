@@ -37,6 +37,15 @@ function withAi(settings: Partial<AppSettings> = {}) {
   );
 }
 
+/** A promise the test settles. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 async function settingsSection(user: ReturnType<typeof renderApp>["user"]) {
   await user.click(screen.getByRole("button", { name: "Settings" }));
   const dialog = await screen.findByRole(
@@ -297,6 +306,77 @@ describe("AI assistance", () => {
     expect(ai.asked[0]?.messages[0]?.content).toContain(
       "<part>\nThis is long.\n</part>",
     );
+  });
+
+  describe("a sign-in whose service isn't added", () => {
+    const openRouter = async (options: Parameters<typeof fakeAiBackend>[0]) => {
+      const ai = fakeAiBackend(options);
+      const { user, services } = renderApp({ ai: ai.backend });
+      await subject("Welcome to the demo");
+      const section = within(await settingsSection(user));
+      await user.click(section.getByRole("button", { name: "Add AI service" }));
+      await user.click(section.getByRole("radio", { name: /^OpenRouter/ }));
+      const signIn = () =>
+        user.click(section.getByRole("button", { name: /Sign in/ }));
+      const added = () => services.uiStore.getState().settings.aiServices;
+      return { ai, user, section, signIn, added };
+    };
+
+    it("isn't kept when the test fails", async () => {
+      const { ai, section, signIn, added } = await openRouter({
+        failure: { status: 401, type: "authentication_error" },
+      });
+      await signIn();
+      expect(await section.findByRole("alert")).toBeVisible();
+      await waitFor(() => {
+        expect(ai.keys.size).toBe(0);
+      });
+      expect(added()).toEqual([]);
+    });
+
+    it("isn't kept when it's cancelled during the test", async () => {
+      const { ai, user, section, signIn, added } = await openRouter({});
+      const answer = deferred<Response>();
+      vi.mocked(ai.backend.send).mockReturnValue(answer.promise);
+      await signIn();
+      await waitFor(() => {
+        expect(ai.backend.send).toHaveBeenCalled();
+      });
+      expect(ai.keys.size).toBe(1);
+      await user.click(section.getByRole("button", { name: "Cancel" }));
+      answer.resolve(Response.json({ data: [{ id: "a/model" }] }));
+      await waitFor(() => {
+        expect(ai.keys.size).toBe(0);
+      });
+      expect(added()).toEqual([]);
+    });
+
+    it("isn't kept when it comes back after the user stopped waiting", async () => {
+      const { ai, user, section, signIn, added } = await openRouter({});
+      const back = deferred<undefined>();
+      vi.mocked(ai.backend.signIn.openrouter).mockImplementationOnce(
+        async (service) => {
+          await back.promise;
+          ai.keys.set(service.id, "late");
+        },
+      );
+      await signIn();
+      await user.click(section.getByRole("button", { name: "Stop waiting" }));
+      // The second one is added; the first one's key goes, not that one's.
+      await signIn();
+      await section.findByRole("list", { name: "AI services" });
+      back.resolve(undefined);
+      await waitFor(() => {
+        expect(ai.backend.forget).toHaveBeenCalled();
+      });
+      expect([...ai.keys.values()]).toEqual(["sk-or"]);
+      expect(added()).toEqual([
+        expect.objectContaining({
+          kind: "openrouter",
+          id: [...ai.keys.keys()][0],
+        }),
+      ]);
+    });
   });
 
   it("offers ChatGPT where the app can sign in with it", async () => {

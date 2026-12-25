@@ -2,19 +2,23 @@
 //! look (RFC 6764): a table of providers, the domain's DNS (`_caldavs._tcp`
 //! SRV and its TXT `path`, desktop only: Android doesn't let apps read the
 //! system's DNS settings), the domain's `/.well-known/caldav`, and the mail
-//! server as a last guess. Nothing here signs in: connecting tries the
-//! candidates in this order.
+//! server as a last guess. Nothing here signs in: the guesses are only asked
+//! whether they're a calendar server, without a login, and the user agrees
+//! to the one found before it gets the password.
 
 use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde::Serialize;
 
-use crate::imap::MailServerError;
+use super::http;
 use crate::imap::discover::{address_domain, registrable};
+use crate::imap::{ErrorKind, MailServerError, tls};
 
 /// How long the DNS lookups may take.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a guess may take to answer.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Where a candidate comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -43,16 +47,47 @@ pub struct Candidate {
 pub type SrvLookup =
     dyn Fn(String) -> BoxFuture<'static, Option<(String, u16, Option<String>)>> + Send + Sync;
 
-/// The candidates for `address`, with the system's DNS.
+/// The calendar server of `address`, if one answers.
 pub async fn discover(
     address: &str,
     mail_host: Option<&str>,
-) -> Result<Vec<Candidate>, MailServerError> {
-    discover_with(address, mail_host, &system_srv).await
+) -> Result<Option<Candidate>, MailServerError> {
+    first_server(candidates(address, mail_host, &system_srv).await?).await
 }
 
-/// The candidates for `address`, with `srv` for the DNS step.
-pub async fn discover_with(
+/// The first candidate that is a calendar server, with the address it
+/// answers at. action0's own table needs no asking. A server whose
+/// certificate isn't trusted can't be asked: it's only taken if no other
+/// answers (connecting shows the certificate, before the login is sent).
+pub async fn first_server(
+    candidates: Vec<Candidate>,
+) -> Result<Option<Candidate>, MailServerError> {
+    let mut untrusted = None;
+    for candidate in candidates {
+        if candidate.source == CandidateSource::Provider {
+            return Ok(Some(candidate));
+        }
+        let (config, seen) = tls::client_config(None)?;
+        let client = http::client(config)?;
+        let probe = http::probe(&client, &seen, &candidate.url);
+        match tokio::time::timeout(PROBE_TIMEOUT, probe).await {
+            Ok(Ok(Some(url))) => {
+                return Ok(Some(Candidate {
+                    url: url.to_string(),
+                    ..candidate
+                }));
+            }
+            Ok(Err(error)) if error.kind == ErrorKind::Untrusted => {
+                untrusted.get_or_insert(candidate);
+            }
+            _ => {}
+        }
+    }
+    Ok(untrusted)
+}
+
+/// The candidates for `address`, best first, with `srv` for the DNS step.
+pub async fn candidates(
     address: &str,
     mail_host: Option<&str>,
     srv: &SrvLookup,
@@ -297,7 +332,7 @@ mod tests {
 
     #[tokio::test]
     async fn knows_providers_then_tries_the_domain_and_the_mail_server() {
-        let found = discover_with("Me@Me.com", Some("imap.mail.me.com"), &no_srv)
+        let found = candidates("Me@Me.com", Some("imap.mail.me.com"), &no_srv)
             .await
             .unwrap();
         assert_eq!(
@@ -323,7 +358,7 @@ mod tests {
             ("a@yahoo.co.uk", "https://caldav.calendar.yahoo.com/"),
             ("a@zohomail.eu", "https://calendar.zoho.com/caldav/"),
         ] {
-            let found = discover_with(address, None, &no_srv).await.unwrap();
+            let found = candidates(address, None, &no_srv).await.unwrap();
             assert_eq!(found[0].url, url, "{address}");
         }
     }
@@ -361,7 +396,7 @@ mod tests {
                     .then(|| ("dav.example.org.".to_string(), 8443, Some("/cal/".into())))
             })
         };
-        let found = discover_with("me@example.org", Some("mail.example.org"), &srv)
+        let found = candidates("me@example.org", Some("mail.example.org"), &srv)
             .await
             .unwrap();
         assert_eq!(
@@ -376,14 +411,10 @@ mod tests {
             ]
         );
         // The mail server isn't tried twice when it's the domain itself.
-        let found = discover_with("me@example.net", Some("example.net"), &no_srv)
+        let found = candidates("me@example.net", Some("example.net"), &no_srv)
             .await
             .unwrap();
         assert_eq!(found.len(), 1);
-        assert!(
-            discover_with("not an address", None, &no_srv)
-                .await
-                .is_err()
-        );
+        assert!(candidates("not an address", None, &no_srv).await.is_err());
     }
 }

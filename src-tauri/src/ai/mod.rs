@@ -103,9 +103,10 @@ enum Credentials {
 }
 
 impl Ai {
-    pub fn new(http: reqwest::Client, vault: LazyVault<AiSecret>) -> Self {
+    pub fn new(vault: LazyVault<AiSecret>) -> Self {
         Self {
-            http,
+            // Requests carry a key and people's mail: never to another server.
+            http: crate::net::same_server_client(),
             vault,
             access: Mutex::new(HashMap::new()),
             renewing: tokio::sync::Mutex::new(()),
@@ -189,24 +190,34 @@ impl Ai {
         let Some(AiSecret::ChatGpt {
             client_id,
             refresh_token,
-            account,
+            ..
         }) = self.vault().get(id)
         else {
-            return Err(AuthError::Reauth("ChatGPT isn't signed in.".into()));
+            return Err(signed_out());
         };
         let form = chatgpt::refresh_form(&client_id, &refresh_token);
         let tokens = token_request(&self.http, chatgpt::TOKEN, &form).await?;
-        self.keep_access(id, &tokens);
-        if let Some(refresh_token) = tokens.refresh_token {
-            self.vault().put(
-                id,
-                AiSecret::ChatGpt {
-                    client_id,
-                    refresh_token,
-                    account,
-                },
-            );
-        }
+        self.renewed(id, &refresh_token, tokens)
+    }
+
+    /// Keeps what a renewal with the refresh token `used` brought, unless
+    /// the service was removed meanwhile (its sign-in stays forgotten).
+    fn renewed(&self, id: &str, used: &str, tokens: TokenResponse) -> Result<String, AuthError> {
+        self.vault()
+            .update(id, |secret| {
+                // Signed in again meanwhile: that sign-in's tokens stay.
+                let AiSecret::ChatGpt { refresh_token, .. } = secret else {
+                    return;
+                };
+                if refresh_token != used {
+                    return;
+                }
+                self.keep_access(id, &tokens);
+                if let Some(rotated) = &tokens.refresh_token {
+                    refresh_token.clone_from(rotated);
+                }
+            })
+            .ok_or_else(signed_out)?;
         Ok(tokens.access_token)
     }
 
@@ -218,6 +229,10 @@ impl Ai {
         }
         cancelled
     }
+}
+
+fn signed_out() -> AuthError {
+    AuthError::Reauth("ChatGPT isn't signed in.".into())
 }
 
 /// The address a key is for, as requests are compared with it: a web
@@ -362,12 +377,14 @@ pub async fn ai_save_key(
 /// as far as that works).
 #[tauri::command]
 pub async fn ai_forget(ai: State<'_, Ai>, id: String) -> Result<(), String> {
+    // The vault first: a renewal that's running keeps nothing after that.
+    let secret = ai.vault().remove(&id);
     ai.access.lock().expect("ai lock").remove(&id);
     if let Some(AiSecret::ChatGpt {
         client_id,
         refresh_token,
         ..
-    }) = ai.vault().remove(&id)
+    }) = secret
     {
         let _ = ai
             .http
@@ -595,10 +612,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("action0-ai-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = rustls::crypto::ring::default_provider().install_default();
-        Ai::new(
-            crate::net::http_client(),
-            LazyVault::new(dir.join("ai.vault"), Arc::new(FixedKey(vec![7; 32]))),
-        )
+        Ai::new(LazyVault::new(
+            dir.join("ai.vault"),
+            Arc::new(FixedKey(vec![7; 32])),
+        ))
     }
 
     fn url(text: &str) -> url::Url {
@@ -676,6 +693,68 @@ mod tests {
                 .await,
             Ok(Credentials::None)
         ));
+    }
+
+    #[test]
+    fn a_renewal_doesnt_bring_back_a_removed_service() {
+        let ai = ai("renewal");
+        let sign_in = |refresh_token: &str| AiSecret::ChatGpt {
+            client_id: "oaiapp_1".into(),
+            refresh_token: refresh_token.into(),
+            account: "a@b.c".into(),
+        };
+        let renewal = || -> TokenResponse {
+            serde_json::from_str(r#"{"access_token":"access-2","refresh_token":"refresh-2"}"#)
+                .unwrap()
+        };
+        ai.vault().put("gpt", sign_in("refresh-1"));
+        ai.renewed("gpt", "refresh-1", renewal()).unwrap();
+        assert_eq!(ai.vault().get("gpt"), Some(sign_in("refresh-2")));
+        assert_eq!(ai.fresh("gpt"), Some("access-2".into()));
+
+        ai.vault().remove("gpt");
+        ai.access.lock().unwrap().remove("gpt");
+        assert!(ai.renewed("gpt", "refresh-2", renewal()).is_err());
+        assert_eq!(ai.vault().get("gpt"), None);
+        assert_eq!(ai.fresh("gpt"), None);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_takes_nothing_to_another_server() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let ai = ai("redirect");
+        let (server, other) = (MockServer::start().await, MockServer::start().await);
+        for (from, to) in [
+            ("/away", format!("{}/v1/models", other.uri())),
+            ("/v1/old", format!("{}/v1/models", server.uri())),
+        ] {
+            Mock::given(path(from))
+                .respond_with(ResponseTemplate::new(307).insert_header("location", to))
+                .mount(&server)
+                .await;
+        }
+        for each in [&server, &other] {
+            Mock::given(path("/v1/models"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(each)
+                .await;
+        }
+        let post = async |path: &str| {
+            ai.http
+                .post(format!("{}{path}", server.uri()))
+                .header("x-api-key", "sk-secret")
+                .body("the mail")
+                .send()
+                .await
+                .unwrap()
+                .status()
+        };
+        // The redirect itself is the answer: an error the UI shows.
+        assert_eq!(post("/away").await, 307);
+        assert!(other.received_requests().await.unwrap().is_empty());
+        // Within the server it's followed.
+        assert_eq!(post("/v1/old").await, 200);
     }
 
     #[test]

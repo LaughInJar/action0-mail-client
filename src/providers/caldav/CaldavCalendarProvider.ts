@@ -70,6 +70,7 @@ import {
   organizerOf,
   replyMail,
   requestMail,
+  takeAnswer,
   type CalendarMailer,
   type ItipTexts,
 } from "./itip";
@@ -329,6 +330,7 @@ export class CaldavCalendarProvider implements CalendarProvider {
 
   async applyReply(
     ics: string,
+    sender: string,
     signal?: AbortSignal,
   ): Promise<CalendarEvent | undefined> {
     const ICAL = await loadIcal();
@@ -340,28 +342,8 @@ export class CaldavCalendarProvider implements CalendarProvider {
       return undefined;
     const located = await this.#locate(ICAL, found, signal);
     if (this.#serverSends(located.root)) return undefined;
-    const answers = new Map<string, string>();
-    for (const vevent of reply.getAllSubcomponents("vevent"))
-      for (const property of vevent.getAllProperties("attendee")) {
-        const address = String(property.getFirstValue())
-          .replace(/^mailto:/i, "")
-          .toLowerCase();
-        const status = absent(property.getParameter("partstat"));
-        if (typeof status === "string") answers.set(address, status);
-      }
-    let changed = false;
-    for (const vevent of located.root.getAllSubcomponents("vevent"))
-      for (const property of vevent.getAllProperties("attendee")) {
-        const address = String(property.getFirstValue())
-          .replace(/^mailto:/i, "")
-          .toLowerCase();
-        const status = answers.get(address);
-        if (status && property.getParameter("partstat") !== status) {
-          property.setParameter("partstat", status);
-          changed = true;
-        }
-      }
-    if (!changed) return found;
+    const taken = takeAnswer(this.#context(ICAL), located.root, reply, sender);
+    if (taken !== "new") return taken && found;
     await this.#put(
       located.collection,
       located.url,

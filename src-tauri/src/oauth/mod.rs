@@ -302,6 +302,10 @@ impl Auth {
             side.google_authorize(&scopes, Some(&email), false)
         })
         .await?;
+        // Signed out while Play services answered.
+        if self.vault().get(key).is_none() {
+            return Err(signed_out());
+        }
         let expires_at = now_ms() + PLAY_TOKEN_SECONDS * 1000;
         self.access.lock().expect("auth lock").insert(
             key.to_string(),
@@ -437,24 +441,37 @@ impl Auth {
                 .provider
                 .refresh_form(&account.client, &account.refresh_token, &account.scopes);
         let tokens = self.token_request(account.provider, &form).await?;
+        self.renewed(key, &account.refresh_token, tokens)
+    }
+
+    /// Keeps what a renewal with the refresh token `used` brought, unless
+    /// the account was signed out meanwhile (it stays signed out).
+    fn renewed(
+        &self,
+        key: &str,
+        used: &str,
+        tokens: TokenResponse,
+    ) -> Result<AccessToken, AuthError> {
         let expires_at = now_ms() + tokens.expires_in.unwrap_or(3600) * 1000;
-        self.access.lock().expect("auth lock").insert(
-            key.to_string(),
-            Access {
-                token: tokens.access_token.clone(),
-                expires_at,
-            },
-        );
-        // Microsoft hands out a new refresh token every time.
-        if let Some(refresh_token) = tokens.refresh_token {
-            self.vault().put(
-                key,
-                StoredAccount {
-                    refresh_token,
-                    ..account
-                },
-            );
-        }
+        self.vault()
+            .update(key, |account| {
+                // Signed in again meanwhile: that sign-in's tokens stay.
+                if account.refresh_token != used {
+                    return;
+                }
+                self.access.lock().expect("auth lock").insert(
+                    key.to_string(),
+                    Access {
+                        token: tokens.access_token.clone(),
+                        expires_at,
+                    },
+                );
+                // Microsoft hands out a new refresh token every time.
+                if let Some(refresh_token) = tokens.refresh_token {
+                    account.refresh_token = refresh_token;
+                }
+            })
+            .ok_or_else(signed_out)?;
         Ok(AccessToken {
             access_token: tokens.access_token,
             expires_at,
@@ -477,6 +494,10 @@ impl Auth {
     ) -> Result<TokenResponse, AuthError> {
         token_request(&self.http, provider.token_endpoint(), form).await
     }
+}
+
+fn signed_out() -> AuthError {
+    AuthError::Reauth("The account isn't signed in.".into())
 }
 
 /// Posts `form` to a token endpoint: its tokens, or what its refusal means.
@@ -732,8 +753,10 @@ pub async fn auth_sign_out(
     auth: State<'_, Auth>,
     key: String,
 ) -> Result<(), AuthError> {
+    // The vault first: a renewal that's running keeps nothing after that.
+    let account = auth.vault().remove(&key);
     let access = auth.access.lock().expect("auth lock").remove(&key);
-    let Some(account) = auth.vault().remove(&key) else {
+    let Some(account) = account else {
         return Ok(());
     };
     // Play services accounts have no refresh token: their access token
@@ -766,6 +789,64 @@ pub async fn auth_sign_out(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vault::FixedKey;
+
+    fn account(refresh_token: &str) -> StoredAccount {
+        StoredAccount {
+            provider: Provider::Microsoft,
+            client: Client {
+                id: "client".into(),
+                secret: None,
+            },
+            refresh_token: refresh_token.into(),
+            scopes: vec!["Mail.ReadWrite".into()],
+            email: "max@contoso.com".into(),
+            tenant: None,
+        }
+    }
+
+    fn renewal() -> TokenResponse {
+        serde_json::from_str(
+            r#"{"access_token":"access-2","refresh_token":"refresh-2","expires_in":3600}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_renewal_doesnt_bring_back_a_signed_out_account() {
+        let dir = std::env::temp_dir().join(format!("action0-auth-renewal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let auth = Auth::new(
+            crate::net::http_client(),
+            LazyVault::new(
+                dir.join("accounts.vault"),
+                std::sync::Arc::new(FixedKey(vec![7; 32])),
+            ),
+        );
+        let key = "microsoft:max@contoso.com";
+        auth.vault().put(key, account("refresh-1"));
+        let token = auth.renewed(key, "refresh-1", renewal()).unwrap();
+        assert_eq!(token.access_token, "access-2");
+        assert_eq!(auth.vault().get(key), Some(account("refresh-2")));
+        assert!(auth.fresh(key).is_some());
+
+        // Signed in again while the old token was being renewed.
+        auth.access.lock().unwrap().remove(key);
+        auth.vault().put(key, account("refresh-new"));
+        auth.renewed(key, "refresh-2", renewal()).unwrap();
+        assert_eq!(auth.vault().get(key), Some(account("refresh-new")));
+        assert!(auth.fresh(key).is_none());
+
+        // Signed out meanwhile.
+        auth.vault().remove(key);
+        assert!(matches!(
+            auth.renewed(key, "refresh-new", renewal()),
+            Err(AuthError::Reauth(_))
+        ));
+        assert_eq!(auth.vault().get(key), None);
+        assert!(auth.fresh(key).is_none());
+    }
 
     #[test]
     fn tells_refusals_apart() {

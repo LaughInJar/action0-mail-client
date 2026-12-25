@@ -1,6 +1,9 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { MailServerDiscovery } from "../accounts/mailServer";
+import {
+  MailServerError,
+  type MailServerDiscovery,
+} from "../accounts/mailServer";
 import { fakeDavServer, icsEvent } from "../test/davServer";
 import { fakeImapBridge, imapMessage } from "../test/imapBridge";
 import { renderApp } from "../test/renderApp";
@@ -67,15 +70,20 @@ describe("calendars of mail server accounts", () => {
     await addAccount(user);
     expect(
       await screen.findByText(
-        "This account’s calendars are on dav.example.com. Show them in action0’s calendar too?",
+        "This account’s calendar server seems to be dav.example.com. Show its calendars and contacts in action0 too? action0 then signs in there with the mail password.",
       ),
     ).toBeInTheDocument();
-    expect(dav.connected[0]).toMatchObject({
-      key: "imap:me@gmx.at",
-      login: { sameAsMail: true },
-    });
+    // The mail password went nowhere yet.
+    expect(dav.connected).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Show them" }));
     expect(await toastText("Connected me@gmx.at")).toBeInTheDocument();
+    expect(dav.connected).toEqual([
+      {
+        key: "imap:me@gmx.at",
+        url: "https://dav.example.com/",
+        login: { sameAsMail: true },
+      },
+    ]);
 
     openWeek();
     expect(
@@ -90,9 +98,10 @@ describe("calendars of mail server accounts", () => {
     const imap = fakeImapBridge({ discovery: GMX });
     const { user } = renderApp({ imap: imap.bridge, caldav: dav.bridge });
     await addAccount(user);
-    await user.click(await screen.findByRole("button", { name: "Not now" }));
+    await screen.findByRole("button", { name: "Show them" });
+    await user.click(screen.getByRole("button", { name: "Not now" }));
     await toastText("Connected me@gmx.at");
-    expect(dav.bridge.remove).toHaveBeenCalledWith("imap:me@gmx.at");
+    expect(dav.connected).toEqual([]);
 
     openWeek();
     const section = await screen.findByRole("region", { name: "me@gmx.at" });
@@ -110,6 +119,53 @@ describe("calendars of mail server accounts", () => {
     expect(
       await screen.findByRole("button", { name: /^Team lunch/ }),
     ).toBeInTheDocument();
+  });
+
+  it("skip the question when no server is found", async () => {
+    const dav = fakeDavServer({ found: null });
+    const imap = fakeImapBridge({ discovery: GMX });
+    const { user } = renderApp({ imap: imap.bridge, caldav: dav.bridge });
+    await addAccount(user);
+    await toastText("Connected me@gmx.at");
+    expect(dav.connected).toEqual([]);
+  });
+
+  it("ask before the password goes to another domain, and say what went wrong", async () => {
+    const dav = fakeDavServer({
+      connectFailures: [
+        new MailServerError("elsewhere", "", {
+          server: "caldav",
+          host: "dav.provider.net",
+        }),
+        new MailServerError("elsewhere", "", {
+          server: "caldav",
+          host: "dav.provider.net",
+        }),
+        new MailServerError("unreachable", "", { server: "caldav" }),
+      ],
+    });
+    const imap = fakeImapBridge({ discovery: GMX });
+    const { user } = renderApp({ imap: imap.bridge, caldav: dav.bridge });
+    await addAccount(user);
+    await user.click(await screen.findByRole("button", { name: "Show them" }));
+    expect(
+      await screen.findByRole("heading", {
+        name: "Sign in at dav.provider.net too?",
+      }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(dav.connected).toHaveLength(1);
+
+    await user.click(await screen.findByRole("button", { name: "Show them" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Sign in there" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "dav.example.com couldn’t be reached.",
+    );
+    expect(dav.connected.at(-1)).toMatchObject({ hosts: ["dav.provider.net"] });
+    await user.click(screen.getByRole("button", { name: "Not now" }));
+    await toastText("Connected me@gmx.at");
   });
 
   it("answer invitation mails, adding the event and replying by mail", async () => {
@@ -174,6 +230,92 @@ describe("calendars of mail server accounts", () => {
   });
 });
 
+describe("guests' answer mails", () => {
+  it("are taken into the event one by one, each only for its sender", async () => {
+    const GUESTS = ["anna@example.org", "bob@example.org", "eve@example.org"];
+    const answer = (from: string, about = from) =>
+      imapMessage(from, "f:INBOX", {
+        subject: `Answer of ${from}`,
+        from: { address: from },
+        calendar: [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "METHOD:REPLY",
+          "BEGIN:VEVENT",
+          "UID:plan",
+          "DTSTAMP:20261002T100000Z",
+          "ORGANIZER:mailto:me@gmx.at",
+          `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${about}`,
+          "END:VEVENT",
+          "END:VCALENDAR",
+        ].join("\r\n"),
+      });
+    const dav = fakeDavServer({
+      objects: {
+        personal: {
+          "plan.ics": icsEvent({
+            uid: "plan",
+            start: "20261020T100000Z",
+            end: "20261020T110000Z",
+            summary: "Plan",
+            extra: [
+              "ORGANIZER:mailto:me@gmx.at",
+              ...GUESTS.map(
+                (guest) =>
+                  `ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${guest}`,
+              ),
+            ],
+          }),
+        },
+      },
+    });
+    const imap = fakeImapBridge({
+      discovery: GMX,
+      messages: [
+        answer("anna@example.org"),
+        answer("bob@example.org"),
+        // Someone else answering for Eve.
+        answer("mallory@example.net", "eve@example.org"),
+      ],
+    });
+    const { user } = renderApp({ imap: imap.bridge, caldav: dav.bridge });
+    await addAccount(user);
+    await user.click(await screen.findByRole("button", { name: "Show them" }));
+    const open = async (name: string) => {
+      await user.click(
+        await screen.findByRole("option", {
+          name: new RegExp(`Answer of ${name}`),
+        }),
+      );
+      await screen.findByRole("heading", {
+        level: 1,
+        name: `Answer of ${name}`,
+      });
+      return screen.findByRole("region", { name: "Invitation" });
+    };
+    const applied = /The guest’s answer is now in your event\./;
+    for (const guest of ["anna@example.org", "bob@example.org"])
+      expect(
+        await within(await open(guest)).findByText(applied),
+      ).toBeInTheDocument();
+    const bar = await open("mallory@example.net");
+    await waitFor(() => {
+      expect(bar).toHaveTextContent("An answer to an invitation.");
+    });
+    expect(within(bar).queryByText(applied)).not.toBeInTheDocument();
+    const statusOf = (guest: string) =>
+      (dav.text("personal", "plan.ics") ?? "")
+        .replace(/\r?\n /g, "")
+        .split(/\r?\n/)
+        .find((line) => line.endsWith(`mailto:${guest}`));
+    expect(GUESTS.map((guest) => statusOf(guest))).toEqual([
+      expect.stringContaining("PARTSTAT=ACCEPTED"),
+      expect.stringContaining("PARTSTAT=ACCEPTED"),
+      expect.stringContaining("PARTSTAT=NEEDS-ACTION"),
+    ]);
+  });
+});
+
 describe("contacts on the calendar server", () => {
   it("suggest addresses, then people from recent mail", async () => {
     const dav = fakeDavServer({
@@ -202,7 +344,7 @@ describe("contacts on the calendar server", () => {
     await addAccount(user);
     expect(
       await screen.findByText(
-        "This account’s calendars and contacts are on dav.example.com. Show them in action0 too?",
+        /^This account’s calendar server seems to be dav\.example\.com\./,
       ),
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Show them" }));
@@ -300,7 +442,7 @@ describe("calendar-only servers", () => {
     );
     expect(dav.connected[0]).toMatchObject({
       label: "Home",
-      urls: ["https://dav.example.com"],
+      url: "https://dav.example.com",
       login: { username: "me", password: "wrong" },
     });
     await user.clear(within(setup).getByLabelText("Password"));
@@ -332,6 +474,40 @@ describe("calendar-only servers", () => {
         screen.queryByRole("region", { name: "Home" }),
       ).not.toBeInTheDocument();
     });
+  });
+
+  it("go without encryption only after a warning", async () => {
+    const dav = fakeDavServer();
+    const { user } = renderApp({ caldav: dav.bridge, hash: WEEK });
+    await user.click(
+      await screen.findByRole("button", { name: /Add calendar server/ }),
+    );
+    const setup = await dialog("Add calendar server");
+    await user.type(within(setup).getByLabelText("Name"), "Home");
+    await user.type(
+      within(setup).getByLabelText("Server address"),
+      "http://nas.local:5232",
+    );
+    await user.type(within(setup).getByLabelText("User name"), "me");
+    await user.type(within(setup).getByLabelText("Password"), "secret");
+    await user.click(within(setup).getByRole("button", { name: "Connect" }));
+    const warning = await dialog("Connect without encryption?");
+    expect(warning).toHaveTextContent("nas.local:5232");
+    await user.click(within(warning).getByRole("button", { name: "Cancel" }));
+    expect(dav.connected).toEqual([]);
+    // What was typed is still there.
+    const again = await dialog("Add calendar server");
+    await user.click(within(again).getByRole("button", { name: "Connect" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Connect without encryption" }),
+    );
+    expect(await toastText("Calendars of Home are shown")).toBeInTheDocument();
+    expect(dav.connected).toEqual([
+      expect.objectContaining({
+        url: "http://nas.local:5232",
+        insecure: true,
+      }) as unknown,
+    ]);
   });
 
   it("are for the apps only", async () => {

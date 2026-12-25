@@ -95,6 +95,18 @@ const en = {
       "Its calendars disappear from action0. They stay on the server.",
     disconnectTitle: (name: string) => `Stop showing the calendars of ${name}?`,
     removed: (name: string) => `Removed ${name}`,
+    elsewhere: {
+      title: (host: string) => `Sign in at ${host} too?`,
+      text: (from: string, host: string) =>
+        `${from} leads to a server on another domain: ${host}. Your user name and password would go there. Only agree if you know it.`,
+      agree: "Sign in there",
+    },
+    insecure: {
+      title: "Connect without encryption?",
+      text: (host: string) =>
+        `The address of ${host} starts with http://. Your password and your calendars would go through the network unencrypted, where others can read them. Only agree in a network you trust, such as your own at home.`,
+      agree: "Connect without encryption",
+    },
     errors: {
       auth: "The server refused the login. Check the user name and password; many providers need an app password.",
       notFound: "No calendar server answered at this address.",
@@ -106,9 +118,7 @@ const en = {
   calendarStep: {
     looking: "Looking for the account’s calendars…",
     found: (host: string) =>
-      `This account’s calendars are on ${host}. Show them in action0’s calendar too?`,
-    foundWithContacts: (host: string) =>
-      `This account’s calendars and contacts are on ${host}. Show them in action0 too?`,
+      `This account’s calendar server seems to be ${host}. Show its calendars and contacts in action0 too? action0 then signs in there with the mail password.`,
     show: "Show them",
     notNow: "Not now",
   },
@@ -395,6 +405,18 @@ const de: typeof en = {
       "Seine Kalender verschwinden aus action0. Auf dem Server bleiben sie.",
     disconnectTitle: (name) => `Die Kalender von ${name} nicht mehr anzeigen?`,
     removed: (name) => `${name} entfernt`,
+    elsewhere: {
+      title: (host) => `Auch bei ${host} anmelden?`,
+      text: (from, host) =>
+        `${from} verweist auf einen Server unter einer anderen Domain: ${host}. Dein Benutzername und dein Passwort würden dorthin geschickt. Stimm nur zu, wenn du ihn kennst.`,
+      agree: "Dort anmelden",
+    },
+    insecure: {
+      title: "Ohne Verschlüsselung verbinden?",
+      text: (host) =>
+        `Die Adresse von ${host} beginnt mit http://. Dein Passwort und deine Kalender würden unverschlüsselt durchs Netz geschickt, wo andere mitlesen können. Stimm nur in einem Netz zu, dem du vertraust, etwa bei dir zu Hause.`,
+      agree: "Ohne Verschlüsselung verbinden",
+    },
     errors: {
       auth: "Der Server hat die Anmeldung abgelehnt. Prüf Benutzername und Passwort; viele Anbieter brauchen ein App-Passwort.",
       notFound: "Unter dieser Adresse hat kein Kalenderserver geantwortet.",
@@ -406,9 +428,7 @@ const de: typeof en = {
   calendarStep: {
     looking: "Die Kalender des Kontos werden gesucht …",
     found: (host) =>
-      `Die Kalender dieses Kontos liegen auf ${host}. Auch im Kalender von action0 anzeigen?`,
-    foundWithContacts: (host) =>
-      `Die Kalender und Kontakte dieses Kontos liegen auf ${host}. Auch in action0 anzeigen?`,
+      `Der Kalenderserver dieses Kontos ist offenbar ${host}. Seine Kalender und Kontakte auch in action0 anzeigen? action0 meldet sich dann mit dem Mail-Passwort dort an.`,
     show: "Anzeigen",
     notNow: "Jetzt nicht",
   },

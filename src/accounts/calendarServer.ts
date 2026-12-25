@@ -3,17 +3,18 @@
  * where an address's calendars are, connecting with the mail account's
  * login or a separate one, and what's kept. Provider-neutral, so the
  * calendar setup dialog and the Add account wizard can use it; failures
- * are {@link MailServerError}s (`untrusted` with `server: "caldav"`, and
- * `notFound` when no calendar server answers at the addresses tried).
+ * are {@link MailServerError}s (`untrusted` with `server: "caldav"`,
+ * `elsewhere` when the server leads to another domain, and `notFound` when
+ * no calendar server answers at the address).
  */
 export type { MailServerError } from "./mailServer";
 
-/** A place a calendar server may be, best first. */
+/** An address's calendar server, as found without signing in. */
 export interface CalendarServerCandidate {
-  /** An `https://` (rarely `http://`) address to start from. */
+  /** The `https://` address it answers at. */
   readonly url: string;
   /**
-   * Where it comes from: action0's list of providers, the domain's DNS
+   * Where that comes from: action0's list of providers, the domain's DNS
    * (SRV/TXT, desktop only), its `/.well-known/caldav`, or the mail server.
    */
   readonly source: "provider" | "dns" | "wellKnown" | "mailHost";
@@ -39,8 +40,15 @@ export interface CalendarServerSetup {
   readonly key?: string;
   /** A calendar-only server's name in the calendar list. */
   readonly label?: string;
-  /** Addresses to try, in order: one typed in, or the candidates found. */
-  readonly urls: readonly string[];
+  /** Where the server is: found, or typed in. */
+  readonly url: string;
+  /**
+   * Hosts on other domains the user agreed to send the login to (from
+   * `elsewhere` failures).
+   */
+  readonly hosts?: readonly string[];
+  /** The user typed `http://` and agreed to go without encryption. */
+  readonly insecure?: boolean;
   readonly login: CalendarServerLogin;
   /** SHA-256 (hex, colon-separated) of a certificate the user chose to trust. */
   readonly trust?: string;
@@ -79,14 +87,19 @@ export interface CalendarServerInfo {
 
 /** Connecting and keeping calendar servers (the apps only). */
 export interface CalendarServers {
-  /** Where an address's calendar server may be (the mail host as a last guess). */
+  /**
+   * Looks for an address's calendar server (at the mail host as a last
+   * guess), without signing in anywhere: the login goes only where the user
+   * agrees, with {@link connect}.
+   */
   readonly discover: (
     address: string,
     mailHost?: string,
-  ) => Promise<readonly CalendarServerCandidate[]>;
+  ) => Promise<CalendarServerCandidate | undefined>;
   /**
-   * Signs in at the first address that is a calendar server, finds the
-   * calendars and keeps the login. Rejects with {@link MailServerError}.
+   * Signs in at a calendar server, finds the calendars and keeps the login.
+   * The login stays on the address's domain and the agreed hosts. Rejects
+   * with {@link MailServerError}.
    */
   readonly connect: (setup: CalendarServerSetup) => Promise<CalendarServerInfo>;
   /** The connected servers (mail accounts' and calendar-only). */

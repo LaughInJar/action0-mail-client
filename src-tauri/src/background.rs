@@ -393,12 +393,12 @@ async fn imap_check(
         ImapAuth::Password { password } => (password.clone(), false),
         ImapAuth::OAuth { .. } => {
             let tokens = imap::renew_access(http, account).await?;
-            if let (Some(rotated), Some(vault)) = (tokens.refresh_token, vault)
-                && let Some(mut kept) = vault.get(key)
-                && let ImapAuth::OAuth { refresh_token, .. } = &mut kept.auth
-            {
-                *refresh_token = rotated;
-                vault.put(key, kept);
+            if let (Some(rotated), Some(vault)) = (tokens.refresh_token, vault) {
+                vault.update(key, |kept| {
+                    if let ImapAuth::OAuth { refresh_token, .. } = &mut kept.auth {
+                        *refresh_token = rotated;
+                    }
+                });
             }
             (tokens.access_token, true)
         }

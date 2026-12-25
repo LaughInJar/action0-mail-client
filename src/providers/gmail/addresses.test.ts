@@ -24,6 +24,46 @@ describe("parseAddressList", () => {
     ]);
   });
 
+  it("isn't fooled by an address in the name or a comment", () => {
+    const attacker = { address: "attacker@evil.example" };
+    expect(
+      parseAddressList('"Boss <boss@company.example>" <attacker@evil.example>'),
+    ).toEqual([{ name: "Boss <boss@company.example>", ...attacker }]);
+    expect(
+      parseAddressList("Boss <boss@company.example> <attacker@evil.example>"),
+    ).toEqual([{ name: "Boss <boss@company.example>", ...attacker }]);
+    expect(
+      parseAddressList(
+        '"Boss \\"<boss@company.example>\\"" <attacker@evil.example>',
+      ),
+    ).toEqual([{ name: 'Boss "<boss@company.example>"', ...attacker }]);
+    expect(
+      parseAddressList(
+        "(<boss@company.example>) <attacker@evil.example> (<boss@company.example>)",
+      ),
+    ).toEqual([attacker]);
+    expect(
+      parseAddressList("attacker@evil.example (Boss (<boss@company.example>))"),
+    ).toEqual([{ name: "Boss (<boss@company.example>)", ...attacker }]);
+    expect(
+      parseAddressList(
+        "=?UTF-8?Q?Boss_=3Cboss=40company.example=3E?= <attacker@evil.example>",
+      ),
+    ).toEqual([{ name: "Boss <boss@company.example>", ...attacker }]);
+  });
+
+  it("reads names with a stray quote or a missing bracket", () => {
+    expect(parseAddressList('O"Brien <ob@example.com>')).toEqual([
+      { name: 'O"Brien', address: "ob@example.com" },
+    ]);
+    expect(parseAddressList("Sad ( Bob <bob@example.org>")).toEqual([
+      { name: "Sad ( Bob", address: "bob@example.org" },
+    ]);
+    expect(parseAddressList("bob@example.org <")).toEqual([
+      { address: "bob@example.org <" },
+    ]);
+  });
+
   it("flattens groups and drops entries without an address", () => {
     expect(
       parseAddressList("Team: a@x.org, b@x.org;, undisclosed-recipients:;"),

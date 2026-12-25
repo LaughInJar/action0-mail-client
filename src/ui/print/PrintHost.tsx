@@ -232,10 +232,12 @@ function PrintedBody({
     const host = hostRef.current;
     if (!host || html === undefined) return;
     const root = host.shadowRoot ?? host.attachShadow({ mode: "open" });
-    root.innerHTML = buildPrintableMail(sanitizeMailHtml(html).html, {
-      allowRemoteContent,
-      ...(inlineImages ? { inlineImages } : {}),
-    });
+    root.replaceChildren(
+      buildPrintableMail(sanitizeMailHtml(html).html, {
+        allowRemoteContent,
+        ...(inlineImages ? { inlineImages } : {}),
+      }),
+    );
   }, [html, allowRemoteContent, inlineImages]);
   if (html === undefined)
     return (

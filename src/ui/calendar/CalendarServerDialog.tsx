@@ -1,23 +1,15 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState, type SubmitEvent } from "react";
 import { useMailServerAccounts } from "../../accounts/context";
-import type {
-  CalendarServerCandidate,
-  CalendarServerLogin,
-} from "../../accounts/calendarServer";
-import {
-  isMailServerError,
-  type MailServerCertificate,
-  type MailServerError,
-} from "../../accounts/mailServer";
+import type { CalendarServerCandidate } from "../../accounts/calendarServer";
 import type { CalendarSource } from "../../data/calendar";
 import { useCalendarServers } from "../../data/calendarServers";
-import { queryKeys } from "../../data/keys";
-import { useT, type I18n } from "../../i18n/context";
+import { useT } from "../../i18n/context";
 import { useUiStore } from "../../state/context";
-import { CertificateStep, ExternalLink } from "../accounts/wizardParts";
+import { ExternalLink } from "../accounts/wizardParts";
 import { errorMessage } from "../common/errorMessage";
 import { Sheet } from "../common/Sheet";
+import { ConnectQuestionStep } from "./ConnectQuestionStep";
+import { hostOf, useCalendarConnect, withScheme } from "./useCalendarConnect";
 
 const FIELD =
   "w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-500/30 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 pointer-coarse:min-h-11";
@@ -27,8 +19,9 @@ const LINK_BUTTON =
 /**
  * Sets up a calendar server (CalDAV): a mail account's (found from its
  * address, with the mail login or another), or a calendar-only one; also
- * changes a connected one. Connecting checks the login and finds the
- * calendars; a certificate the system doesn't trust can be trusted once.
+ * changes a connected one. The login goes out only with Connect, which
+ * checks it and finds the calendars, and asks first where the user has to
+ * decide (a certificate, another domain, no encryption).
  */
 export function CalendarServerDialog({
   source,
@@ -43,7 +36,6 @@ export function CalendarServerDialog({
   const sources = useCalendarServers();
   const mailServers = useMailServerAccounts();
   const store = useUiStore();
-  const queryClient = useQueryClient();
   const titleId = useId();
   const urlId = useId();
   const nameId = useId();
@@ -51,20 +43,30 @@ export function CalendarServerDialog({
   const passwordId = useId();
   const existing = source?.server;
   const forAccount = source?.kind === "account";
-  const [candidates, setCandidates] = useState<
-    readonly CalendarServerCandidate[] | undefined
-  >(forAccount && !existing ? undefined : []);
+  /** The server found for the account; `null` if there's none, undefined while looking. */
+  const [found, setFound] = useState<
+    CalendarServerCandidate | null | undefined
+  >(forAccount && !existing ? undefined : null);
   const [url, setUrl] = useState(existing?.home ?? "");
-  const [urlTouched, setUrlTouched] = useState(existing !== undefined);
   const [name, setName] = useState(existing?.label ?? "");
   const [sameLogin, setSameLogin] = useState(
     forAccount && (existing?.sameAsMail ?? true),
   );
   const [username, setUsername] = useState(existing?.username ?? "");
   const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const [certificate, setCertificate] = useState<MailServerCertificate>();
+  /** What went wrong apart from connecting. */
+  const [failure, setFailure] = useState<string>();
+  const connection = useCalendarConnect((info) => {
+    store.getState().showToast({
+      message: info.contacts
+        ? s.connectedWithContacts(info.label)
+        : s.connected(info.label),
+      tone: "info",
+    });
+    onClose();
+  });
+  const { busy, question } = connection;
+  const error = connection.error ?? failure;
 
   // A mail account's server is looked for right away.
   const address = forAccount ? source.label : undefined;
@@ -74,12 +76,12 @@ export function CalendarServerDialog({
     const run = { cancelled: false };
     void (async () => {
       const info = accountId ? await mailServers?.info(accountId) : undefined;
-      const found = await sources.servers
+      const server = await sources.servers
         .discover(address, info?.settings.imap.host)
-        .catch(() => [] as const);
+        .catch(() => undefined);
       if (run.cancelled) return;
-      setCandidates(found);
-      setUrl((current) => current || (found[0]?.url ?? ""));
+      setFound(server ?? null);
+      setUrl((current) => current || (server?.url ?? ""));
     })();
     return () => {
       run.cancelled = true;
@@ -87,62 +89,22 @@ export function CalendarServerDialog({
   }, [sources, address, accountId, existing, mailServers]);
 
   if (!sources) return null;
-  const known = candidates?.find((candidate) => candidate.providerName);
-  const appPasswordUrl = candidates?.find(
-    (candidate) => candidate.appPasswordUrl,
-  )?.appPasswordUrl;
+  const appPasswordUrl = found?.appPasswordUrl;
   const label = forAccount ? source.label : name.trim() || hostOf(url);
-
-  const connect = async (trust?: string) => {
-    setBusy(true);
-    setError(undefined);
-    const login: CalendarServerLogin = sameLogin
-      ? { sameAsMail: true }
-      : { username: username.trim(), password };
-    const urls =
-      urlTouched || !candidates?.length
-        ? [withScheme(url)]
-        : candidates.map((candidate) => candidate.url);
-    try {
-      const info = await sources.servers.connect({
-        ...(forAccount && accountId ? { key: accountId } : {}),
-        ...(source?.kind === "caldav" ? { key: source.key } : {}),
-        ...(forAccount ? {} : { label }),
-        urls,
-        login,
-        ...(trust ? { trust } : {}),
-      });
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.calendars(info.key),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.calendarEvents(info.key),
-        }),
-      ]);
-      store.getState().showToast({
-        message: info.contacts
-          ? s.connectedWithContacts(info.label)
-          : s.connected(info.label),
-        tone: "info",
-      });
-      onClose();
-    } catch (cause) {
-      if (
-        isMailServerError(cause) &&
-        cause.kind === "untrusted" &&
-        cause.certificate
-      )
-        setCertificate(cause.certificate);
-      else setError(errorText(cause, t, hostOf(urls[0] ?? "")));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!busy) void connect();
+    if (busy) return;
+    setFailure(undefined);
+    void connection.connect({
+      ...(forAccount && accountId ? { key: accountId } : {}),
+      ...(source?.kind === "caldav" ? { key: source.key } : {}),
+      ...(forAccount ? {} : { label }),
+      url: withScheme(url),
+      login: sameLogin
+        ? { sameAsMail: true }
+        : { username: username.trim(), password },
+    });
   };
 
   const confirmRemove = () => {
@@ -172,7 +134,7 @@ export function CalendarServerDialog({
         onClose();
       },
       (cause: unknown) => {
-        setError(errorMessage(cause, t));
+        setFailure(errorMessage(cause, t));
       },
     );
   };
@@ -185,21 +147,14 @@ export function CalendarServerDialog({
 
   return (
     <Sheet labelledBy={titleId} onEscape={onClose}>
-      {certificate ? (
+      {question ? (
         <div className="overflow-y-auto p-4">
-          <CertificateStep
+          <ConnectQuestionStep
             titleId={titleId}
-            certificate={certificate}
+            question={question}
             busy={busy}
-            onTrust={() => {
-              void connect(certificate.sha256).then(() => {
-                setCertificate(undefined);
-              });
-            }}
-            onCancel={() => {
-              setCertificate(undefined);
-            }}
-            error={error}
+            onAgree={connection.agree}
+            onDecline={connection.decline}
           />
         </div>
       ) : (
@@ -208,7 +163,7 @@ export function CalendarServerDialog({
             <h2 id={titleId} className="text-base font-semibold">
               {title}
             </h2>
-            {candidates === undefined ? (
+            {found === undefined ? (
               <p className="text-sm text-zinc-500" role="status">
                 {s.looking}
               </p>
@@ -216,9 +171,9 @@ export function CalendarServerDialog({
               forAccount &&
               !existing && (
                 <p className="text-sm text-zinc-600 dark:text-zinc-400">
-                  {candidates.length === 0
-                    ? s.notFound
-                    : s.found(known?.providerName ?? hostOf(url))}
+                  {found
+                    ? s.found(found.providerName ?? hostOf(found.url))
+                    : s.notFound}
                 </p>
               )
             )}
@@ -247,8 +202,8 @@ export function CalendarServerDialog({
                 value={url}
                 onChange={(event) => {
                   setUrl(event.target.value);
-                  setUrlTouched(true);
-                  setError(undefined);
+                  connection.clearError();
+                  setFailure(undefined);
                 }}
                 inputMode="url"
                 autoComplete="off"
@@ -365,7 +320,7 @@ export function CalendarServerDialog({
               type="submit"
               disabled={
                 busy ||
-                candidates === undefined ||
+                found === undefined ||
                 !url.trim() ||
                 (!sameLogin && (!username.trim() || !password))
               }
@@ -378,43 +333,4 @@ export function CalendarServerDialog({
       )}
     </Sheet>
   );
-}
-
-/** A typed address with `https://` if it has no scheme. */
-function withScheme(url: string): string {
-  const trimmed = url.trim();
-  return /^[a-z]+:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-}
-
-function hostOf(url: string): string {
-  try {
-    return new URL(withScheme(url)).host;
-  } catch {
-    return url;
-  }
-}
-
-/** What went wrong while connecting, in words. */
-function errorText(cause: unknown, t: I18n, host: string): string {
-  const e = t.calendar.server.errors;
-  if (!isMailServerError(cause)) return errorMessage(cause, t);
-  const failure: MailServerError = cause;
-  switch (failure.kind) {
-    case "auth":
-    case "oauth":
-      return e.auth;
-    case "notFound":
-      return e.notFound;
-    case "unreachable":
-      return e.unreachable(host);
-    case "tls":
-    case "untrusted":
-      return e.tls(host);
-    case "exists":
-    case "rejected":
-    case "changed":
-    case "server":
-    case "tooBig":
-      return e.server(failure.message);
-  }
 }

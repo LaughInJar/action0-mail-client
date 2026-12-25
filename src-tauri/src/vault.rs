@@ -202,6 +202,19 @@ impl<T: Entry> Vault<T> {
         self.write(&entries);
     }
 
+    /// Changes an entry if it's still there, and returns it. For whatever
+    /// takes a while (a login being renewed): the account may have been
+    /// signed out meanwhile, and must not come back. `change` runs while
+    /// the vault is locked, so it must not use it.
+    pub fn update(&self, key: &str, change: impl FnOnce(&mut T)) -> Option<T> {
+        let mut entries = self.entries.lock().expect("vault lock");
+        let entry = entries.get_mut(key)?;
+        change(entry);
+        let changed = entry.clone();
+        self.write(&entries);
+        Some(changed)
+    }
+
     pub fn remove(&self, key: &str) -> Option<T> {
         let mut entries = self.entries.lock().expect("vault lock");
         let removed = entries.remove(key);
@@ -318,6 +331,21 @@ mod tests {
         assert_eq!(again.get("microsoft:max@contoso.com"), Some(account()));
         again.remove("microsoft:max@contoso.com");
         assert!(Vault::<StoredAccount>::open(path, &keys).all().is_empty());
+    }
+
+    #[test]
+    fn changes_only_what_is_still_there() {
+        let path = temp_path("update");
+        let keys = MemoryKeys(Mutex::new(Some(None)));
+        let vault: Vault<String> = Vault::open(path.clone(), &keys);
+        vault.put("a", "old".into());
+        assert_eq!(
+            vault.update("a", |value| value.push_str("er")),
+            Some("older".into())
+        );
+        vault.remove("a");
+        assert_eq!(vault.update("a", |value| value.push('!')), None);
+        assert!(Vault::<String>::open(path, &keys).all().is_empty());
     }
 
     #[test]
