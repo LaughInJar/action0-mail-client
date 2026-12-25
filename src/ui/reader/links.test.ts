@@ -26,4 +26,32 @@ describe("clicks on links in mail", () => {
     followLink.mockReturnValue(false);
     expect(click("a").defaultPrevented).toBe(false);
   });
+
+  it("count on image maps and in SVG drawings too", () => {
+    document.body.innerHTML = `
+      <map name="m"><area href="https://example.org/map"></map>
+      <svg><a href="https://example.org/svg"><text>svg</text></a></svg>
+      <svg><a xlink:href="https://example.org/old"><rect /></a></svg>
+      <svg><a><circle /></a></svg>`;
+    const followed: string[] = [];
+    const listen = (event: MouseEvent) => {
+      followLinkClick(event, (href) => {
+        followed.push(href);
+        return true;
+      });
+    };
+    document.addEventListener("click", listen);
+    for (const selector of ["area", "text", "rect", "circle"])
+      document
+        .querySelector(selector)
+        ?.dispatchEvent(
+          new MouseEvent("click", { bubbles: true, cancelable: true }),
+        );
+    document.removeEventListener("click", listen);
+    expect(followed).toEqual([
+      "https://example.org/map",
+      "https://example.org/svg",
+      "https://example.org/old",
+    ]);
+  });
 });

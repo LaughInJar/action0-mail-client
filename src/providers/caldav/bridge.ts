@@ -48,7 +48,7 @@ export interface CaldavBridge {
   readonly discover: (
     address: string,
     mailHost?: string,
-  ) => Promise<readonly CalendarServerCandidate[]>;
+  ) => Promise<CalendarServerCandidate | undefined>;
   readonly connect: (setup: CalendarServerSetup) => Promise<CalendarServerInfo>;
   readonly servers: () => Promise<readonly CalendarServerInfo[]>;
   readonly remove: (key: string) => Promise<void>;

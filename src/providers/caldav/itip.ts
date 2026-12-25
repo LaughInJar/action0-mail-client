@@ -11,10 +11,15 @@ import {
   absent,
   calendarAddress,
   eventTime,
+  expandEvents,
+  findOverride,
+  masterOf,
+  overrideFor,
   serialize,
   type Ical,
   type IcalComponent,
   type IcalTime,
+  type WriteContext,
 } from "../ical/icalendar";
 
 /** Sends a calendar mail from one of the user's accounts. */
@@ -111,7 +116,124 @@ function message(
 ): IcalComponent {
   const copy = ICAL.Component.fromString(root.toString());
   copy.updatePropertyWithValue("method", method);
+  for (const vevent of copy.getAllSubcomponents("vevent"))
+    for (const attendee of vevent.getAllProperties("attendee"))
+      attendee.removeParameter(ANSWERED);
   return copy;
+}
+
+/**
+ * Parameter of an attendee: the `DTSTAMP` of the answer their `PARTSTAT` is
+ * from, so opening an earlier answer again doesn't bring it back.
+ */
+const ANSWERED = "x-action0-answered";
+
+/** What a guest can answer (RFC 5545, 3.2.12). */
+const ANSWERS = new Set(["ACCEPTED", "TENTATIVE", "DECLINED", "DELEGATED"]);
+
+/**
+ * Takes a guest's answer (`METHOD:REPLY`, RFC 5546 3.2.3) into the user's
+ * event `root`. It only counts for the guest who sent the mail (`sender`,
+ * its From address), as anyone could write anyone else's answer into one;
+ * for the occurrence it names, or the whole event if it names none; and
+ * only if it's newer than the last one taken in (`DTSTAMP`). The event's
+ * own `SEQUENCE` doesn't matter: it also goes up for changes the guests
+ * weren't told about, and their answers still count then.
+ *
+ * Returns `new` if it changed the event, `known` if the event has the
+ * answer already, and undefined if there was nothing to take in.
+ */
+export function takeAnswer(
+  context: WriteContext,
+  root: IcalComponent,
+  reply: IcalComponent,
+  sender: string,
+): "new" | "known" | undefined {
+  const master = masterOf(root);
+  const method = String(reply.getFirstPropertyValue("method") ?? "");
+  if (!master || method.toUpperCase() !== "REPLY") return undefined;
+  const uid = master.getFirstPropertyValue("uid");
+  const answers = reply
+    .getAllSubcomponents("vevent")
+    .filter((vevent) => vevent.getFirstPropertyValue("uid") === uid);
+  let taken: "new" | "known" | undefined;
+  const take = (answer: IcalComponent, target: IcalComponent) => {
+    const status = String(
+      absent(attendeeOf(answer, sender)?.getParameter("partstat")) ?? "",
+    ).toUpperCase();
+    const guest = attendeeOf(target, sender);
+    if (!guest || !ANSWERS.has(status)) return;
+    const stamp = stampOf(answer);
+    const last = absent(guest.getParameter(ANSWERED));
+    const same = guest.getParameter("partstat") === status;
+    if (same && (stamp === undefined || stamp === last)) {
+      taken ??= "known";
+      return;
+    }
+    if (typeof last === "string" && stamp !== undefined && stamp <= last)
+      return;
+    let own = target;
+    const planned = occurrenceOf(answer);
+    if (planned && target === master && !master.hasProperty("recurrence-id")) {
+      // Only this occurrence: it gets a VEVENT of its own.
+      const occurrence = occurrencesAt(context.ICAL, root, planned)[0];
+      if (!occurrence) return;
+      own = overrideFor(
+        context,
+        root,
+        master,
+        planned,
+        occurrence.start,
+        occurrence.end,
+      );
+    }
+    const entry = attendeeOf(own, sender);
+    entry?.setParameter("partstat", status);
+    if (stamp !== undefined) entry?.setParameter(ANSWERED, stamp);
+    taken = "new";
+  };
+  // The answer for the whole event first: one for an occurrence is more exact.
+  for (const answer of answers)
+    if (!occurrenceOf(answer))
+      for (const target of root.getAllSubcomponents("vevent"))
+        take(answer, target);
+  for (const answer of answers) {
+    const planned = occurrenceOf(answer);
+    if (!planned) continue;
+    const target =
+      findOverride(root, master, planned) ??
+      (occurrencesAt(context.ICAL, root, planned).length > 0
+        ? master
+        : undefined);
+    if (target) take(answer, target);
+  }
+  return taken;
+}
+
+/** The occurrence a VEVENT is about, if it's not the whole event. */
+const occurrenceOf = (vevent: IcalComponent) =>
+  vevent.getFirstPropertyValue("recurrence-id") as IcalTime | null;
+
+/** The occurrences of a series planned at `planned` (one or none). */
+function occurrencesAt(ICAL: Ical, root: IcalComponent, planned: IcalTime) {
+  const at = planned.toJSDate().getTime();
+  return expandEvents(ICAL, root, at, at + 1).filter(
+    (occurrence) => occurrence.recurrenceId?.toJSDate().getTime() === at,
+  );
+}
+
+const attendeeOf = (vevent: IcalComponent, address: string) =>
+  vevent
+    .getAllProperties("attendee")
+    .find((property) => lower(property.getFirstValue()) === lower(address));
+
+/** When an answer was given, as `20261010T080000Z` (which sorts by time). */
+function stampOf(answer: IcalComponent): string | undefined {
+  const stamp = answer.getFirstPropertyValue("dtstamp") as IcalTime | null;
+  return stamp
+    ?.toJSDate()
+    .toISOString()
+    .replace(/[-:]|\.\d+/g, "");
 }
 
 /** An invitation or update of the whole object, to these guests. */

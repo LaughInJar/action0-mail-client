@@ -23,6 +23,7 @@ import type {
   IcsSubscription,
   Rsvp,
 } from "../core/calendar";
+import type { Message } from "../core/model";
 import type { AccountId } from "../core/ids";
 import type { CalendarServerInfo } from "../accounts/calendarServer";
 import { useCalendarServerList, useCalendarServers } from "./calendarServers";
@@ -327,21 +328,23 @@ export function useRespond() {
  */
 export function useAppliedReply(
   source: CalendarSource | undefined,
-  uid: string,
-  ics: string | undefined,
+  message: Message,
 ) {
+  const ics = message.invitation?.ics;
+  const sender = message.from?.address;
   const { ready } = useSourceState(source);
   const queryClient = useQueryClient();
   const apply = source?.provider.applyReply?.bind(source.provider);
   return useQuery({
     queryKey: queryKeys.invitation(
       (source?.accountId ?? "") as AccountId,
-      `reply:${uid}`,
+      // Every answer counts, not just the first one to the event.
+      `reply:${message.id}`,
     ),
     queryFn:
-      source && apply && ics && ready
+      source && apply && ics && sender && ready
         ? async ({ signal }) => {
-            const updated = await apply(ics, signal);
+            const updated = await apply(ics, sender, signal);
             if (updated)
               await queryClient.invalidateQueries({
                 queryKey: queryKeys.calendarEvents(source.key),

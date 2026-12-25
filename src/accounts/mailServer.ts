@@ -121,6 +121,8 @@ export type MailServerRole = "imap" | "smtp" | "caldav" | "sieve";
  * - `rejected`: the SMTP server refused a recipient or the mail, or the
  *   filter server a script (`message`).
  * - `changed`: the filters were changed elsewhere since they were read.
+ * - `elsewhere`: the calendar server leads to another domain (`host`); the
+ *   login goes there only once the user agrees.
  * - `server`: the server answered NO/BAD (`message` is its text).
  */
 export type MailServerErrorKind =
@@ -134,6 +136,7 @@ export type MailServerErrorKind =
   | "tooBig"
   | "rejected"
   | "changed"
+  | "elsewhere"
   | "server";
 
 /** See {@link MailServerErrorKind}. The native side answers with its JSON. */
@@ -143,6 +146,8 @@ export class MailServerError extends Error {
   /** Which server it concerns, when it matters (adding an account). */
   readonly server: MailServerRole | undefined;
   readonly certificate: MailServerCertificate | undefined;
+  /** Where `elsewhere` leads. */
+  readonly host: string | undefined;
 
   constructor(
     kind: MailServerErrorKind,
@@ -150,12 +155,14 @@ export class MailServerError extends Error {
     options: {
       readonly server?: MailServerRole;
       readonly certificate?: MailServerCertificate;
+      readonly host?: string;
     } = {},
   ) {
     super(message);
     this.kind = kind;
     this.server = options.server;
     this.certificate = options.certificate;
+    this.host = options.host;
   }
 }
 

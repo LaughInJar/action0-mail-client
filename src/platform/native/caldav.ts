@@ -4,7 +4,10 @@
  * servers, and requests framed like `nativeFetch`'s, with the final URL
  * after redirects in the answer's metadata.
  */
-import type { CalendarServerInfo } from "../../accounts/calendarServer";
+import type {
+  CalendarServerCandidate,
+  CalendarServerInfo,
+} from "../../accounts/calendarServer";
 import type { CaldavBridge, DavResponse } from "../../providers/caldav/bridge";
 import { toMailServerError } from "./imap";
 import type { Invoke } from "./nativeFetch";
@@ -28,8 +31,11 @@ export function createNativeCaldavBridge(invoke: Invoke): CaldavBridge {
   let next = 0;
 
   return {
-    discover: (address, mailHost) =>
-      call("caldav_discover", { address, mailHost: mailHost ?? null }),
+    discover: async (address, mailHost) =>
+      (await call<CalendarServerCandidate | null>("caldav_discover", {
+        address,
+        mailHost: mailHost ?? null,
+      })) ?? undefined,
     connect: (setup) => call("caldav_connect", { setup }),
     servers: () => call<CalendarServerInfo[]>("caldav_servers"),
     remove: (key) => call("caldav_remove", { key }),

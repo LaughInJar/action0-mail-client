@@ -56,7 +56,28 @@ impl Requests {
 /// redirects only to http(s), a connect timeout but none for the body
 /// (large uploads take as long as they take).
 pub fn http_client() -> reqwest::Client {
-    let builder = reqwest::Client::builder()
+    build(reqwest::Client::builder())
+}
+
+/// Like [`http_client`], but a redirect to another server isn't followed
+/// (it's the answer then): reqwest would send the body and headers like
+/// `x-api-key` along.
+pub fn same_server_client() -> reqwest::Client {
+    let within = reqwest::redirect::Policy::custom(|attempt| {
+        let from = attempt.previous().first().map(url::Url::origin);
+        if from != Some(attempt.url().origin()) {
+            attempt.stop()
+        } else if attempt.previous().len() > 5 {
+            attempt.error("too many redirects")
+        } else {
+            attempt.follow()
+        }
+    });
+    build(reqwest::Client::builder().redirect(within))
+}
+
+fn build(builder: reqwest::ClientBuilder) -> reqwest::Client {
+    let builder = builder
         .connect_timeout(Duration::from_secs(30))
         .user_agent(concat!("action0/", env!("CARGO_PKG_VERSION")));
     #[cfg(target_os = "android")]

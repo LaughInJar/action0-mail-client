@@ -170,6 +170,8 @@ export function toMailError(
         ...options,
         reason: "filtersChanged",
       });
+    // Only while connecting a calendar server, which asks about it.
+    case "elsewhere":
     case "server":
       return new MailError("provider", failure.message, options);
   }

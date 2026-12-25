@@ -275,11 +275,13 @@ export interface CalendarProvider {
 
   /**
    * Takes a guest's answer mail (`METHOD:REPLY`) into your event, for
-   * providers where nothing else does; resolves to the updated event, if
-   * it's yours.
+   * providers where nothing else does; resolves to the event, if it's yours
+   * and has the answer now. It only counts for the guest at `sender` (the
+   * mail's From address), and not if a newer one is there already.
    */
   applyReply?(
     ics: string,
+    sender: string,
     signal?: AbortSignal,
   ): Promise<CalendarEvent | undefined>;
 

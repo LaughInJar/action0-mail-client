@@ -1,16 +1,19 @@
 //! Requests to calendar servers: one HTTP client per server (its TLS
 //! checks and pin, no cookies, redirects followed here so a login never
-//! leaves the server's hosts), failures as [`MailServerError`]s, and the
-//! walk from an address to the user's principal and calendar home.
+//! leaves the server's hosts), failures as [`MailServerError`]s, looking for
+//! a server without a login ([`probe`]), and the walk from an address to the
+//! user's principal and calendar home, which takes the login only as far as
+//! [`Reach`] allows.
 
 use std::time::Duration;
 
 use reqwest::Method;
 use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue, LOCATION};
-use url::Url;
+use url::{Host, Url};
 
 use super::dav::{self, CALDAV, CARDDAV, DAV};
 use super::{Login, basic_authorization};
+use crate::imap::discover::registrable;
 use crate::imap::tls::Seen;
 use crate::imap::{ErrorKind, Imap, MailServerError, ServerRole};
 
@@ -48,6 +51,85 @@ pub fn allowed(url: &Url, hosts: &[String]) -> bool {
         && url.username().is_empty()
         && url.password().is_none()
         && origin(url).is_some_and(|origin| hosts.contains(&origin))
+}
+
+/// True if both hosts belong to the same owner, as far as names tell: the
+/// same address, or names under the same registered domain.
+pub fn same_site(a: &Url, b: &Url) -> bool {
+    match (a.host(), b.host()) {
+        (Some(Host::Domain(a)), Some(Host::Domain(b))) => {
+            a.eq_ignore_ascii_case(b) || (a.contains('.') && registrable(a) == registrable(b))
+        }
+        (a, b) => a.is_some() && a == b,
+    }
+}
+
+/// How far a login may go while a server is looked for. The server says
+/// itself where the user's calendars are, so without a limit it could send
+/// the password anywhere: it stays on the domain of the address the user
+/// chose (and those they agreed to), and encrypted.
+#[derive(Clone, Debug)]
+pub struct Reach {
+    start: Url,
+    agreed: Vec<Url>,
+}
+
+impl Reach {
+    /// From `start`; `agreed`: names of other hosts the user agreed to.
+    pub fn new(start: &Url, agreed: &[String]) -> Self {
+        Self {
+            start: start.clone(),
+            agreed: agreed
+                .iter()
+                .filter_map(|host| Url::parse(&format!("https://{host}/")).ok())
+                .collect(),
+        }
+    }
+
+    /// Whether the login may go to `url`. Without encryption only where the
+    /// user said so: at the very address they typed.
+    pub fn permits(&self, url: &Url) -> bool {
+        if !url.username().is_empty() || url.password().is_some() {
+            return false;
+        }
+        match url.scheme() {
+            "https" => {
+                same_site(url, &self.start) || self.agreed.iter().any(|host| same_site(url, host))
+            }
+            "http" => origin(url) == origin(&self.start),
+            _ => false,
+        }
+    }
+
+    /// Fails for an address the login may not go to.
+    fn check(&self, url: &Url) -> Result<(), MailServerError> {
+        if self.permits(url) {
+            return Ok(());
+        }
+        let error = match url.host_str() {
+            Some(host) if url.scheme() == "https" => MailServerError {
+                host: Some(host.to_string()),
+                ..MailServerError::new(
+                    ErrorKind::Elsewhere,
+                    format!("The calendar server leads to {host}."),
+                )
+            },
+            _ => MailServerError::tls(format!(
+                "The calendar server leads to an address without encryption ({url})."
+            )),
+        };
+        Err(error.on(ServerRole::Caldav))
+    }
+}
+
+/// An address a server names, seen from `base`. Servers behind a proxy often
+/// say `http://` for themselves: on the same host, that means `https`.
+fn named(base: &Url, href: &str) -> Option<Url> {
+    let mut url = base.join(href).ok()?;
+    if base.scheme() == "https" && url.scheme() == "http" && url.host() == base.host() {
+        url.set_scheme("https").ok()?;
+    }
+    Some(url)
 }
 
 /// A request as the UI (or the walk) makes it.
@@ -288,12 +370,15 @@ fn starts(candidate: &str) -> Vec<Url> {
 
 /// [`starts`], with the `.well-known` path of the service looked for.
 fn starts_at(candidate: &str, well_known: &str) -> Vec<Url> {
-    let Ok(url) = Url::parse(candidate.trim()) else {
+    let Ok(mut url) = Url::parse(candidate.trim()) else {
         return Vec::new();
     };
     if !matches!(url.scheme(), "https" | "http") {
         return Vec::new();
     }
+    // The login is typed in its own fields.
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
     if url.path() == "/" || url.path().is_empty() {
         let mut known = url.clone();
         known.set_path(well_known);
@@ -308,26 +393,51 @@ fn starts_at(candidate: &str, well_known: &str) -> Vec<Url> {
 fn rank(error: &MailServerError) -> u8 {
     match error.kind {
         ErrorKind::Untrusted => 0,
-        ErrorKind::Auth => 1,
-        ErrorKind::Tls => 2,
-        ErrorKind::Unreachable => 3,
-        _ => 4,
+        ErrorKind::Elsewhere => 1,
+        ErrorKind::Auth => 2,
+        ErrorKind::Tls => 3,
+        ErrorKind::Unreachable => 4,
+        _ => 5,
     }
 }
 
-/// Tries `candidates` in order with the login, until one leads to a
-/// calendar home: PROPFIND `current-user-principal`, then the principal's
-/// `calendar-home-set` and `calendar-user-address-set`, then OPTIONS on the
-/// home for scheduling. Fails with the most telling error.
+/// Where a calendar server answers at `candidate`, found without a login:
+/// it asks for one, or says at once what it knows. `None` if nothing there
+/// is one. Redirects are followed anywhere (from `https` only to `https`),
+/// since nothing secret goes along.
+pub async fn probe(
+    http: &reqwest::Client,
+    seen: &Seen,
+    candidate: &str,
+) -> Result<Option<Url>, MailServerError> {
+    let mut failure = None;
+    for start in starts(candidate) {
+        let outgoing = propfind_request(start, &[(DAV, "current-user-principal")]);
+        match send(http, seen, &outgoing, None, &|_| true).await {
+            Ok(answer) if matches!(answer.status, 207 | 401) => return Ok(Some(answer.url)),
+            Ok(_) => {}
+            Err(error) => failure = Some(error),
+        }
+    }
+    failure.map_or(Ok(None), Err)
+}
+
+/// Looks for the user's calendar home at `address` with the login: PROPFIND
+/// `current-user-principal`, then the principal's `calendar-home-set` and
+/// `calendar-user-address-set`, then OPTIONS on the home for scheduling.
+/// The login goes only to the address's domain and the `agreed` hosts.
+/// Fails with the most telling error.
 pub async fn find(
     http: &reqwest::Client,
     seen: &Seen,
-    candidates: &[String],
+    address: &str,
+    agreed: &[String],
     authorizer: &mut Authorizer<'_>,
 ) -> Result<Found, MailServerError> {
     let mut best: Option<MailServerError> = None;
-    for start in candidates.iter().flat_map(|candidate| starts(candidate)) {
-        match walk(http, seen, start, authorizer).await {
+    for start in starts(address) {
+        let reach = Reach::new(&start, agreed);
+        match walk(http, seen, start, &reach, authorizer).await {
             Ok(found) => return Ok(found),
             Err(error) => {
                 if best.as_ref().is_none_or(|best| rank(&error) < rank(best)) {
@@ -338,20 +448,14 @@ pub async fn find(
     }
     Err(best
         .unwrap_or_else(|| {
-            MailServerError::not_found("No calendar server answered at these addresses.")
+            MailServerError::not_found("No calendar server answered at this address.")
         })
         .on(ServerRole::Caldav))
 }
 
-/// A PROPFIND (Depth 0) with the login, renewing a refused token once.
-async fn propfind(
-    http: &reqwest::Client,
-    seen: &Seen,
-    url: Url,
-    props: &[(&str, &str)],
-    authorizer: &mut Authorizer<'_>,
-) -> Result<Answer, MailServerError> {
-    let outgoing = Outgoing {
+/// A PROPFIND (Depth 0) for `props`.
+fn propfind_request(url: Url, props: &[(&str, &str)]) -> Outgoing {
+    Outgoing {
         method: Method::from_bytes(b"PROPFIND").expect("a method"),
         url,
         headers: vec![
@@ -362,15 +466,35 @@ async fn propfind(
             ),
         ],
         body: dav::propfind(props).into_bytes(),
-    };
-    // Found addresses may lead anywhere (a domain's `.well-known` points to
-    // its provider), but never from https to http.
-    let anywhere = |_: &Url| true;
+    }
+}
+
+/// A PROPFIND (Depth 0) with the login, renewing a refused token once.
+/// Fails if it would have to leave `reach`.
+async fn propfind(
+    http: &reqwest::Client,
+    seen: &Seen,
+    url: Url,
+    props: &[(&str, &str)],
+    reach: &Reach,
+    authorizer: &mut Authorizer<'_>,
+) -> Result<Answer, MailServerError> {
+    reach.check(&url)?;
+    let outgoing = propfind_request(url, props);
+    let follow = |next: &Url| reach.permits(next);
     let authorization = authorizer.header().await?;
-    let answer = send(http, seen, &outgoing, Some(&authorization), &anywhere).await?;
+    let mut answer = send(http, seen, &outgoing, Some(&authorization), &follow).await?;
     if answer.status == 401 && authorizer.renew().await? {
         let authorization = authorizer.header().await?;
-        return send(http, seen, &outgoing, Some(&authorization), &anywhere).await;
+        answer = send(http, seen, &outgoing, Some(&authorization), &follow).await?;
+    }
+    // A redirect that wasn't followed: say where it leads.
+    if (300..400).contains(&answer.status)
+        && let Some(next) = answer
+            .header("location")
+            .and_then(|location| answer.url.join(location).ok())
+    {
+        reach.check(&next)?;
     }
     Ok(answer)
 }
@@ -393,6 +517,7 @@ async fn walk(
     http: &reqwest::Client,
     seen: &Seen,
     start: Url,
+    reach: &Reach,
     authorizer: &mut Authorizer<'_>,
 ) -> Result<Found, MailServerError> {
     let answer = propfind(
@@ -400,16 +525,15 @@ async fn walk(
         seen,
         start,
         &[(DAV, "current-user-principal")],
+        reach,
         authorizer,
     )
     .await?;
     let xml = multistatus(&answer)?;
     // No principal said: the address may be the principal itself.
     let principal = match dav::hrefs(&xml, DAV, "current-user-principal").first() {
-        Some(href) => answer
-            .url
-            .join(href)
-            .map_err(|_| MailServerError::server("The server named no usable principal."))?,
+        Some(href) => named(&answer.url, href)
+            .ok_or_else(|| MailServerError::server("The server named no usable principal."))?,
         None => answer.url.clone(),
     };
 
@@ -423,6 +547,7 @@ async fn walk(
             (CARDDAV, "addressbook-home-set"),
             (DAV, "displayname"),
         ],
+        reach,
         authorizer,
     )
     .await?;
@@ -430,11 +555,14 @@ async fn walk(
     let principal = props.url.clone();
     let home = dav::hrefs(&xml, CALDAV, "calendar-home-set")
         .first()
-        .and_then(|href| principal.join(href).ok())
+        .and_then(|href| named(&principal, href))
         .ok_or_else(|| MailServerError::not_found(format!("{} has no calendars.", answer.url)))?;
+    reach.check(&home)?;
+    // Address books elsewhere aren't worth asking about.
     let contacts = dav::hrefs(&xml, CARDDAV, "addressbook-home-set")
         .first()
-        .and_then(|href| principal.join(href).ok());
+        .and_then(|href| named(&principal, href))
+        .filter(|url| reach.permits(url));
     let addresses = dav::hrefs(&xml, CALDAV, "calendar-user-address-set");
     let address = addresses
         .iter()
@@ -488,8 +616,9 @@ fn add_origin(hosts: &mut Vec<String>, url: &Url) {
 
 /// Looks for the user's address books with the login: at `principal`
 /// (the calendar server's), then at each of `candidates` (a provider's
-/// contacts server, from `current-user-principal`). Nothing found, or any
-/// failure: `None` (contacts never stand in the way of the calendars).
+/// contacts server, from `current-user-principal`). The login stays on the
+/// domain of each. Nothing found, or any failure: `None` (contacts never
+/// stand in the way of the calendars).
 pub async fn find_contacts(
     http: &reqwest::Client,
     seen: &Seen,
@@ -497,20 +626,23 @@ pub async fn find_contacts(
     candidates: &[String],
     authorizer: &mut Authorizer<'_>,
 ) -> Option<FoundContacts> {
-    if let Some(principal) = principal
-        && let Some(found) = contacts_at(http, seen, principal, authorizer).await
-    {
-        return Some(found);
+    if let Some(principal) = principal {
+        let reach = Reach::new(&principal, &[]);
+        if let Some(found) = contacts_at(http, seen, principal, &reach, authorizer).await {
+            return Some(found);
+        }
     }
     for start in candidates
         .iter()
         .flat_map(|candidate| starts_at(candidate, "/.well-known/carddav"))
     {
+        let reach = Reach::new(&start, &[]);
         let Ok(answer) = propfind(
             http,
             seen,
             start,
             &[(DAV, "current-user-principal")],
+            &reach,
             authorizer,
         )
         .await
@@ -521,13 +653,13 @@ pub async fn find_contacts(
             continue;
         };
         let principal = match dav::hrefs(&xml, DAV, "current-user-principal").first() {
-            Some(href) => match answer.url.join(href) {
-                Ok(url) => url,
-                Err(_) => continue,
+            Some(href) => match named(&answer.url, href) {
+                Some(url) => url,
+                None => continue,
             },
             None => answer.url.clone(),
         };
-        if let Some(mut found) = contacts_at(http, seen, principal, authorizer).await {
+        if let Some(mut found) = contacts_at(http, seen, principal, &reach, authorizer).await {
             if let Some(origin) = origin(&answer.url)
                 && !found.hosts.contains(&origin)
             {
@@ -544,6 +676,7 @@ async fn contacts_at(
     http: &reqwest::Client,
     seen: &Seen,
     principal: Url,
+    reach: &Reach,
     authorizer: &mut Authorizer<'_>,
 ) -> Option<FoundContacts> {
     let answer = propfind(
@@ -551,6 +684,7 @@ async fn contacts_at(
         seen,
         principal,
         &[(CARDDAV, "addressbook-home-set")],
+        reach,
         authorizer,
     )
     .await
@@ -558,7 +692,8 @@ async fn contacts_at(
     let xml = multistatus(&answer).ok()?;
     let home = dav::hrefs(&xml, CARDDAV, "addressbook-home-set")
         .first()
-        .and_then(|href| answer.url.join(href).ok())?;
+        .and_then(|href| named(&answer.url, href))
+        .filter(|url| reach.permits(url))?;
     let mut hosts = Vec::new();
     add_origin(&mut hosts, &answer.url);
     add_origin(&mut hosts, &home);

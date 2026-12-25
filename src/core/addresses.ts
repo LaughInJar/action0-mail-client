@@ -105,33 +105,95 @@ function splitTopLevel(value: string): string[] {
   return parts;
 }
 
+/** Where the parts of a mailbox are, as an RFC 5322 parser sees them. */
+interface MailboxParts {
+  /** The text without comments (`(…)`, nested ones too). */
+  readonly text: string;
+  /** What the first comment says. */
+  readonly comment?: string;
+  /** The last `<…>` of {@link text}: start, and the end after the `>`. */
+  readonly angle?: { readonly start: number; readonly end: number };
+}
+
+/**
+ * Finds the `<address>` of a mailbox: outside quotes and comments, and the
+ * last one. A name can look like an address
+ * (`"Boss <boss@company.com>" <someone@else.net>`), so taking any other
+ * would show and answer somebody the mail isn't from.
+ */
+function mailboxParts(raw: string): MailboxParts {
+  let text = "";
+  let comment: string | undefined;
+  let start: number | undefined;
+  let angle: MailboxParts["angle"];
+
+  for (let i = 0; i < raw.length; i++) {
+    const char = raw[i] ?? "";
+    // A quote or bracket that never closes is just a character.
+    if (char === '"') {
+      const end = closing(raw, i, char);
+      text += raw.slice(i, end + 1);
+      i = end;
+      continue;
+    }
+    if (char === "(") {
+      const end = closing(raw, i, ")");
+      if (end > i) {
+        comment ??= raw.slice(i + 1, end).replace(/\\(.)/g, "$1");
+        i = end;
+        continue;
+      }
+    }
+    text += char;
+    if (char === "<") start = text.length - 1;
+    else if (char === ">" && start !== undefined) {
+      angle = { start, end: text.length };
+      start = undefined;
+    }
+  }
+  return {
+    text,
+    ...(comment === undefined ? {} : { comment }),
+    ...(angle ? { angle } : {}),
+  };
+}
+
+/**
+ * Where the quoted string or comment that starts at `start` ends (escapes
+ * skipped, comments can be nested); `start` if it never does.
+ */
+function closing(text: string, start: number, end: '"' | ")"): number {
+  let depth = 1;
+  for (let i = start + 1; i < text.length; i++) {
+    const char = text[i];
+    if (char === "\\") i++;
+    else if (char === end) {
+      if (--depth === 0) return i;
+    } else if (char === "(" && end === ")") depth++;
+  }
+  return start;
+}
+
 function parseMailbox(
   raw: string,
   decodeName: (name: string) => string,
 ): EmailAddress | undefined {
-  const text = raw.trim();
-  if (!text) return undefined;
-
-  const angle = /<([^>]*)>/.exec(text);
-  if (angle) {
-    const address = (angle[1] ?? "").trim();
-    if (!address.includes("@")) return undefined;
-    const name = cleanName(
-      text.slice(0, angle.index) + text.slice(angle.index + angle[0].length),
-      decodeName,
-    );
-    return name ? { name, address } : { address };
-  }
-
-  const comment = /\(([^)]*)\)/.exec(text);
-  const address = text.replace(/\([^)]*\)/g, "").trim();
+  const { text, comment, angle } = mailboxParts(raw);
+  const address = (
+    angle ? text.slice(angle.start + 1, angle.end - 1) : text
+  ).trim();
   if (!address.includes("@")) return undefined;
-  const name = comment ? cleanName(comment[1] ?? "", decodeName) : "";
+  const name = cleanName(
+    angle
+      ? text.slice(0, angle.start) + text.slice(angle.end)
+      : (comment ?? ""),
+    decodeName,
+  );
   return name ? { name, address } : { address };
 }
 
 function cleanName(raw: string, decodeName: (name: string) => string): string {
-  let name = raw.replace(/\([^)]*\)/g, "").trim();
+  let name = raw.trim();
   if (name.startsWith('"') && name.endsWith('"') && name.length >= 2) {
     name = name.slice(1, -1).replace(/\\(.)/g, "$1");
   }

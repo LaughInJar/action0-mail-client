@@ -27,6 +27,11 @@ export interface GoogleAuthSessionOptions {
   readonly onDemandScopes?: readonly string[];
   /** Email of the account, used as login hint so re-auth skips the account chooser. */
   readonly loginHint: string;
+  /**
+   * The email of the account a token is for (the token response doesn't say).
+   * A popup's token is kept only if it's this session's account.
+   */
+  readonly identify: (accessToken: string) => Promise<string>;
   readonly tokenStore: TokenStore;
   readonly now?: () => number;
   /** Override for tests. */
@@ -52,6 +57,8 @@ export class GoogleAuthSession implements AuthSession {
   #status: AuthStatus;
   #pending: Promise<void> | undefined;
   #expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Counts sign-outs: a token that arrives after one isn't kept. */
+  #signOuts = 0;
   /** Optional scopes the user declined; not asked for again in this page. */
   readonly #declined = new Set<string>();
   /**
@@ -131,6 +138,7 @@ export class GoogleAuthSession implements AuthSession {
 
   async signOut(): Promise<void> {
     const token = this.#options.tokenStore.load();
+    this.#signOuts++;
     clearTimeout(this.#expiryTimer);
     this.#options.tokenStore.clear();
     this.#setStatus("signed-out");
@@ -168,6 +176,7 @@ export class GoogleAuthSession implements AuthSession {
       prompt: "",
       loginHint: this.#options.loginHint,
     } as const;
+    const signOuts = this.#signOuts;
     // Open the popup synchronously when GIS is ready, to stay inside the user gesture.
     const ready = this.#gisPeek();
     const token = await requestGoogleToken(
@@ -175,6 +184,11 @@ export class GoogleAuthSession implements AuthSession {
       request,
       this.#now,
     );
+    await this.#checkAccount(token);
+    if (signOuts !== this.#signOuts)
+      throw new MailError("auth-required", "Signed out meanwhile.", {
+        reason: "signInAgain",
+      });
     this.#options.tokenStore.save(token);
     this.#rememberDeclined(token);
     for (const s of token.scope.split(" "))
@@ -183,6 +197,22 @@ export class GoogleAuthSession implements AuthSession {
     this.#scheduleExpiry();
     // Expiry changes even if the status doesn't.
     this.#emitter.emit();
+  }
+
+  /**
+   * Refuses a token of another account: the login hint only preselects one,
+   * the popup can still be answered with any.
+   */
+  async #checkAccount(token: StoredToken): Promise<void> {
+    const expected = this.#options.loginHint;
+    const actual = await this.#options.identify(token.accessToken);
+    if (actual.toLowerCase() === expected.toLowerCase()) return;
+    // Not revoked: that account may be connected too, and would lose access.
+    throw new MailError(
+      "auth-required",
+      `Signed in as ${actual} instead of ${expected}.`,
+      { reason: "wrongAccount", params: { actual, expected } },
+    );
   }
 
   /** Flips the status to `expired` when the token runs out, so the UI can react without a failed request. */

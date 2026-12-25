@@ -1,4 +1,6 @@
 import DOMPurify, { type Config } from "dompurify";
+import { filterAttribute, isLink } from "./attributes";
+import { filterCss } from "./css";
 
 /** Result of {@link sanitizeMailHtml}. */
 export interface SanitizedMail {
@@ -42,10 +44,8 @@ const CONFIG: Config = {
   ALLOW_DATA_ATTR: false,
 };
 
-const REMOTE_URL = /^\s*(?:https?:)?\/\//i;
-const REMOTE_SRCSET = /(?:^|,)\s*(?:https?:)?\/\//i;
-const REMOTE_CSS = /url\(\s*['"]?\s*(?:https?:)?\/\/|@import/i;
-const URL_ATTRIBUTES = ["src", "background", "poster", "data", "href"] as const;
+/** For finding out what would be left out; nothing is changed here. */
+const NOTHING_REMOTE = { allowRemoteImages: false } as const;
 
 let purifier: ReturnType<typeof DOMPurify> | undefined;
 /** Set by the hooks during one (synchronous) sanitize call. */
@@ -56,24 +56,24 @@ function getPurifier() {
   const instance = DOMPurify(window);
 
   instance.addHook("uponSanitizeElement", (node, data) => {
-    if (data.tagName === "style" && REMOTE_CSS.test(node.textContent ?? ""))
+    if (
+      data.tagName === "style" &&
+      filterCss(node.textContent ?? "", NOTHING_REMOTE).remote
+    )
       remoteFound = true;
   });
 
   instance.addHook("afterSanitizeAttributes", (node) => {
-    const tag = node.tagName.toLowerCase();
-    for (const attribute of URL_ATTRIBUTES) {
-      // Links don't load anything by themselves.
-      if (attribute === "href" && tag !== "image" && tag !== "use") continue;
-      const value = node.getAttribute(attribute);
-      if (value !== null && REMOTE_URL.test(value)) remoteFound = true;
-    }
-    const srcset = node.getAttribute("srcset");
-    if (srcset !== null && REMOTE_SRCSET.test(srcset)) remoteFound = true;
-    const style = node.getAttribute("style");
-    if (style !== null && REMOTE_CSS.test(style)) remoteFound = true;
-
-    if (tag === "a" && node.hasAttribute("href")) {
+    remoteFound ||= [...node.attributes].some(
+      ({ name, value }) =>
+        filterAttribute(node, name, value, NOTHING_REMOTE).remote,
+    );
+    // Also areas of image maps and links in SVG drawings: any of them would
+    // otherwise open inside the mail's frame.
+    if (
+      isLink(node) &&
+      (node.hasAttribute("href") || node.hasAttribute("xlink:href"))
+    ) {
       node.setAttribute("target", "_blank");
       node.setAttribute("rel", "noopener noreferrer");
     }

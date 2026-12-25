@@ -48,6 +48,17 @@ describe("sanitizeMailHtml", () => {
     expect(html).toContain('rel="noopener noreferrer"');
   });
 
+  it("does so for image maps and links in SVG drawings too", () => {
+    const { html } = sanitizeMailHtml(
+      `<map name="m"><area href="https://a.example/"></map>
+       <svg><a xlink:href="https://b.example/"><text>b</text></a></svg>
+       <svg><a href="https://c.example/"><text>c</text></a></svg>`,
+    );
+    expect(html.match(/target="_blank" rel="noopener noreferrer"/g)).toEqual(
+      Array.from({ length: 3 }, () => expect.any(String) as string),
+    );
+  });
+
   it.each([
     ['<img src="https://t.example/p.gif">', true],
     ['<img src="//t.example/p.gif">', true],
@@ -59,6 +70,21 @@ describe("sanitizeMailHtml", () => {
       '<style>.x{background-image:url("https://t.example/x.png")}</style>',
       true,
     ],
+    // What a search for "url(https://" would miss.
+    ['<img src="/\t/t.example/p.gif">', true],
+    ['<img src="https:\\\\t.example/p.gif">', true],
+    ["<p style='background:image-set(\"https://t.example/x\" 1x)'></p>", true],
+    ['<p style="background:\\75rl(https://t.example/x.png)"></p>', true],
+    ["<style>.x{background:u\\72 l('//t.example/x')}</style>", true],
+    [
+      '<svg><filter id="f"><feImage href="https://t.example/x"/></filter></svg>',
+      true,
+    ],
+    ['<svg><rect mask="url(https://t.example/m.svg#m)"/></svg>', true],
+    ['<svg><a href="https://t.example/(x)"><text>x</text></a></svg>', false],
+    ['<svg><rect fill="url(#gradient)"/></svg>', false],
+    ['<p style="background:url(images/x.png)">not remote</p>', false],
+    ["<style>a[href^='https://t.example']{color:red}</style>", false],
     ['<img src="cid:logo@x"><img src="data:image/png;base64,AAAA">', false],
     ['<a href="https://example.com">just a link</a>', false],
   ])("detects remote content in %s → %s", (input, expected) => {

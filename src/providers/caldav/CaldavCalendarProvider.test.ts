@@ -386,7 +386,7 @@ describe("CaldavCalendarProvider", () => {
   });
 
   it("takes a guest's answer mail into the event when it sends the mails itself", async () => {
-    const { provider, server } = await setup();
+    const { provider, server, mails } = await setup();
     await provider.listCalendars();
     const { event } = await provider.createEvent(
       { ...draft, guests: [{ address: "anna@example.org" }] },
@@ -405,11 +405,134 @@ describe("CaldavCalendarProvider", () => {
       "END:VEVENT",
       "END:VCALENDAR",
     ].join("\r\n");
-    const updated = await provider.applyReply(reply);
+    const updated = await provider.applyReply(reply, "Anna@example.org");
     expect(updated?.attendees).toEqual([
       expect.objectContaining({ response: "accepted" }),
     ]);
     const [file] = Object.keys(server.files("personal"));
-    expect(server.text("personal", file!)).toContain("PARTSTAT=ACCEPTED");
+    const text = server.text("personal", file!)?.replace(/\r?\n /g, "");
+    expect(text).toContain("PARTSTAT=ACCEPTED");
+    // When it was given is action0's own note: guests don't get it.
+    expect(text).toContain("X-ACTION0-ANSWERED=20261010T000000Z");
+    await provider.updateEvent(updated!, { location: "Room 2" }, "all", {
+      notify: true,
+    });
+    expect(mails).toHaveLength(1);
+    expect(mails[0]?.calendar.ics).toContain("PARTSTAT=ACCEPTED");
+    expect(mails[0]?.calendar.ics).not.toContain("X-ACTION0");
+  });
+
+  describe("guests' answer mails", () => {
+    /** A series of the user's with two guests, at version 2. */
+    const series = icsEvent({
+      uid: "team",
+      start: "20261005T070000Z",
+      end: "20261005T073000Z",
+      summary: "Team",
+      extra: [
+        "RRULE:FREQ=WEEKLY;COUNT=4",
+        "SEQUENCE:2",
+        "ORGANIZER:mailto:me@example.com",
+        "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:anna@example.org",
+        "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.org",
+      ],
+    });
+    const reply = (options: {
+      readonly from?: string;
+      readonly status: string;
+      readonly at?: string;
+      readonly sequence?: number;
+      readonly occurrence?: string;
+    }) =>
+      [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "METHOD:REPLY",
+        "BEGIN:VEVENT",
+        "UID:team",
+        `DTSTAMP:${options.at ?? "20261002T100000Z"}`,
+        `SEQUENCE:${String(options.sequence ?? 2)}`,
+        ...(options.occurrence ? [`RECURRENCE-ID:${options.occurrence}`] : []),
+        "ORGANIZER:mailto:me@example.com",
+        `ATTENDEE;PARTSTAT=${options.status}:mailto:${options.from ?? "anna@example.org"}`,
+        "END:VEVENT",
+        "END:VCALENDAR",
+      ].join("\r\n");
+    const start = async () => {
+      const { provider, server } = await setup({
+        objects: { personal: { "team.ics": series } },
+      });
+      await provider.listCalendars();
+      /** Anna's answer to each occurrence. */
+      const answers = async () =>
+        (await provider.listEvents([PERSONAL], OCTOBER)).map(
+          (event) =>
+            event.attendees.find(
+              ({ address }) => address.address === "anna@example.org",
+            )?.response,
+        );
+      return { provider, server, answers };
+    };
+    const ANNA = "anna@example.org";
+
+    it("count only for the guest who sent them", async () => {
+      const { provider, server, answers } = await start();
+      const forged = reply({ status: "DECLINED" });
+      expect(
+        await provider.applyReply(forged, "bob@example.org"),
+      ).toBeUndefined();
+      expect(server.text("personal", "team.ics")).toBe(series);
+      expect(await provider.applyReply(forged, ANNA)).toBeDefined();
+      expect(new Set(await answers())).toEqual(new Set(["declined"]));
+      expect(server.text("personal", "team.ics")).toContain(
+        "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.org",
+      );
+    });
+
+    it("count only for the occurrence they name", async () => {
+      const { provider, answers } = await start();
+      await provider.applyReply(reply({ status: "ACCEPTED" }), ANNA);
+      await provider.applyReply(
+        reply({
+          status: "DECLINED",
+          at: "20261003T100000Z",
+          occurrence: "20261012T070000Z",
+        }),
+        ANNA,
+      );
+      expect(await answers()).toEqual([
+        "accepted",
+        "declined",
+        "accepted",
+        "accepted",
+      ]);
+      // One the series doesn't have changes nothing.
+      expect(
+        await provider.applyReply(
+          reply({ status: "DECLINED", occurrence: "20261013T070000Z" }),
+          ANNA,
+        ),
+      ).toBeUndefined();
+    });
+
+    it("don't bring back an earlier answer", async () => {
+      const { provider, server, answers } = await start();
+      const first = reply({ status: "ACCEPTED" });
+      const second = reply({ status: "DECLINED", at: "20261003T100000Z" });
+      await provider.applyReply(first, ANNA);
+      await provider.applyReply(second, ANNA);
+      const text = server.text("personal", "team.ics");
+      // Opening the first mail again, then the second.
+      expect(await provider.applyReply(first, ANNA)).toBeUndefined();
+      expect(await provider.applyReply(second, ANNA)).toBeDefined();
+      expect(server.text("personal", "team.ics")).toBe(text);
+      expect(new Set(await answers())).toEqual(new Set(["declined"]));
+      // One to an earlier version counts: the guests may not know of the new one.
+      await provider.applyReply(
+        reply({ status: "ACCEPTED", at: "20261004T100000Z", sequence: 1 }),
+        ANNA,
+      );
+      expect(new Set(await answers())).toEqual(new Set(["accepted"]));
+    });
   });
 });

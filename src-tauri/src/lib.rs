@@ -57,10 +57,10 @@ pub fn run() {
             data.join("caldav.vault"),
             keys.clone(),
         )));
-        app.manage(ai::Ai::new(
-            http.clone(),
-            vault::LazyVault::new(data.join("ai.vault"), keys),
-        ));
+        app.manage(ai::Ai::new(vault::LazyVault::new(
+            data.join("ai.vault"),
+            keys,
+        )));
         app.manage(net::Requests::new(http));
         files::clear(app.handle());
         #[cfg(desktop)]

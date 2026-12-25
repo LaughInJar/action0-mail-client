@@ -6,7 +6,8 @@ use url::Url;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, Request as MockRequest, ResponseTemplate};
 
-use super::http::{self, Authorizer, Outgoing};
+use super::discover::{Candidate, CandidateSource, first_server};
+use super::http::{self, Authorizer, Outgoing, Reach};
 use super::*;
 use crate::imap::ErrorKind;
 use crate::imap::testing::{self, TestCa};
@@ -80,11 +81,15 @@ async fn calendar_server() -> MockServer {
     server
 }
 
-fn setup(urls: Vec<String>, password: &str) -> Setup {
+/// Connecting at `url`; the mock servers speak plain HTTP, as a user can
+/// agree to.
+fn setup(url: String, password: &str) -> Setup {
     Setup {
         key: None,
         label: Some(" Home ".into()),
-        urls,
+        url,
+        hosts: Vec::new(),
+        insecure: true,
         login: SetupLogin::Password {
             username: "me".into(),
             password: password.into(),
@@ -112,7 +117,7 @@ async fn finds_the_calendars_from_the_server_address() {
     let (imap, caldav) = states("find");
     // A bare address is also tried at its `.well-known`, which redirects.
     let info = caldav
-        .connect(&imap, setup(vec![format!("{}/", server.uri())], "secret"))
+        .connect(&imap, setup(format!("{}/", server.uri()), "secret"))
         .await
         .unwrap();
     assert!(info.key.starts_with("caldav:"));
@@ -154,34 +159,213 @@ async fn says_when_the_login_is_refused_or_nothing_is_there() {
     let server = calendar_server().await;
     let (imap, caldav) = states("refused");
     let error = caldav
-        .connect(
-            &imap,
-            setup(vec![format!("{}/dav/", server.uri())], "wrong"),
-        )
+        .connect(&imap, setup(format!("{}/dav/", server.uri()), "wrong"))
         .await
         .unwrap_err();
-    // wiremock answers 404 to the wrong login (no mock matches it)…
+    // wiremock answers 404 to the wrong login (no mock matches it).
     assert_eq!(error.kind, ErrorKind::NotFound);
     assert_eq!(error.server, Some(ServerRole::Caldav));
 
     let refusing = MockServer::start().await;
     Mock::given(method("PROPFIND"))
+        .and(path("/"))
         .respond_with(ResponseTemplate::new(401))
         .mount(&refusing)
         .await;
     let error = caldav
+        .connect(&imap, setup(refusing.uri(), "wrong"))
+        .await
+        .unwrap_err();
+    // Nothing at its `.well-known`, but the refusal is more telling.
+    assert_eq!(error.kind, ErrorKind::Auth);
+    assert!(caldav.vault().all().is_empty());
+}
+
+#[test]
+fn takes_a_login_no_further_than_agreed() {
+    let url = |url: &str| Url::parse(url).unwrap();
+    let reach = Reach::new(
+        &url("https://dav.example.co.uk:8443/x"),
+        &["dav.provider.net".to_string()],
+    );
+    for allowed in [
+        "https://dav.example.co.uk/",
+        "https://p42-caldav.example.co.uk/me/",
+        "https://example.co.uk:8443/",
+        "https://p7.dav.provider.net/",
+    ] {
+        assert!(reach.permits(&url(allowed)), "{allowed}");
+    }
+    for refused in [
+        "http://dav.example.co.uk:8443/x",
+        "https://other.co.uk/",
+        "https://example.co.uk.evil.net/",
+        "https://me:x@dav.example.co.uk/",
+        "https://127.0.0.1/",
+        "ftp://dav.example.co.uk/",
+    ] {
+        assert!(!reach.permits(&url(refused)), "{refused}");
+    }
+    // Numbers aren't names: the last two don't make a domain.
+    let reach = Reach::new(&url("https://192.168.1.10/"), &[]);
+    assert!(reach.permits(&url("https://192.168.1.10:8443/")));
+    assert!(!reach.permits(&url("https://10.0.1.10/")));
+    // Unencrypted only at the very address the user typed.
+    let reach = Reach::new(&url("http://nas.local:5232/"), &[]);
+    assert!(reach.permits(&url("http://nas.local:5232/me/")));
+    assert!(reach.permits(&url("https://nas.local/")));
+    assert!(!reach.permits(&url("http://nas.local/")));
+}
+
+#[tokio::test]
+async fn asks_before_the_login_goes_to_another_domain() {
+    let other = "https://dav.provider.invalid/dav/";
+    // The server leads elsewhere by a redirect, its principal, or its home.
+    let redirecting = MockServer::start().await;
+    Mock::given(method("PROPFIND"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", other))
+        .mount(&redirecting)
+        .await;
+    let principal = MockServer::start().await;
+    Mock::given(method("PROPFIND"))
+        .respond_with(multistatus(&format!(
+            "<d:current-user-principal><d:href>{other}</d:href></d:current-user-principal>"
+        )))
+        .mount(&principal)
+        .await;
+    let home = MockServer::start().await;
+    Mock::given(method("PROPFIND"))
+        .respond_with(multistatus(&format!(
+            "<c:calendar-home-set><d:href>{other}</d:href></c:calendar-home-set>"
+        )))
+        .mount(&home)
+        .await;
+    let (imap, caldav) = states("elsewhere");
+    for server in [&redirecting, &principal, &home] {
+        let error = caldav
+            .connect(&imap, setup(format!("{}/dav/", server.uri()), "secret"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Elsewhere);
+        assert_eq!(error.host.as_deref(), Some("dav.provider.invalid"));
+        assert_eq!(
+            serde_json::to_value(&error).unwrap()["host"],
+            "dav.provider.invalid"
+        );
+    }
+    // Agreed: it goes on there (where nothing answers in this test).
+    let info = caldav
         .connect(
             &imap,
-            setup(
-                vec![format!("{}/dav/", server.uri()), refusing.uri()],
-                "wrong",
-            ),
+            Setup {
+                hosts: vec!["dav.provider.invalid".into()],
+                ..setup(format!("{}/dav/", home.uri()), "secret")
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(info.home, other);
+}
+
+#[tokio::test]
+async fn sends_no_login_without_encryption_unless_agreed() {
+    let server = calendar_server().await;
+    let plain = MockServer::start().await;
+    let (imap, caldav) = states("insecure");
+    let error = caldav
+        .connect(
+            &imap,
+            Setup {
+                insecure: false,
+                ..setup(format!("{}/dav/", server.uri()), "secret")
+            },
         )
         .await
         .unwrap_err();
-    // …and a refusal is the more telling of the two.
-    assert_eq!(error.kind, ErrorKind::Auth);
-    assert!(caldav.vault().all().is_empty());
+    assert_eq!(error.kind, ErrorKind::Tls);
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    // Agreed for this address only, not for others it names.
+    let naming = MockServer::start().await;
+    Mock::given(method("PROPFIND"))
+        .respond_with(multistatus(&format!(
+            "<d:current-user-principal><d:href>{}/me/</d:href></d:current-user-principal>",
+            plain.uri()
+        )))
+        .mount(&naming)
+        .await;
+    let error = caldav
+        .connect(&imap, setup(format!("{}/dav/", naming.uri()), "secret"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Tls);
+    assert!(plain.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn looks_for_a_server_without_the_login() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let candidate = |url: String, source: CandidateSource| Candidate {
+        url,
+        source,
+        provider_name: None,
+        app_password_url: None,
+    };
+    let website = MockServer::start().await;
+    let server = MockServer::start().await;
+    Mock::given(method("PROPFIND"))
+        .and(path("/.well-known/caldav"))
+        .respond_with(ResponseTemplate::new(301).insert_header("location", "/dav/"))
+        .mount(&server)
+        .await;
+    Mock::given(method("PROPFIND"))
+        .and(path("/dav/"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+    let found = first_server(vec![
+        candidate(website.uri(), CandidateSource::Dns),
+        candidate(
+            format!("{}/.well-known/caldav", server.uri()),
+            CandidateSource::WellKnown,
+        ),
+        candidate("https://mail.invalid/".into(), CandidateSource::MailHost),
+    ])
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(found.url, format!("{}/dav/", server.uri()));
+    assert_eq!(found.source, CandidateSource::WellKnown);
+    for asked in [&website, &server] {
+        let requests = asked.received_requests().await.unwrap();
+        assert!(!requests.is_empty());
+        assert!(
+            requests
+                .iter()
+                .all(|request| !request.headers.contains_key("authorization"))
+        );
+    }
+
+    let none = first_server(vec![candidate(website.uri(), CandidateSource::WellKnown)]).await;
+    assert_eq!(none.unwrap(), None);
+    // action0 knows its providers' servers: no need to ask.
+    let known = candidate(
+        "https://dav.known.invalid/".into(),
+        CandidateSource::Provider,
+    );
+    assert_eq!(
+        first_server(vec![known.clone()]).await.unwrap(),
+        Some(known)
+    );
+    // A certificate that isn't trusted yet: only the user can say.
+    let untrusted = candidate(
+        https_once(testing::self_signed(&["127.0.0.1"])).await,
+        CandidateSource::MailHost,
+    );
+    assert_eq!(
+        first_server(vec![untrusted.clone()]).await.unwrap(),
+        Some(untrusted)
+    );
 }
 
 #[tokio::test]
@@ -194,7 +378,9 @@ async fn shares_the_mail_accounts_login() {
             Setup {
                 key: Some("imap:me@example.org".into()),
                 label: None,
-                urls: vec![format!("{}/dav/", server.uri())],
+                url: format!("{}/dav/", server.uri()),
+                hosts: Vec::new(),
+                insecure: true,
                 login: SetupLogin::SameAsMail { same_as_mail: true },
                 trust: None,
             },
@@ -235,7 +421,9 @@ async fn shares_the_mail_accounts_login() {
             Setup {
                 key: Some("imap:me@example.org".into()),
                 label: None,
-                urls: vec![format!("{}/dav/", server.uri())],
+                url: format!("{}/dav/", server.uri()),
+                hosts: Vec::new(),
+                insecure: true,
                 login: SetupLogin::SameAsMail { same_as_mail: true },
                 trust: None,
             },
@@ -287,10 +475,7 @@ async fn adds_its_own_login_and_follows_redirects_only_on_the_servers_hosts() {
 
     let (imap, caldav) = states("request");
     let info = caldav
-        .connect(
-            &imap,
-            setup(vec![format!("{}/dav/", server.uri())], "secret"),
-        )
+        .connect(&imap, setup(format!("{}/dav/", server.uri()), "secret"))
         .await
         .unwrap();
     let request = |method: &str, url: String, headers: Vec<(String, String)>| RequestMeta {
@@ -648,6 +833,23 @@ fn knows_where_a_providers_contacts_are() {
         ),
         ["https://carddav.fastmail.com/dav/"]
     );
+    // A calendar server's own login never goes to the address's provider.
+    for (key, username) in [
+        ("imap:me@fastmail.fm", "me"),
+        ("caldav:x", "me@fastmail.fm"),
+    ] {
+        assert!(
+            contacts_candidates(
+                key,
+                &Login::Password {
+                    username: username.into(),
+                    password: "x".into()
+                },
+                "https://cloud.example.org/remote.php/dav/calendars/me/"
+            )
+            .is_empty()
+        );
+    }
     // A calendar-only server: by the login's address, else by its host.
     assert_eq!(
         contacts_candidates(

@@ -741,9 +741,11 @@ export class GraphProvider implements MailProvider {
 
   move(
     ids: readonly MessageId[],
-    { to }: { readonly from: MailboxId; readonly to: MailboxId },
+    options: { readonly from: MailboxId; readonly to: MailboxId },
     signal?: AbortSignal,
   ): Promise<MutationResult> {
+    // Graph moves a message out of whichever folder it's in.
+    const { to } = options;
     if (isViewId(to)) return Promise.reject(notAFolder(to));
     return this.#moveAll(ids, to, signal);
   }

@@ -20,16 +20,16 @@ export function mockViewport(
     let matches = false;
     if (minWidth) matches = width >= Number(minWidth[1]);
     else if (query.includes("pointer: coarse")) matches = coarse;
-    return {
+    // Without the deprecated `addListener` and `removeListener`.
+    const list: Omit<MediaQueryList, "addListener" | "removeListener"> = {
       matches,
       media: query,
       onchange: null,
       addEventListener: () => undefined,
       removeEventListener: () => undefined,
-      addListener: () => undefined,
-      removeListener: () => undefined,
       dispatchEvent: () => false,
     };
+    return list as MediaQueryList;
   };
   vi.stubGlobal("matchMedia", matchMedia);
 }

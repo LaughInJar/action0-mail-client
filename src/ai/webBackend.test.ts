@@ -64,6 +64,7 @@ describe("the web app's AI backend", () => {
       body: "{}",
       credentials: "omit",
       referrerPolicy: "no-referrer",
+      redirect: "error",
     });
 
     const openai: AiServiceConfig = { id: "o1", kind: "openai" };

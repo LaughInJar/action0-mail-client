@@ -92,6 +92,13 @@ export function createGmailModule({
     // Reported again (with UI) when the user tries to sign in.
   });
 
+  // The token response doesn't say whose token it is; ask Gmail.
+  const identify = async (accessToken: string) => {
+    const auth = new StaticAuthSession("signed-in", accessToken);
+    const http = new GmailHttp({ auth, ...net });
+    return (await http.get<GmailProfile>("profile")).emailAddress;
+  };
+
   const sessionFor = (account: Account) =>
     new GoogleAuthSession({
       clientId,
@@ -99,6 +106,7 @@ export function createGmailModule({
       optionalScope: OPTIONAL_SCOPES,
       onDemandScopes: [...CALENDAR_SCOPES, CONTACTS_WRITE_SCOPE],
       loginHint: account.email,
+      identify,
       tokenStore: sessionTokenStore(account.id, tokenStorage),
     });
 
@@ -118,16 +126,11 @@ export function createGmailModule({
           prompt: "select_account",
         });
 
-        // The token response doesn't say whose token it is; ask Gmail.
-        const probe = new StaticAuthSession("signed-in", token.accessToken);
-        const profile = await new GmailHttp({ auth: probe }).get<GmailProfile>(
-          "profile",
-        );
-
+        const email = await identify(token.accessToken);
         const account: Account = {
-          id: asAccountId(`gmail:${profile.emailAddress.toLowerCase()}`),
+          id: asAccountId(`gmail:${email.toLowerCase()}`),
           type: "gmail",
-          email: profile.emailAddress,
+          email,
         };
         sessionTokenStore(account.id, tokenStorage).save(token);
         return { account, auth: sessionFor(account) };

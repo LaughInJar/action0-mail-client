@@ -23,7 +23,7 @@ const META_HEADER = "x-a0-imap";
  */
 export function toMailServerError(error: unknown): MailServerError {
   if (typeof error === "object" && error !== null) {
-    const { kind, message, server, certificate } = error as Record<
+    const { kind, message, server, certificate, host } = error as Record<
       string,
       unknown
     >;
@@ -41,6 +41,7 @@ export function toMailServerError(error: unknown): MailServerError {
           ...(typeof certificate === "object" && certificate !== null
             ? { certificate: certificate as MailServerCertificate }
             : {}),
+          ...(typeof host === "string" ? { host } : {}),
         },
       );
   }

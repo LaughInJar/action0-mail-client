@@ -350,3 +350,11 @@ _Approved decisions go here, newest last, one line each with a short rationale._
   - "Delete forever" only takes what's in the Trash or Spam being shown, never a conversation's other messages, and the question says so.
   - A part is an inline image only if the mail's HTML shows its `Content-ID`; otherwise it's a file. Attachments action0 can't show (OneDrive links in Outlook drafts) stay in the draft.
   - Switching off a Sieve rule with `elsif`/`else` wraps the whole rule in `if false { … }`, since its other branches would run otherwise.
+- **Security fixes decisions:**
+  - A calendar server found for an address is named, and the user agrees, before the mail password goes there. While a server is set up the login stays on its registered domain; one that leads to another domain asks first. Encryption is required; only an `http://` address the user typed and confirmed after a warning goes without.
+  - A Google sign-in only counts for the account it was started for; another account's token is refused.
+  - Remote content is recognised in one place for the reader and for printing (`src/security/remote.ts`, `css.ts`, `attributes.ts`), with addresses and CSS read the way browsers read them; the printout gets nodes, never HTML that's parsed again.
+  - A guest's answer mail counts only for the guest who sent it, only for the occurrence it names, and never replaces a newer answer.
+  - Android: no backups, neither to the cloud nor to a new phone (accounts are connected again there); files shared by other apps are taken only from other apps' `content:` addresses.
+  - A login renewed while its account is signed out isn't kept, nor is the key or sign-in of an AI service that isn't added after all. AI requests don't follow redirects to another server.
+  - `npm audit` and `cargo audit` are clean before a release; the updater is built without its `zip` feature.
