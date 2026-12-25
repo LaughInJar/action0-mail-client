@@ -146,7 +146,7 @@ export function mailActionItems(
               icon: "trash",
               danger: true,
               run: () => {
-                actions.requestDeleteForever(ids);
+                actions.requestDeleteForever(ids, options);
               },
             }),
           ]

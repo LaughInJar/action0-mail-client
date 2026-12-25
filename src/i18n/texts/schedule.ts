@@ -27,6 +27,8 @@ const en = {
   rescheduled: (when: string) => `Rescheduled for ${when}`,
   unscheduled: "Back in Drafts",
   sent: (subject: string) => `Sent your scheduled mail “${subject}”`,
+  sentWithoutCopy: (subject: string, why: string) =>
+    `Sent your scheduled mail “${subject}”, but there’s no copy in Sent: ${why}`,
   couldntSchedule: "Couldn’t schedule the mail",
   couldntUnschedule: "Couldn’t take the mail back",
   couldntSend: "Couldn’t send the scheduled mail",
@@ -77,6 +79,8 @@ const de: typeof en = {
   rescheduled: (when: string) => `Neu geplant für ${when}`,
   unscheduled: "Zurück in den Entwürfen",
   sent: (subject: string) => `Geplante Mail „${subject}“ gesendet`,
+  sentWithoutCopy: (subject: string, why: string) =>
+    `Geplante Mail „${subject}“ gesendet, aber ohne Kopie in „Gesendet“: ${why}`,
   couldntSchedule: "Die Mail konnte nicht geplant werden",
   couldntUnschedule: "Die Mail konnte nicht zurückgeholt werden",
   couldntSend: "Die geplante Mail konnte nicht gesendet werden",

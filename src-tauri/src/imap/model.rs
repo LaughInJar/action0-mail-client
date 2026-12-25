@@ -242,6 +242,9 @@ pub struct FlagsRequest {
     pub seen: Option<bool>,
     #[serde(default)]
     pub flagged: Option<bool>,
+    /// Marked as a draft (`\Draft`): a sent draft moved into Sent isn't one.
+    #[serde(default)]
+    pub draft: Option<bool>,
     /// Keywords to set (Snooze's).
     #[serde(default)]
     pub add: Vec<String>,

@@ -1,4 +1,4 @@
-import type { Draft, DraftInput } from "./compose";
+import type { Draft, DraftInput, SentDraft } from "./compose";
 import type { Schedule } from "./schedule";
 import type {
   AttachmentId,
@@ -403,12 +403,14 @@ export interface MailProvider {
 
   /**
    * Sends a draft with the given (final) content. The draft is gone
-   * afterwards; the sent message is in the sent mailbox.
+   * afterwards; the sent message is in the sent mailbox. Rejects only if
+   * the mail didn't go out: once the server has it, a missing copy is
+   * reported in the result ({@link SentDraft.copyFailed}).
    */
   sendDraft(
     draft: DraftInput & { readonly id: DraftId },
     signal?: AbortSignal,
-  ): Promise<{ readonly messageId: MessageId }>;
+  ): Promise<SentDraft>;
 
   /**
    * Schedules a draft to go out at `schedule.sendAt` (only with

@@ -1,8 +1,9 @@
 import {
-  attachmentOf,
+  draftAttachments,
   type Draft,
   type DraftInput,
   type OutgoingAttachment,
+  type SentDraft,
 } from "../../core/compose";
 import { isMailError, MailError } from "../../core/errors";
 import {
@@ -98,6 +99,7 @@ import {
   SNOOZE_PROPERTY,
   SUMMARY_SELECT,
   toAddresses,
+  toAttachmentInfo,
   toInvitation,
   toMessage,
   toMessageSummary,
@@ -933,9 +935,7 @@ export class GraphProvider implements MailProvider {
       subject: message.subject,
       html,
       text: message.body.text ?? "",
-      attachments: message.attachments.map((part) =>
-        attachmentOf(message.id, part),
-      ),
+      attachments: draftAttachments(message),
       threading: {
         ...(message.threadId === undefined
           ? {}
@@ -955,7 +955,7 @@ export class GraphProvider implements MailProvider {
   async sendDraft(
     draft: DraftInput & { readonly id: DraftId },
     signal?: AbortSignal,
-  ): Promise<{ readonly messageId: MessageId }> {
+  ): Promise<SentDraft> {
     // Without its Send later time, if it had one.
     const { schedule: _schedule, ...content } = draft;
     await this.saveDraft(content, signal);
@@ -2064,7 +2064,8 @@ export class GraphProvider implements MailProvider {
   /**
    * Makes the draft's attachments match `wanted`: removes the others and
    * uploads what isn't there yet (files this provider uploaded before, and
-   * the draft's own parts, aren't uploaded again).
+   * the draft's own parts, aren't uploaded again). Attachments the model
+   * leaves out (links to OneDrive files) stay: nobody asked to remove them.
    */
   async #syncAttachments(
     draftId: string,
@@ -2095,7 +2096,11 @@ export class GraphProvider implements MailProvider {
     bodiesOrThrow(
       await this.#http.batch(
         onServer
-          .filter((attachment) => !keep.has(attachment.id))
+          .filter(
+            (attachment) =>
+              !keep.has(attachment.id) &&
+              toAttachmentInfo(attachment) !== undefined,
+          )
           .map((attachment) => ({
             method: "DELETE",
             path: `${path}/${enc(attachment.id)}`,

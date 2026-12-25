@@ -4,6 +4,7 @@ import { asDraftId } from "../../core/ids";
 import { useDraftSync } from "../../data/drafts";
 import { useRoute, useRouter, useUi, useUiStore } from "../../state/context";
 import type { Route } from "../../state/router";
+import { hasUnsentMail } from "../../state/uiStore";
 import type { Breakpoint } from "../layout/useBreakpoint";
 import {
   saveSession,
@@ -68,24 +69,23 @@ export function useComposerEffects(
 
   // Send queued mail when its undo period is over.
   useEffect(() => {
-    const timers = pendingSends.map((pending) =>
-      setTimeout(
-        () => {
-          sendQueued(store, sync, pending.id, t);
-        },
-        Math.max(0, pending.sendAt - Date.now()),
-      ),
-    );
+    const timers = pendingSends
+      .filter((pending) => pending.state === "waiting")
+      .map((pending) =>
+        setTimeout(
+          () => {
+            void sendQueued(store, sync, pending.id, t);
+          },
+          Math.max(0, pending.sendAt - Date.now()),
+        ),
+      );
     return () => {
       for (const timer of timers) clearTimeout(timer);
     };
   }, [pendingSends, store, sync, t]);
 
-  // Ask before leaving with mail waiting to be sent or unsaved changes.
-  const unsafe =
-    pendingSends.length > 0 ||
-    (composer !== null &&
-      (composer.saving || composer.revision > composer.savedRevision));
+  // Ask before leaving with mail that didn't go out yet or unsaved changes.
+  const unsafe = useUi(hasUnsentMail);
   useEffect(() => {
     if (!unsafe) return;
     const onBeforeUnload = (event: BeforeUnloadEvent) => {

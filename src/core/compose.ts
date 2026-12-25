@@ -50,6 +50,31 @@ export function attachmentOf(
   };
 }
 
+/** Whether `html` shows the part with this content ID (`cid:<contentId>`, maybe percent-encoded). */
+export function showsPart(html: string, contentId: string): boolean {
+  return (
+    html.includes(`cid:${contentId}`) ||
+    html.includes(`cid:${encodeURIComponent(contentId)}`)
+  );
+}
+
+/**
+ * A message's parts as the attachments of a draft made from it. Many mail
+ * programs (Gmail too) give every file a `Content-ID`; only those the HTML
+ * shows are inline, all others are files.
+ */
+export function draftAttachments(
+  message: Pick<Message, "id" | "body" | "attachments">,
+): OutgoingAttachment[] {
+  const html = message.body.html ?? "";
+  return message.attachments.map((part) => {
+    const { contentId, ...file } = attachmentOf(message.id, part);
+    return contentId !== undefined && showsPart(html, contentId)
+      ? { ...file, contentId }
+      : file;
+  });
+}
+
 /** Bytes that the attachments add to a mail (inline images included). */
 export function attachmentBytes(
   attachments: readonly OutgoingAttachment[],
@@ -96,6 +121,16 @@ export interface DraftInput {
    * (`scheduling: "drafts"`) keep it with every save; sending ignores it.
    */
   readonly schedule?: Schedule;
+}
+
+/** A mail that went out. */
+export interface SentDraft {
+  readonly messageId: MessageId;
+  /**
+   * Set when the mail went out but storing its copy in the sent mailbox
+   * failed (IMAP): why. The draft is still there then.
+   */
+  readonly copyFailed?: unknown;
 }
 
 /** A saved draft. */

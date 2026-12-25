@@ -456,7 +456,8 @@ pub fn summary_of(row: &Row, id: String, path: &str, snippet: String) -> Summary
             Some(structure) => structure.attachments,
             None => info.content_type.as_deref() == Some("multipart/mixed"),
         },
-        send_at: info.send_at,
+        // A sent draft moved into Sent may still have the marker.
+        send_at: info.send_at.filter(|_| row.draft),
         snoozed_until: parse::snoozed_until(&row.keywords),
         back_from_snooze: parse::is_back(&row.keywords),
     }

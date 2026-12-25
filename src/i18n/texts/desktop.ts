@@ -56,6 +56,21 @@ const en = {
   installing: "Installing…",
   updateFailed: (why: string) => `The update couldn’t be installed: ${why}`,
   later: "Later",
+
+  // Quitting (or restarting for an update) while mail would be lost.
+  leaving: {
+    unsentTitle: (subject: string) => `“${subject}” hasn’t been sent yet`,
+    unsentTitleMany: (n: number) => `${String(n)} mails haven’t been sent yet`,
+    send: { quit: "Send now and quit", update: "Send now and restart" },
+    draft: {
+      quit: "Keep as draft and quit",
+      update: "Keep as draft and restart",
+    },
+    unsavedTitle: "Your draft couldn’t be saved",
+    unsavedMessage: (why: string) =>
+      `${why} If you leave now, your latest changes are lost.`,
+    anyway: { quit: "Quit anyway", update: "Restart anyway" },
+  },
 };
 
 const de: typeof en = {
@@ -111,6 +126,23 @@ const de: typeof en = {
   installing: "Wird installiert …",
   updateFailed: (why) => `Das Update konnte nicht installiert werden: ${why}`,
   later: "Später",
+
+  leaving: {
+    unsentTitle: (subject) => `„${subject}“ wurde noch nicht gesendet`,
+    unsentTitleMany: (n) => `${String(n)} Mails wurden noch nicht gesendet`,
+    send: {
+      quit: "Jetzt senden und beenden",
+      update: "Jetzt senden und neu starten",
+    },
+    draft: {
+      quit: "Als Entwurf behalten und beenden",
+      update: "Als Entwurf behalten und neu starten",
+    },
+    unsavedTitle: "Dein Entwurf konnte nicht gespeichert werden",
+    unsavedMessage: (why) =>
+      `${why} Wenn du jetzt gehst, sind deine letzten Änderungen verloren.`,
+    anyway: { quit: "Trotzdem beenden", update: "Trotzdem neu starten" },
+  },
 };
 
 /** The desktop app: tray, settings, updates, the sign-in page. */

@@ -22,6 +22,7 @@ export function fakeDesktopPlatform({
   const polls = new Set<() => void>();
   const composes = new Set<(mailto: string) => void>();
   const closings = new Set<() => void>();
+  const quitRequests = new Set<() => void>();
   const subscribe =
     <T>(set: Set<T>) =>
     (listener: T) => {
@@ -65,6 +66,8 @@ export function fakeDesktopPlatform({
       },
       makeDefaultMailApp: vi.fn(() => Promise.resolve("done" as const)),
       checkForUpdate: vi.fn(() => Promise.resolve(null)),
+      setUnsent: vi.fn(),
+      onQuitRequest: subscribe(quitRequests),
       quit: vi.fn(),
     },
     ...(os === "linux"
@@ -88,6 +91,10 @@ export function fakeDesktopPlatform({
     },
     closeToTray: () => {
       for (const listener of closings) listener();
+    },
+    /** Quit from the tray's menu while the shell knows of unsent mail. */
+    requestQuit: () => {
+      for (const listener of quitRequests) listener();
     },
   };
 }

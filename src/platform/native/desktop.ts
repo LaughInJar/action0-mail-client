@@ -124,6 +124,7 @@ export async function startDesktop(
   const polls = relay("a0://poll");
   const imapChanges = relay("imap-changed");
   const closedToTray = relay("a0://closed-to-tray");
+  const quitRequests = relay("a0://quit-requested");
   const openExternal = (url: string) => {
     void openUrl(url).catch(() => undefined);
   };
@@ -210,13 +211,24 @@ export async function startDesktop(
         return update
           ? {
               version: update.version,
-              install: async () => {
-                await update.downloadAndInstall();
+              install: async (ready) => {
+                await update.download();
+                // On Windows installing ends the app, so ask before it.
+                if (!(await ready())) return false;
+                await update.install();
                 await relaunch();
+                return true;
               },
             }
           : null;
       },
+      setUnsent: (unsent) => {
+        void invoke("shell_set_unsent", { unsent }).catch(() => undefined);
+      },
+      onQuitRequest: (listener) =>
+        quitRequests.subscribe(() => {
+          listener();
+        }),
       quit: () => {
         void invoke("shell_quit");
       },

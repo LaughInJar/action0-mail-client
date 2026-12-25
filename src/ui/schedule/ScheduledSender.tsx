@@ -65,9 +65,13 @@ export function ScheduledSender() {
     sync.sendScheduled(entry.accountId, entry.message.id, busy).then(
       (sent) => {
         if (sent)
-          store
-            .getState()
-            .showToast({ message: s.sent(subject), tone: "info" });
+          store.getState().showToast({
+            message:
+              sent.copyFailed === undefined
+                ? s.sent(subject)
+                : s.sentWithoutCopy(subject, errorMessage(sent.copyFailed, t)),
+            tone: "info",
+          });
       },
       (error: unknown) => {
         store.getState().showToast({

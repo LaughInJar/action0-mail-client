@@ -24,6 +24,8 @@ const POLL_EVERY: Duration = Duration::from_secs(5 * 60);
 pub const EVENT_POLL: &str = "a0://poll";
 pub const EVENT_COMPOSE: &str = "a0://compose";
 pub const EVENT_CLOSED_TO_TRAY: &str = "a0://closed-to-tray";
+/// Quitting would lose mail: the UI asks the user, then calls `shell_quit`.
+pub const EVENT_QUIT_REQUESTED: &str = "a0://quit-requested";
 
 pub struct Shell {
     close_to_tray: AtomicBool,
@@ -33,6 +35,12 @@ pub struct Shell {
     ui_ready: AtomicBool,
     tray: Mutex<Option<TrayParts>>,
     hidden_start: bool,
+    /// Quitting now would lose mail that's waiting to go out, or unsaved text.
+    unsent: AtomicBool,
+    /// The UI was asked to ask, and hasn't answered yet.
+    unanswered: AtomicBool,
+    /// The user has decided (`shell_quit`): nothing holds the app back.
+    quitting: AtomicBool,
 }
 
 struct TrayParts {
@@ -50,8 +58,37 @@ impl Shell {
             ui_ready: AtomicBool::new(false),
             tray: Mutex::new(None),
             hidden_start,
+            unsent: AtomicBool::new(false),
+            unanswered: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
         }
     }
+
+    /// Whether the user must be asked before the app quits. If the UI never
+    /// answered the last time (it hangs, or is gone), quitting works.
+    fn must_ask(&self) -> bool {
+        self.unsent.load(Ordering::Acquire)
+            && !self.quitting.load(Ordering::Acquire)
+            && !self.unanswered.swap(true, Ordering::AcqRel)
+    }
+
+    /// The UI says whether mail would be lost, on every change and as its
+    /// answer to `EVENT_QUIT_REQUESTED`.
+    fn set_unsent(&self, unsent: bool) {
+        self.unsent.store(unsent, Ordering::Release);
+        self.unanswered.store(false, Ordering::Release);
+    }
+}
+
+/// Shows the window and lets the UI ask about the mail that would be lost;
+/// false if nothing would be.
+fn ask_before_quitting(app: &AppHandle) -> bool {
+    if !app.state::<Shell>().must_ask() {
+        return false;
+    }
+    show(app);
+    let _ = app.emit(EVENT_QUIT_REQUESTED, ());
+    true
 }
 
 /// The `mailto:` links among command-line arguments (how Windows passes them).
@@ -190,7 +227,8 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Closing the window hides it to the tray (unless the user turned that off).
+/// Closing the window hides it to the tray (unless the user turned that
+/// off: then it quits, after asking if mail would be lost).
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = event {
         let shell = window.state::<Shell>();
@@ -198,18 +236,26 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             api.prevent_close();
             let _ = window.hide();
             let _ = window.emit(EVENT_CLOSED_TO_TRAY, ());
+        } else if ask_before_quitting(window.app_handle()) {
+            api.prevent_close();
         }
     }
 }
 
-/// macOS: clicking the dock icon of a hidden app shows it again.
+/// Quitting (the tray's Quit, too) waits while mail would be lost. macOS:
+/// clicking the dock icon of a hidden app shows it again.
 pub fn on_run_event(app: &AppHandle, event: RunEvent) {
-    #[cfg(target_os = "macos")]
-    if let RunEvent::Reopen { .. } = event {
-        show(app);
+    match event {
+        // Restarting (after an update) can't be held back: the UI asks before.
+        RunEvent::ExitRequested { code, api, .. }
+            if code != Some(tauri::RESTART_EXIT_CODE) && ask_before_quitting(app) =>
+        {
+            api.prevent_exit();
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => show(app),
+        _ => {}
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = (app, event);
 }
 
 /// Texts of the tray menu, in the interface's language.
@@ -293,9 +339,17 @@ pub fn shell_print(window: tauri::WebviewWindow) -> Result<(), String> {
     window.print().map_err(|e| e.to_string())
 }
 
-/// Quits for real (the tray menu and Ctrl/⌘+Q).
+/// Whether quitting now would lose mail: on every change, and right away as
+/// the answer to `a0://quit-requested` (then the UI asks the user).
 #[tauri::command]
-pub fn shell_quit(app: AppHandle) {
+pub fn shell_set_unsent(shell: State<'_, Shell>, unsent: bool) {
+    shell.set_unsent(unsent);
+}
+
+/// Quits for real: the UI has asked if it had to.
+#[tauri::command]
+pub fn shell_quit(app: AppHandle, shell: State<'_, Shell>) {
+    shell.quitting.store(true, Ordering::Release);
     app.exit(0);
 }
 
@@ -363,5 +417,27 @@ mod tests {
             mailto_args(&args),
             vec!["MAILTO:anna@example.org?subject=Hi"]
         );
+    }
+
+    #[test]
+    fn asks_before_quitting_only_while_mail_would_be_lost() {
+        let shell = Shell::new(false);
+        assert!(!shell.must_ask());
+        shell.set_unsent(true);
+        assert!(shell.must_ask());
+        // The UI answered that it asks: the next Quit asks again.
+        shell.set_unsent(true);
+        assert!(shell.must_ask());
+        // It never answered: it hangs, and mustn't keep the app open.
+        assert!(!shell.must_ask());
+
+        let shell = Shell::new(false);
+        shell.set_unsent(true);
+        shell.quitting.store(true, Ordering::Release);
+        assert!(!shell.must_ask());
+        let shell = Shell::new(false);
+        shell.set_unsent(true);
+        shell.set_unsent(false);
+        assert!(!shell.must_ask());
     }
 }

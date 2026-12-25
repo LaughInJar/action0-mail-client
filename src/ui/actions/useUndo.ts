@@ -22,13 +22,15 @@ export function useUndo(mail: MailActions, compose: ComposeActions): Undo {
         ? toast
         : undefined;
     };
+    /** The newest mail still in its undo period (not one that's going out, or couldn't). */
+    const waitingSend = () =>
+      store.getState().pendingSends.findLast((p) => p.state === "waiting");
     return {
-      canUndo: () =>
-        store.getState().pendingSends.length > 0 || toastUndo() !== undefined,
+      canUndo: () => waitingSend() !== undefined || toastUndo() !== undefined,
       undo: () => {
-        const { pendingSends, dismissToast } = store.getState();
+        const { dismissToast } = store.getState();
         const toast = toastUndo();
-        const send = pendingSends.at(-1);
+        const send = waitingSend();
         if (send && (!toast || send.queuedAt >= toast.createdAt)) {
           compose.undoSend(send.id);
         } else if (toast?.restoreDraft) {

@@ -1,9 +1,10 @@
 import {
-  attachmentOf,
+  draftAttachments,
   uniqueAddresses,
   type Draft,
   type DraftInput,
   type OutgoingAttachment,
+  type SentDraft,
 } from "../../core/compose";
 import { isMailError, MailError } from "../../core/errors";
 import {
@@ -585,9 +586,7 @@ export class GmailProvider implements MailProvider {
       subject: message.subject,
       html: message.body.html ?? "",
       text: message.body.text ?? "",
-      attachments: message.attachments.map((part) =>
-        attachmentOf(message.id, part),
-      ),
+      attachments: draftAttachments(message),
       threading: {
         ...(message.threadId === undefined
           ? {}
@@ -605,7 +604,7 @@ export class GmailProvider implements MailProvider {
   async sendDraft(
     draft: DraftInput & { readonly id: DraftId },
     signal?: AbortSignal,
-  ): Promise<{ readonly messageId: MessageId }> {
+  ): Promise<SentDraft> {
     const raw = await this.#raw(draft, signal, new Date());
     // Uploads the final content and sends it in one request.
     const sent = await this.#http.upload<GmailMessage>(

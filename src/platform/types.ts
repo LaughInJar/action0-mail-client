@@ -44,8 +44,11 @@ export interface OpenedFile {
 /** A newer version of the desktop app. */
 export interface AppUpdate {
   readonly version: string;
-  /** Downloads and installs it, then restarts the app. */
-  readonly install: () => Promise<void>;
+  /**
+   * Downloads it, asks `ready` whether the app may restart now, then
+   * installs it and restarts. Resolves with false if it may not.
+   */
+  readonly install: (ready: () => Promise<boolean>) => Promise<boolean>;
 }
 
 /** Texts of the tray menu. */
@@ -108,6 +111,16 @@ export interface DesktopControls {
   readonly makeDefaultMailApp: () => Promise<DefaultMailAppResult>;
   /** A newer version, if there is one (null if not, or offline). */
   readonly checkForUpdate: () => Promise<AppUpdate | null>;
+  /**
+   * Tells the shell whether quitting would lose mail. While it would, the
+   * tray's Quit and closing the window don't quit but ask the UI
+   * ({@link onQuitRequest}), which says it again right away as its answer:
+   * a UI that hangs can't keep the app from quitting.
+   */
+  readonly setUnsent: (unsent: boolean) => void;
+  /** The user wants to quit while mail would be lost: ask, then {@link quit}. */
+  readonly onQuitRequest: (listener: () => void) => () => void;
+  /** Quits right away, without asking. */
   readonly quit: () => void;
 }
 

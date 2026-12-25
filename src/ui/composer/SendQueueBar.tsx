@@ -3,18 +3,25 @@ import { useUi } from "../../state/context";
 import type { ComposeActions } from "./useComposeActions";
 import { useT } from "../../i18n/context";
 
+const BAR =
+  "pointer-events-auto max-w-full rounded-lg bg-zinc-900 text-sm text-white shadow-lg dark:bg-zinc-100 dark:text-zinc-900";
+const BUTTON =
+  "shrink-0 rounded px-2 py-1 font-semibold hover:bg-white/15 dark:hover:bg-black/10 pointer-coarse:min-h-11";
+
 /**
- * Mail waiting out its undo period: "Sending in 23 s" with Undo and Send
- * now (just "Sending…" when undo send is off). Stays until the mail is
- * sent, independent of other toasts.
+ * Mail on its way out: "Sending in 23 s" with Undo and Send now, then
+ * "Sending…", and if it couldn't be sent why, with Try again and Open.
+ * Each stays until its mail is sent or back in the composer, independent
+ * of toasts.
  */
 export function SendQueueBar({ actions }: { actions: ComposeActions }) {
   const pending = useUi((state) => state.pendingSends);
   const t = useT();
   const c = t.composer;
   const [now, setNow] = useState(() => Date.now());
+  const waiting = pending.some((item) => item.state === "waiting");
   useEffect(() => {
-    if (pending.length === 0) return;
+    if (!waiting) return;
     const tick = () => {
       setNow(Date.now());
     };
@@ -24,7 +31,7 @@ export function SendQueueBar({ actions }: { actions: ComposeActions }) {
       clearTimeout(first);
       clearInterval(timer);
     };
-  }, [pending.length]);
+  }, [waiting]);
   if (pending.length === 0) return null;
 
   return (
@@ -34,13 +41,43 @@ export function SendQueueBar({ actions }: { actions: ComposeActions }) {
         const left = item.sendAt - Math.max(now, item.queuedAt);
         const seconds = Math.max(1, Math.ceil(left / 1000));
         const subject = item.session.subject.trim() || t.common.noSubject;
-        // Undo send is off: it's on its way already.
-        if (item.sendAt <= item.queuedAt)
+        if (item.state === "failed")
+          return (
+            <div
+              key={item.id}
+              role="alert"
+              className={`${BAR} flex items-center gap-2 py-2 pr-2 pl-4`}
+            >
+              <span className="min-w-0 break-words">
+                {c.notSent(subject, item.failure ?? "")}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  actions.sendNow(item.id);
+                }}
+                className={BUTTON}
+              >
+                {c.sendAgain}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  actions.undoSend(item.id);
+                }}
+                className={BUTTON}
+              >
+                {c.openUnsent}
+              </button>
+            </div>
+          );
+        // Undo send is off: it's as good as on its way.
+        if (item.state === "sending" || item.sendAt <= item.queuedAt)
           return (
             <div
               key={item.id}
               role="status"
-              className="pointer-events-auto max-w-full truncate rounded-lg bg-zinc-900 px-4 py-2 text-sm text-white shadow-lg dark:bg-zinc-100 dark:text-zinc-900"
+              className={`${BAR} truncate px-4 py-2`}
             >
               {c.sending(subject)}
             </div>
@@ -49,7 +86,7 @@ export function SendQueueBar({ actions }: { actions: ComposeActions }) {
           <div
             key={item.id}
             role="status"
-            className="pointer-events-auto flex max-w-full items-center gap-2 rounded-lg bg-zinc-900 py-2 pr-2 pl-4 text-sm text-white shadow-lg dark:bg-zinc-100 dark:text-zinc-900"
+            className={`${BAR} flex items-center gap-2 py-2 pr-2 pl-4`}
           >
             <span className="min-w-0 truncate">
               {c.sendingIn(subject, seconds)}
@@ -59,7 +96,7 @@ export function SendQueueBar({ actions }: { actions: ComposeActions }) {
               onClick={() => {
                 actions.undoSend(item.id);
               }}
-              className="rounded px-2 py-1 font-semibold hover:bg-white/15 dark:hover:bg-black/10 pointer-coarse:min-h-11"
+              className={BUTTON}
             >
               {t.common.undo}{" "}
               <kbd className="ml-0.5 font-sans text-xs opacity-70 pointer-coarse:hidden">
@@ -71,7 +108,7 @@ export function SendQueueBar({ actions }: { actions: ComposeActions }) {
               onClick={() => {
                 actions.sendNow(item.id);
               }}
-              className="rounded px-2 py-1 font-semibold hover:bg-white/15 dark:hover:bg-black/10 pointer-coarse:min-h-11"
+              className={BUTTON}
             >
               {c.sendNow}
             </button>

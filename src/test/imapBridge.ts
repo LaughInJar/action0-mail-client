@@ -215,7 +215,15 @@ export function fakeImapBridge(options: FakeImapOptions = {}) {
         .map(({ message }) => message)
         .filter((message) => message.threadId === id),
     message: ({ id }) => get(id).message,
-    flags: ({ ids, seen, flagged, add = [], remove = [], removePrefix }) => {
+    flags: ({
+      ids,
+      seen,
+      flagged,
+      draft,
+      add = [],
+      remove = [],
+      removePrefix,
+    }) => {
       for (const id of ids) {
         const stored = get(id);
         const keywords = new Set(
@@ -234,6 +242,7 @@ export function fakeImapBridge(options: FakeImapOptions = {}) {
               seen: seen ?? stored.message.flags.seen,
               flagged: flagged ?? stored.message.flags.flagged,
             },
+            draft: draft ?? stored.message.draft,
           },
           keywords,
         );

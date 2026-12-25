@@ -312,7 +312,7 @@ export interface DraftInput {
 }
 ```
 
-A `Draft` is a saved `DraftInput` with its `id` and the `messageId` of its current message. `MailProvider.saveDraft` creates a draft (no `id`) or replaces one, `sendDraft` sends a draft with its final content, and `draftIdOf` finds the draft behind a message in the Drafts mailbox. Gmail gives a draft's message a new id on every save; Graph keeps one id for the draft, which it also keeps in Sent Items. Drafts are always saved to the provider, never to browser storage.
+A `Draft` is a saved `DraftInput` with its `id` and the `messageId` of its current message. `MailProvider.saveDraft` creates a draft (no `id`) or replaces one, `sendDraft` sends a draft with its final content (it fails only if the mail didn't go out; `SentDraft.copyFailed` says that the copy in Sent is missing), and `draftIdOf` finds the draft behind a message in the Drafts mailbox. Gmail gives a draft's message a new id on every save; Graph keeps one id for the draft, which it also keeps in Sent Items. Drafts are always saved to the provider, never to browser storage.
 
 ### Send later
 
@@ -354,6 +354,8 @@ export interface OutgoingAttachment {
 ```
 
 One of `source` and `content` is always set. `content` holds the bytes: the `File` for your own files (`attachmentFromFile` in `src/compose/session.ts`, which gives inline images a new `<uuid>@action0` Content-ID), or a part of another message once loaded. `source` (`PartSource`: `messageId` and `attachmentId`) points at a part of another message, for forwards and reopened drafts (`attachmentOf`). `attachmentBytes` and `sentBytes` add up the size against `capabilities.maxAttachmentBytes`. Inline images go along only while the text or quote still references their `cid:` (`draftInputOf`).
+
+A message's parts become a draft's attachments through `draftAttachments` (forwards, and every provider's `getDraft`): a part is inline only if the HTML shows its `Content-ID`. Many mail programs, Gmail included, give every file a `Content-ID`, so having one says nothing.
 
 ### Body, quote and signature
 

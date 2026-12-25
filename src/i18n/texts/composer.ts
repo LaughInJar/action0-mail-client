@@ -81,7 +81,12 @@ const en = {
   sendNow: "Send now",
   sent: "Message sent",
   couldntSave: (why: string) => `Couldn’t save the draft: ${why}`,
-  couldntSend: (why: string) => `Couldn’t send: ${why} It’s in Drafts.`,
+  sentWithoutCopy: (why: string) =>
+    `Message sent, but there’s no copy in Sent (the draft is still there): ${why}`,
+  /** A mail that couldn't go out: it stays until it's sent or opened. */
+  notSent: (subject: string, why: string) => `“${subject}” wasn’t sent: ${why}`,
+  sendAgain: "Try again",
+  openUnsent: "Open",
   couldntReply: "Couldn’t reply",
   couldntForward: "Couldn’t forward",
   couldntOpenDraft: "Couldn’t open the draft",
@@ -181,8 +186,11 @@ const de: typeof en = {
   sendNow: "Jetzt senden",
   sent: "Nachricht gesendet",
   couldntSave: (why) => `Der Entwurf konnte nicht gespeichert werden: ${why}`,
-  couldntSend: (why) =>
-    `Senden fehlgeschlagen: ${why} Die Mail liegt in den Entwürfen.`,
+  sentWithoutCopy: (why) =>
+    `Nachricht gesendet, aber ohne Kopie in „Gesendet“ (der Entwurf ist noch da): ${why}`,
+  notSent: (subject, why) => `„${subject}“ wurde nicht gesendet: ${why}`,
+  sendAgain: "Erneut senden",
+  openUnsent: "Öffnen",
   couldntReply: "Antworten fehlgeschlagen",
   couldntForward: "Weiterleiten fehlgeschlagen",
   couldntOpenDraft: "Der Entwurf konnte nicht geöffnet werden",

@@ -369,7 +369,8 @@ pub fn message(raw: &[u8], meta: &Meta) -> Message {
                 flagged: meta.flagged,
             },
             has_attachments,
-            send_at: info.send_at.clone(),
+            // A sent draft moved into Sent may still have the marker.
+            send_at: info.send_at.clone().filter(|_| meta.draft),
             snoozed_until: snoozed_until(&meta.keywords),
             back_from_snooze: is_back(&meta.keywords),
         },

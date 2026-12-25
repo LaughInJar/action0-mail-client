@@ -249,6 +249,49 @@ describe("reading Sieve scripts", () => {
     expect(toggledCustom(disabled, true, "\n")).toBe(script.trimEnd());
   });
 
+  it("switches off an if with other branches as a whole, or they'd run for every mail", () => {
+    const script =
+      '# rule:[Boss]\nif address :is "from" "boss@x.at"\n{\n  fileinto "Boss";\n}\nelse\n{\n  fileinto "Other";\n}\n';
+    const [custom] = filterChunks(parseScript(script));
+    if (custom?.kind !== "custom") throw new Error("no custom rule");
+    const off = toggledCustom(custom, false, "\n") ?? "";
+    expect(off).toBe(
+      '# rule:[Boss]\nif false\n{\nif address :is "from" "boss@x.at"\n{\n  fileinto "Boss";\n}\nelse\n{\n  fileinto "Other";\n}\n}',
+    );
+    const [disabled, ...others] = filterChunks(parseScript(`${off}\n`));
+    if (disabled?.kind !== "custom") throw new Error("no custom rule");
+    expect(others).toEqual([]);
+    expect(disabled).toMatchObject({ name: "Boss", enabled: false });
+    expect(toggledCustom(disabled, true, "\n")).toBe(script.trimEnd());
+  });
+
+  it("switches on again what was switched off with only its test false", () => {
+    const [disabled] = filterChunks(
+      parseScript(
+        'if false # header :contains "subject" "a"\n{ stop; }\nelse\n{ keep; }\n',
+      ),
+    );
+    if (disabled?.kind !== "custom") throw new Error("no custom rule");
+    expect(disabled.enabled).toBe(false);
+    expect(toggledCustom(disabled, true, "\n")).toBe(
+      'if header :contains "subject" "a"\n{ stop; }\nelse\n{ keep; }',
+    );
+  });
+
+  it("doesn't take other things in an if false for a rule it switched off", () => {
+    for (const script of [
+      // A comment that would get lost.
+      "if false\n{\n# later\nif true { stop; } else { keep; }\n}\n",
+      // More than one command.
+      "if false { if true { stop; } else { keep; } discard; }\n",
+    ]) {
+      const [custom] = filterChunks(parseScript(script));
+      if (custom?.kind !== "custom") throw new Error("no custom rule");
+      expect(custom.enabled).toBe(false);
+      expect(toggledCustom(custom, true, "\n")).toBeUndefined();
+    }
+  });
+
   it("refuses what isn't Sieve", () => {
     expect(() => parseScript('if header :contains "a" "b {')).toThrow(
       SieveSyntaxError,
