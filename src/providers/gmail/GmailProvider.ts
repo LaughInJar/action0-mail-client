@@ -378,19 +378,26 @@ export class GmailProvider implements MailProvider {
     );
     // Snooze's labels come with it.
     this.#snoozeLabels = Promise.resolve(snoozeLabelsOf(labels));
-    // labels.list has no counts; labels.get has.
+    // labels.list has no counts; labels.get has. A label deleted in between
+    // is just gone (action0 deletes its empty snooze times itself).
     const detailed = await Promise.all(
-      labels
-        .filter(isMappedLabel)
-        .map((label) =>
-          this.#http.get<GmailLabel>(
+      labels.filter(isMappedLabel).map((label) =>
+        this.#http
+          .get<GmailLabel>(
             `labels/${encodeURIComponent(label.id)}`,
             undefined,
             signal,
-          ),
-        ),
+          )
+          .catch((error: unknown) => {
+            if (isMailError(error, "not-found")) return undefined;
+            throw error;
+          }),
+      ),
     );
-    return [...mapLabels(detailed), BACK_VIEW];
+    return [
+      ...mapLabels(detailed.filter((label) => label !== undefined)),
+      BACK_VIEW,
+    ];
   }
 
   async listMessages(

@@ -1,3 +1,5 @@
+import type { DraftId, MessageId } from "./ids";
+
 /**
  * Failure categories the UI can react to:
  * - `auth-required`: the user has to sign in again (interactively).
@@ -64,6 +66,8 @@ export type MailErrorReason =
   | "mailTooBig"
   | "mailRejected"
   | "sendAsDenied"
+  | "sendUnconfirmed"
+  | "notScheduled"
   | "attachmentUploadBlocked"
   | "attachmentUploadInterrupted"
   | "wrongAccount"
@@ -101,6 +105,13 @@ export class MailError extends Error {
   readonly reason: MailErrorReason | undefined;
   /** Values for the description of {@link reason} (a label's name, …). */
   readonly params: Readonly<Record<string, string>>;
+  /**
+   * The draft that was made before saving it failed (its text is there, a
+   * file isn't, say): the next save goes on with it instead of making
+   * another.
+   */
+  readonly draft:
+    { readonly id: DraftId; readonly messageId: MessageId } | undefined;
 
   constructor(
     code: MailErrorCode,
@@ -110,6 +121,7 @@ export class MailError extends Error {
       cause?: unknown;
       reason?: MailErrorReason;
       params?: Readonly<Record<string, string>>;
+      draft?: { readonly id: DraftId; readonly messageId: MessageId };
     } = {},
   ) {
     super(message, { cause: options.cause });
@@ -117,6 +129,7 @@ export class MailError extends Error {
     this.status = options.status;
     this.reason = options.reason;
     this.params = options.params ?? {};
+    this.draft = options.draft;
   }
 }
 

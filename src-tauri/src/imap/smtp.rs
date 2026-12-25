@@ -406,8 +406,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> SmtpClient<S> {
         if reply.code != 354 {
             return Err(refusal(&reply, Step::Data));
         }
-        tokio::time::timeout(DATA_TIMEOUT, self.write(&dot_stuffed(message))).await??;
-        let reply = self.reply(DATA_TIMEOUT).await?;
+        // Until the closing "." the server has no mail to deliver; from
+        // then on, only its answer says whether it took it.
+        let data = dot_stuffed(message);
+        let (mail, end) = data.split_at(data.len() - END_OF_DATA.len());
+        tokio::time::timeout(DATA_TIMEOUT, self.write(mail)).await??;
+        let answer = async {
+            tokio::time::timeout(REPLY_TIMEOUT, self.write(end)).await??;
+            self.reply(DATA_TIMEOUT).await
+        };
+        let reply = answer.await.map_err(|error: MailServerError| {
+            MailServerError::new(ErrorKind::Unconfirmed, error.message).on(ServerRole::Smtp)
+        })?;
         if reply.code != 250 {
             return Err(refusal(&reply, Step::Data));
         }
@@ -451,6 +461,9 @@ fn check_envelope(envelope: &Envelope) -> Result<(), MailServerError> {
     }
     Ok(())
 }
+
+/// What closes the mail in `DATA`.
+const END_OF_DATA: &[u8] = b".\r\n";
 
 /// The mail as `DATA` sends it: CRLF line ends (lone CRs and LFs become
 /// CRLF), lines starting with "." get another, then the closing ".".
@@ -753,6 +766,37 @@ mod tests {
         )
         .await;
         assert_eq!(error.kind, ErrorKind::Server);
+
+        // Gone after the whole mail: nobody knows whether it's on its way.
+        let error = transmit_refused(
+            "
+            C: MAIL FROM:<max@example.org> SIZE=2
+            S: 250 ok
+            C: RCPT TO:<nobody@example.org>
+            S: 250 ok
+            C: DATA
+            S: 354 go
+            C: hi
+            C: .
+            ",
+            b"hi",
+        )
+        .await;
+        assert_eq!(error.kind, ErrorKind::Unconfirmed);
+
+        // Gone before: it isn't.
+        let error = transmit_refused(
+            "
+            C: MAIL FROM:<max@example.org> SIZE=2
+            S: 250 ok
+            C: RCPT TO:<nobody@example.org>
+            S: 250 ok
+            C: DATA
+            ",
+            b"hi",
+        )
+        .await;
+        assert_eq!(error.kind, ErrorKind::Unreachable);
 
         // Bigger than SIZE: nothing is sent.
         let error = transmit_refused("", &[b'x'; 1001]).await;

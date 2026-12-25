@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { sentBytes } from "../../compose/session";
 import { asDraftId } from "../../core/ids";
+import { earliestSendAt } from "../../core/schedule";
 import { useDraftSync } from "../../data/drafts";
 import { useRoute, useRouter, useUi, useUiStore } from "../../state/context";
 import type { Route } from "../../state/router";
@@ -21,6 +22,11 @@ export const AUTOSAVE_DELAY_MS = 2000;
  */
 export const LARGE_AUTOSAVE_DELAY_MS = 30_000;
 const LARGE_DRAFT_BYTES = 1_000_000;
+/**
+ * How often a scheduled mail in the composer is checked for its time. A
+ * check rather than one timer: it survives a computer that slept.
+ */
+export const OVERDUE_CHECK_MS = 10_000;
 
 const withoutCompose = (route: NonNullable<Route>): NonNullable<Route> => {
   const { compose, composeAccount, ...rest } = route;
@@ -29,7 +35,8 @@ const withoutCompose = (route: NonNullable<Route>): NonNullable<Route> => {
 
 /**
  * The composer's background work, independent of whether it's on screen:
- * autosaving, sending queued mail when its undo period ends, warning before
+ * autosaving, taking the time off a scheduled mail that comes due while it's
+ * being edited, sending queued mail when its undo period ends, warning before
  * leaving the page with unsent or unsaved mail, and (on tablets and phones,
  * where the composer is full screen) keeping it in the URL so Back closes it.
  */
@@ -66,6 +73,30 @@ export function useComposerEffects(
       clearTimeout(timer);
     };
   }, [dirtyRevision, store, sync, t]);
+
+  // A scheduled mail whose time comes while it's being edited mustn't go out
+  // half finished, neither from here nor from another action0: a minute
+  // before (as late as mail can be scheduled), it becomes an ordinary draft.
+  const editing = composer?.schedule ? composer.key : undefined;
+  useEffect(() => {
+    if (editing === undefined) return;
+    const check = () => {
+      const { composer: session, updateComposer } = store.getState();
+      const sendAt = session?.schedule?.sendAt;
+      if (session?.key !== editing || !sendAt) return;
+      if (sendAt.getTime() >= earliestSendAt(Date.now())) return;
+      updateComposer(editing, { schedule: undefined, overdue: sendAt }, true);
+      const latest = store.getState().composer;
+      if (latest) void saveSession(store, sync, latest, t);
+    };
+    check();
+    const timer = setInterval(check, OVERDUE_CHECK_MS);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [editing, store, sync, t]);
 
   // Send queued mail when its undo period is over.
   useEffect(() => {
@@ -135,10 +166,10 @@ export function useComposerEffects(
       state.key = null;
       return;
     }
-    if (state.key === key && current.compose === undefined) {
-      // Back was pressed: close (and save).
+    const backPressed = state.key === key && current.compose === undefined;
+    if (backPressed && actions.close()) {
+      // Closed (and saved).
       state.key = null;
-      actions.close();
       return;
     }
     if (!fullScreen) return;
@@ -151,7 +182,8 @@ export function useComposerEffects(
         ? { composeAccount: composerAccount }
         : {}),
     };
-    if (state.key !== key) {
+    // It didn't close on Back, but asks: back into the URL.
+    if (state.key !== key || backPressed) {
       state.key = key;
       router.navigate(composing, { replace: current.compose !== undefined });
     } else if (

@@ -7,7 +7,7 @@ import { MemoryStorage } from "../../test/memoryStorage";
 import { fakeImapBridge, imapMessage } from "../../test/imapBridge";
 import { SenderStore } from "../senderStore";
 import { ImapProvider } from "./ImapProvider";
-import { toSummary } from "./mappers";
+import { toMailError, toSummary } from "./mappers";
 
 const me = "me@example.com";
 
@@ -114,6 +114,48 @@ describe("ImapProvider", () => {
     expect(store.get("m1")?.message.snoozedUntil).toBeUndefined();
     await imap.clearBackFromSnooze([asMessageId("m1")]);
     expect(store.get("m1")?.keywords).toEqual(new Set());
+  });
+
+  it("has mail that got stuck on its way back listed as such", async () => {
+    const { imap, store, folders, bridge } = provider({
+      messages: [imapMessage("m1", "f:INBOX")],
+    });
+    const id = asMessageId("m1");
+    await imap.snooze([id], new Date("2026-11-03T07:00:00Z"));
+    const snoozed = folders.find((folder) => folder.role === "snoozed");
+    const call = bridge.call;
+    const failMove = () =>
+      vi
+        .spyOn(bridge, "call")
+        .mockImplementation((key, name, args, signal) =>
+          name === "move"
+            ? Promise.reject(new MailServerError("unreachable", "Gone"))
+            : call(key, name, args, signal),
+        );
+    const failing = failMove();
+    await expect(
+      imap.unsnooze([id], { to: null, back: true }),
+    ).rejects.toThrow();
+    expect(store.get("m1")?.keywords).toEqual(new Set(["$A0Back"]));
+    const listed = await imap.listMessages({
+      mailboxId: asMailboxId(snoozed?.id ?? ""),
+      limit: 10,
+    });
+    expect(listed.items).toMatchObject([{ id: "m1", backFromSnooze: true }]);
+
+    // Taken out by the user: only the mark while it's on its way.
+    failing.mockRestore();
+    await imap.unsnooze([id], { to: null, back: false });
+    expect(store.get("m1")?.message.mailboxIds).toEqual(["f:INBOX"]);
+    expect(store.get("m1")?.keywords).toEqual(new Set());
+  });
+
+  it("says that a mail may be out when the server's answer got lost", () => {
+    expect(
+      toMailError(new MailServerError("unconfirmed", "The connection broke"), {
+        service: "example.org",
+      }),
+    ).toMatchObject({ code: "network", reason: "sendUnconfirmed" });
   });
 
   it("empties only Trash and Junk", async () => {

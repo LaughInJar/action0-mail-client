@@ -10,7 +10,7 @@ import { useAccountRegistry } from "../accounts/context";
 import type { AccountRegistry } from "../accounts/AccountRegistry";
 import { draftInputOf, type ComposerContent } from "../compose/session";
 import type { Draft, OutgoingAttachment, SentDraft } from "../core/compose";
-import type { Schedule } from "../core/schedule";
+import { earliestSendAt, type Schedule } from "../core/schedule";
 import { isMailError, MailError } from "../core/errors";
 import type { AccountId, DraftId, MessageId } from "../core/ids";
 import type { EmailAddress, Mailbox, Message, Sender } from "../core/model";
@@ -63,11 +63,17 @@ export interface DraftSync {
     accountId: AccountId,
     messageId: MessageId,
   ) => Promise<SavedDraft>;
-  /** Schedules a scheduled mail for another time; resolves with its new id. */
+  /**
+   * Schedules a scheduled mail for another time than `was`; resolves with
+   * its new id. If that fails, it still goes out at the old time, unless
+   * the error's reason is `notScheduled`: then it's the ordinary draft that
+   * the error names ({@link MailError.draft}).
+   */
   readonly reschedule: (
     accountId: AccountId,
     messageId: MessageId,
     schedule: Schedule,
+    was: Schedule,
   ) => Promise<MessageId>;
   /** Schedules a saved draft (undoing Cancel send); resolves with the scheduled message's id. */
   readonly scheduleSaved: (
@@ -84,9 +90,11 @@ export interface DraftSync {
     messageId: MessageId,
   ) => Promise<Draft>;
   /**
-   * Sends a scheduled mail that waits in Drafts (it's due). Not while
-   * `skip` says its draft is busy (open in the composer): resolves
-   * `undefined` then.
+   * Sends a scheduled mail that waits in Drafts (it's due). Resolves
+   * `undefined` if it didn't: while `skip` says its draft is busy (open in
+   * the composer), or if another action0 (another tab, say) sent or changed
+   * it. If it fails, the mail is still scheduled, unless it may have gone
+   * out (`sendUnconfirmed`).
    */
   readonly sendScheduled: (
     accountId: AccountId,
@@ -204,19 +212,30 @@ export function createDraftSync(
     attachments: await loadParts(accountId, content.attachments),
   });
 
-  const drafts = (accountId: AccountId) =>
+  const mailboxOf = (accountId: AccountId, role: "drafts" | "scheduled") =>
     queryClient
       .getQueryData<readonly Mailbox[]>(queryKeys.mailboxes(accountId))
-      ?.find((mailbox) => mailbox.role === "drafts");
+      ?.find((mailbox) => mailbox.role === role);
 
   const refresh = (accountId: AccountId, everything: boolean) => {
-    const draftsMailbox = drafts(accountId);
+    const draftsMailbox = mailboxOf(accountId, "drafts");
     void queryClient.invalidateQueries({
       queryKey:
         everything || !draftsMailbox
           ? [...queryKeys.account(accountId), "messages"]
           : queryKeys.messages(accountId, draftsMailbox.id),
     });
+    // The draft may be a scheduled one, or not be any more. (Asked only if
+    // there is scheduled mail: this runs with every save.)
+    const scheduled = mailboxOf(accountId, "scheduled");
+    if (scheduled && !everything)
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.messages(accountId, scheduled.id),
+        predicate: ({ state }) =>
+          (state.data as MessageListData | undefined)?.pages.some(
+            (page) => page.items.length > 0,
+          ) ?? false,
+      });
     // Drafts and replies show inside their conversations: the open one
     // reloads; lists only after sending (each would reload 50 of them).
     void queryClient.invalidateQueries({
@@ -239,6 +258,24 @@ export function createDraftSync(
     saved.get(key)?.id ?? openedWith;
 
   /**
+   * Remembers the draft a save made, also if the save then failed (a file's
+   * upload, say): the next one goes on with it instead of making another.
+   */
+  const remembered = async (
+    key: number,
+    save: Promise<SavedDraft>,
+  ): Promise<SavedDraft> => {
+    try {
+      const result = await save;
+      saved.set(key, result);
+      return result;
+    } catch (error) {
+      if (isMailError(error) && error.draft) saved.set(key, error.draft);
+      throw error;
+    }
+  };
+
+  /**
    * The draft to send or schedule. A new one is remembered right away, so
    * that trying again after a failure doesn't make another.
    */
@@ -250,9 +287,8 @@ export function createDraftSync(
   ): Promise<DraftId> => {
     const id = currentDraft(key, openedWith);
     if (id !== undefined) return id;
-    const created = await provider.saveDraft(draftInputOf(content));
-    saved.set(key, created);
-    return created.id;
+    return (await remembered(key, provider.saveDraft(draftInputOf(content))))
+      .id;
   };
 
   /** Takes a draft's old message out of cached lists right away. */
@@ -270,6 +306,19 @@ export function createDraftSync(
     );
   };
 
+  /** The draft a message is; rejects if it's gone. */
+  const draftIdFor = async (
+    provider: MailProvider,
+    messageId: MessageId,
+  ): Promise<DraftId> => {
+    const id = await provider.draftIdOf(messageId);
+    if (id === undefined)
+      throw new MailError("not-found", "This draft no longer exists.", {
+        reason: "draftGone",
+      });
+    return id;
+  };
+
   /** A scheduled mail's draft, taken off the server's queue if it's held there. */
   const scheduledDraft = async (
     accountId: AccountId,
@@ -282,12 +331,27 @@ export function createDraftSync(
       refresh(accountId, false);
       return provider.getDraft(id);
     }
-    const id = await provider.draftIdOf(messageId);
-    if (id === undefined)
-      throw new MailError("not-found", "This draft no longer exists.", {
-        reason: "draftGone",
-      });
-    return provider.getDraft(id);
+    return provider.getDraft(await draftIdFor(provider, messageId));
+  };
+
+  /** Schedules a draft that's saved already. */
+  const scheduleSaved = async (
+    accountId: AccountId,
+    draftId: DraftId,
+    schedule: Schedule,
+  ): Promise<MessageId> => {
+    const provider = providerOf(accountId);
+    const draft = await provider.getDraft(draftId);
+    const { messageId } = await provider.scheduleDraft(
+      {
+        ...draft,
+        attachments: await loadParts(accountId, draft.attachments),
+      },
+      schedule,
+    );
+    dropRow(accountId, draft.messageId);
+    refresh(accountId, true);
+    return messageId;
   };
 
   const getMessage = (accountId: AccountId, id: MessageId) =>
@@ -302,10 +366,10 @@ export function createDraftSync(
       queue(key, async () => {
         const id = currentDraft(key, draftId);
         const ready = await prepared(accountId, content);
-        const result = await providerOf(accountId).saveDraft(
-          draftInputOf(ready, id),
+        const result = await remembered(
+          key,
+          providerOf(accountId).saveDraft(draftInputOf(ready, id)),
         );
-        saved.set(key, result);
         refresh(accountId, false);
         return result;
       }),
@@ -316,10 +380,9 @@ export function createDraftSync(
         const ready = await prepared(accountId, content);
         const id = await ensureDraft(key, provider, ready, draftId);
         const previous = saved.get(key);
-        const sent = await provider.sendDraft({
-          ...draftInputOf(ready, id),
-          id,
-        });
+        // Sent because the user said so, not because it's due.
+        const { schedule: _schedule, ...input } = draftInputOf(ready, id);
+        const sent = await provider.sendDraft({ ...input, id });
         saved.delete(key);
         if (previous) dropRow(accountId, previous.messageId);
         refresh(accountId, true);
@@ -349,35 +412,44 @@ export function createDraftSync(
       return result;
     },
 
-    reschedule: async (accountId, messageId, schedule) => {
+    reschedule: async (accountId, messageId, schedule, was) => {
       const provider = providerOf(accountId);
-      const draft = await scheduledDraft(accountId, messageId);
-      const { messageId: id } = await provider.scheduleDraft(
-        {
-          ...draft,
-          attachments: await loadParts(accountId, draft.attachments),
-        },
-        schedule,
-      );
+      if (provider.capabilities.scheduling !== "held")
+        return scheduleSaved(
+          accountId,
+          await draftIdFor(provider, messageId),
+          schedule,
+        );
+      const draft = await provider.unscheduleDraft(messageId);
       dropRow(accountId, messageId);
-      refresh(accountId, true);
-      return id;
+      try {
+        return await scheduleSaved(accountId, draft.id, schedule);
+      } catch (error) {
+        // The server doesn't hold it any more: whatever happens now, the
+        // mail mustn't miss its time unnoticed.
+        const left = await provider
+          .draftIdOf(draft.messageId)
+          .catch(() => draft.id);
+        // Not a draft: the server took it, only its answer got lost.
+        if (left === undefined) return draft.messageId;
+        const restored =
+          was.sendAt.getTime() >= earliestSendAt(Date.now()) &&
+          (await scheduleSaved(accountId, draft.id, was).then(
+            () => true,
+            () => false,
+          ));
+        if (restored) throw error;
+        throw new MailError("provider", "The mail isn't scheduled any more.", {
+          cause: error,
+          reason: "notScheduled",
+          draft,
+        });
+      } finally {
+        refresh(accountId, true);
+      }
     },
 
-    scheduleSaved: async (accountId, draftId, schedule) => {
-      const provider = providerOf(accountId);
-      const draft = await provider.getDraft(draftId);
-      const { messageId } = await provider.scheduleDraft(
-        {
-          ...draft,
-          attachments: await loadParts(accountId, draft.attachments),
-        },
-        schedule,
-      );
-      dropRow(accountId, draft.messageId);
-      refresh(accountId, true);
-      return messageId;
-    },
+    scheduleSaved,
 
     scheduledDraft: (accountId, messageId) =>
       scheduledDraft(accountId, messageId),
@@ -389,14 +461,32 @@ export function createDraftSync(
         // Sent or deleted meanwhile (by another action0, say).
         return undefined;
       if (skip?.(id)) return undefined;
-      const draft = await provider.getDraft(id);
-      // Changed meanwhile (saved again): that version decides.
-      if (draft.messageId !== messageId || !draft.schedule) return undefined;
-      const { schedule: _schedule, ...content } = draft;
-      const sent = await provider.sendDraft({
-        ...content,
-        attachments: await loadParts(accountId, content.attachments),
-      });
+      let sent: SentDraft;
+      try {
+        const draft = await provider.getDraft(id);
+        // Changed meanwhile (saved again): that version decides.
+        if (draft.messageId !== messageId || !draft.schedule) return undefined;
+        sent = await provider.sendDraft({
+          ...draft,
+          attachments: await loadParts(accountId, draft.attachments),
+        });
+      } catch (error) {
+        const left = await provider.draftIdOf(messageId).catch(() => id);
+        if (left === undefined) {
+          // The draft is gone: another tab sent it, or this one did and
+          // only the answer got lost.
+          dropRow(accountId, messageId);
+          refresh(accountId, true);
+          return undefined;
+        }
+        if (isMailError(error) && error.reason === "sendUnconfirmed") {
+          // It may be out: no action0 may send it again on its own.
+          await provider.unscheduleDraft(messageId).catch(() => undefined);
+          dropRow(accountId, messageId);
+          refresh(accountId, true);
+        }
+        throw error;
+      }
       // Left in Drafts it would still be due, and go out a second time.
       if (sent.copyFailed !== undefined)
         await provider.deleteDraft(id).catch(() => undefined);
@@ -437,6 +527,8 @@ export function createDraftSync(
 /** Result of {@link useAddressSuggestions}. */
 export interface AddressSuggestions {
   readonly suggestions: readonly EmailAddress[];
+  /** They're still those of an earlier text; the ones for this one are loading. */
+  readonly stale: boolean;
   /** Why suggestions come from recent mail instead of the contacts. */
   readonly notice?: MailError;
 }
@@ -489,7 +581,8 @@ export function useAddressSuggestions(
   });
 
   return useMemo(() => {
-    if (!query) return { suggestions: [] };
+    if (!query) return { suggestions: [], stale: false };
+    const stale = contacts.isPlaceholderData;
     const needle = foldText(query);
     const fromRecent = (recent.data ?? []).filter((address) =>
       foldText(`${address.name ?? ""} ${address.address}`).includes(needle),
@@ -506,6 +599,7 @@ export function useAddressSuggestions(
             (address) => !known.has(address.address.toLowerCase()),
           ),
         ].slice(0, MAX_SUGGESTIONS),
+        stale,
       };
     }
     const notice =
@@ -515,9 +609,11 @@ export function useAddressSuggestions(
     if (!fallback)
       return {
         suggestions: (contacts.data ?? []).slice(0, MAX_SUGGESTIONS),
+        stale,
       };
     return {
       suggestions: fromRecent.slice(0, MAX_SUGGESTIONS),
+      stale: false,
       ...(notice ? { notice } : {}),
     };
   }, [
@@ -525,6 +621,7 @@ export function useAddressSuggestions(
     fallback,
     recentToo,
     contacts.data,
+    contacts.isPlaceholderData,
     contacts.isError,
     contacts.error,
     recent.data,

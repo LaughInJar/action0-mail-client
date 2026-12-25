@@ -59,6 +59,9 @@ const enReasons: Reasons = {
   mailRejected: (p) => `The mail server refused the mail: ${p.detail ?? ""}`,
   sendAsDenied: (p) =>
     `Outlook didn’t allow sending as ${p.address ?? ""}. The account may only send from addresses Microsoft lets it use (for work accounts: “Send as” permission from the administrator).`,
+  sendUnconfirmed: () =>
+    "The connection broke off after the mail was handed over, so it may have been sent. Check before you send it again.",
+  notScheduled: () => "It isn’t scheduled any more and waits in Drafts.",
   attachmentUploadBlocked: (p) =>
     `“${p.name ?? ""}” couldn’t be uploaded: Outlook’s upload server didn’t answer. Files of up to 3 MB always work.`,
   attachmentUploadInterrupted: (p) =>
@@ -162,6 +165,9 @@ const deReasons: Reasons = {
     `Der Mailserver hat die Mail abgelehnt: ${p.detail ?? ""}`,
   sendAsDenied: (p) =>
     `Outlook hat das Senden als ${p.address ?? ""} nicht erlaubt. Das Konto darf nur von Adressen senden, die Microsoft ihm erlaubt (bei Arbeitskonten: Berechtigung „Senden als“ vom Administrator).`,
+  sendUnconfirmed: () =>
+    "Die Verbindung brach ab, nachdem die Mail übergeben war. Vielleicht ist sie schon gesendet: Prüfe das, bevor du sie noch einmal sendest.",
+  notScheduled: () => "Sie ist nicht mehr geplant und liegt in den Entwürfen.",
   attachmentUploadBlocked: (p) =>
     `„${p.name ?? ""}“ konnte nicht hochgeladen werden: Der Upload-Server von Outlook hat nicht geantwortet. Dateien bis 3 MB klappen immer.`,
   attachmentUploadInterrupted: (p) =>

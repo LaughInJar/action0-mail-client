@@ -156,16 +156,27 @@ export function createMailSync(
 
     for (const change of set.changes) {
       if (change.kind === "removed") continue;
-      const { id, mailboxIds, flags, focus } = change.message;
+      const { id, mailboxIds, flags, focus, snoozedUntil, backFromSnooze } =
+        change.message;
       queryClient.setQueryData<Message>(
         queryKeys.message(accountId, id),
-        (message) =>
-          message && {
-            ...message,
+        (message) => {
+          if (!message) return undefined;
+          const {
+            snoozedUntil: _until,
+            backFromSnooze: _back,
+            ...rest
+          } = message;
+          return {
+            ...rest,
             mailboxIds,
             flags,
             ...(focus === undefined ? {} : { focus }),
-          },
+            // Snoozed, brought back or taken out elsewhere.
+            ...(snoozedUntil === undefined ? {} : { snoozedUntil }),
+            ...(backFromSnooze ? { backFromSnooze } : {}),
+          };
+        },
       );
     }
     void queryClient.invalidateQueries({

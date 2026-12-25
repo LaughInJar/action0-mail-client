@@ -735,6 +735,7 @@ function errorText(
       case "exists":
       case "tooBig":
       case "rejected":
+      case "unconfirmed":
       case "changed":
       case "elsewhere":
       case "server":

@@ -319,9 +319,16 @@ A `Draft` is a saved `DraftInput` with its `id` and the `messageId` of its curre
 `src/core/schedule.ts` has the rules. A `Schedule` is `{ sendAt, by }`: when the mail goes out, and the device id (a random id per browser or app, `deviceIdOf` in `src/state/device.ts`) of the action0 that scheduled it. Providers schedule one of two ways (`capabilities.scheduling`):
 
 - `held`: the server holds the mail and sends it itself (Exchange for work and school accounts).
-- `drafts`: the mail waits in Drafts marked with its time (`DraftInput.schedule`, which `saveDraft` keeps and `sendDraft` ignores), and whichever action0 runs then sends it: the one that scheduled it at its time, others two minutes later (`isDue`). Gmail's send uses up the draft, and `DraftSync.sendScheduled` checks the draft is still the scheduled one right before sending, so it goes out once. Mail more than 30 minutes late isn't sent unasked (`isMissed`).
+- `drafts`: the mail waits in Drafts marked with its time (`DraftInput.schedule`, which `saveDraft` keeps; `sendDraft` never lets recipients see it, and leaves it on the draft if sending fails), and whichever action0 runs then sends it: the one that scheduled it at its time, others two minutes later (`isDue`). Gmail's send uses up the draft, and `DraftSync.sendScheduled` checks the draft is still the scheduled one right before sending, so it goes out once. Mail more than 30 minutes late isn't sent unasked (`isMissed`).
 
 `scheduleDraft(draft, schedule)` and `unscheduleDraft(messageId)` are the contract's two calls; each provider lists its scheduled mail in a view with role `scheduled`, whose rows carry `sendAt` (and `scheduledBy`). `useScheduledMail` (`src/data/scheduled.ts`) reads the first page of each account's view; `ScheduledSender` (`src/ui/schedule/`) sends what's due every 15 seconds while the app runs and shows the bar for missed mail; the tree shows Scheduled only while it lists mail.
+
+What goes wrong:
+
+- **Passing trouble** (offline, too many requests, a sign-in to renew: `worthRetrying` in `src/core/retry.ts`) is tried again after 1, 2, 4 and then every 8 minutes (`Retries`), with one toast for the first failure. Anything else shows in the bar at once, with the reason.
+- **Unconfirmed**: the connection broke off after an SMTP server got the whole mail and before its answer (`sendUnconfirmed`). It may be out, so it's never sent again unasked: `DraftSync.sendScheduled` takes its time off, and a bar says to check first.
+- **A new time for a held mail** means taking it back and handing it in again. If the second half fails, `DraftSync.reschedule` hands it in for the old time; if that isn't possible, the error (`notScheduled`) names the draft it is now, and the toast offers to open it.
+- **Editing.** A mail being edited must not go out half finished: a held one is taken back when the composer opens it (`ComposerSession.held`) and handed in again when the composer lets go of it (closed, replaced by another mail, the desktop app quits). One that waits in Drafts stays scheduled until a minute before its time; then the composer saves it without (`overdue`), says so, and asks when it's closed: send now, a new time, or keep it as a draft. The Android app leaves the time of the mail being edited out of what it hands to its background job.
 
 ### Focused Inbox
 
@@ -331,11 +338,11 @@ Sender rules (`FocusRule`: address, side) are `listFocusRules` and `setFocusRule
 
 ### Snooze
 
-None of the providers' APIs can snooze, so action0 does it with what they have: `snooze(ids, until)` moves mail into a mailbox with role `snoozed` (created on first use) and keeps the return time on each message, `unsnooze(ids, { to, back })` takes it out again (`back`: unread and marked), and `clearBackFromSnooze(ids)` removes the mark. Where the time and the mark live is each provider's business (see [providers.md](providers.md)); they come back as `snoozedUntil` and `backFromSnooze`, so every action0 on every device knows them. `src/core/snooze.ts` has the presets (`snoozePresets`) and `isDueBack`.
+None of the providers' APIs can snooze, so action0 does it with what they have: `snooze(ids, until)` moves mail into a mailbox with role `snoozed` (created on first use) and keeps the return time on each message, `unsnooze(ids, { to, back })` takes it out again (`back`: unread and marked), and `clearBackFromSnooze(ids)` removes the mark. Mail that comes back is marked before it moves, so mail that has the mark but is still in the snoozed mailbox got stuck halfway and counts as due (`useSnoozedMail`). Where the time and the mark live is each provider's business (see [providers.md](providers.md)); they come back as `snoozedUntil` and `backFromSnooze`, so every action0 on every device knows them. `src/core/snooze.ts` has the presets (`snoozePresets`) and `isDueBack`.
 
-`useSnoozedMail` (`src/data/scheduled.ts`) reads the first page of each account's snoozed mailbox; `SnoozeWaker` (`src/ui/schedule/`) brings due mail back every 15 seconds while the app runs, as `unsnooze` with `back: true` (no undo), and says so with a notification or a toast. `useBackFromSnooze` lists each account's hidden `backFromSnooze` view, and the Inbox list pins those rows at the top (`pinRows`); opening one sends `clear-back` (`useClearBackOnOpen`). Mail that leaves the Inbox (archived, moved, deleted) is no longer pinned, since only Inbox mail with the mark counts; snoozing it again clears the mark.
+`useSnoozedMail` (`src/data/scheduled.ts`) reads the first page of each account's snoozed mailbox; `SnoozeWaker` (`src/ui/schedule/`) brings due mail back every 15 seconds while the app runs, as `unsnooze` with `back: true` (no undo; what fails is tried again like scheduled mail), and says so with a notification or a toast. `useBackFromSnooze` lists each account's hidden `backFromSnooze` view, and the Inbox list pins those rows at the top (`pinRows`); opening one sends `clear-back` (`useClearBackOnOpen`). Mail that leaves the Inbox (archived, moved, deleted) is no longer pinned, since only Inbox mail with the mark counts; snoozing it again clears the mark.
 
-`createDraftSync` (`src/data/drafts.ts`) queues the saves, sends and discards of one composer one after another, and later calls reuse the draft an earlier one created, so a composer never ends up with two drafts. Before each upload it loads the bytes of attachments that are parts of other messages, because a draft's own parts vanish when the draft is replaced. The undo-send wait happens in the UI before `send` is called (`src/ui/composer/useComposeActions.ts`).
+`createDraftSync` (`src/data/drafts.ts`) queues the saves, sends and discards of one composer one after another, and later calls reuse the draft an earlier one created, so a composer never ends up with two drafts; not even when saving fails halfway, since the error then names the draft that exists already (`MailError.draft`). Before each upload it loads the bytes of attachments that are parts of other messages, because a draft's own parts vanish when the draft is replaced. The undo-send wait happens in the UI before `send` is called (`src/ui/composer/useComposeActions.ts`).
 
 ### Attachments
 
@@ -496,6 +503,9 @@ export class MailError extends Error {
   readonly reason: MailErrorReason | undefined;
   /** Values for the description of {@link reason} (a label's name, …). */
   readonly params: Readonly<Record<string, string>>;
+  /** The draft that exists although saving failed halfway. */
+  readonly draft:
+    { readonly id: DraftId; readonly messageId: MessageId } | undefined;
 }
 ```
 

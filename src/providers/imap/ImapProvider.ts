@@ -571,7 +571,11 @@ export class ImapProvider implements MailProvider {
     return {};
   }
 
-  /** Back into `to` (the Inbox by default), the time's keyword cleared; `back`: unread and marked. */
+  /**
+   * Back into `to` (the Inbox by default), the time's keyword cleared;
+   * `back`: unread and marked. It has the mark while it's on its way in any
+   * case: if moving it fails, marked mail in the Snoozed folder is due.
+   */
   async unsnooze(
     ids: readonly MessageId[],
     { to, back }: { readonly to: MailboxId | null; readonly back: boolean },
@@ -581,13 +585,17 @@ export class ImapProvider implements MailProvider {
       "flags",
       {
         ids,
-        ...(back ? { seen: false, add: [BACK_KEYWORD] } : {}),
+        ...(back ? { seen: false } : {}),
+        add: [BACK_KEYWORD],
         removePrefix: SNOOZE_PREFIX,
       },
       signal,
     );
     const target = to ?? (await this.#roleFolder("inbox", signal)).id;
     await this.#call("move", { ids, to: target }, signal);
+    if (!back)
+      // Out already: opening it clears the mark otherwise.
+      await this.clearBackFromSnooze(ids, signal).catch(() => undefined);
     return {};
   }
 

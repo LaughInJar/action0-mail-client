@@ -9,16 +9,21 @@
 //! (no content), and per account when it last checked, which messages it
 //! notified (ids only) and, for IMAP accounts, the Inbox's highest UID it
 //! saw.
+//!
+//! The app and up to two jobs (the regular check and the one for scheduled
+//! mail) may want the file at the same time: only one check runs at a
+//! time, and everybody changes only their own part of the file.
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
 use crate::imap::{self, ImapAccount, ImapAuth, InboxMark, Login, Secret};
 use crate::oauth::providers::{Provider, TokenResponse};
-use crate::scheduled::{self, iso_utc, parse_iso_utc};
+use crate::scheduled::{self, Run, iso_utc, parse_iso_utc};
 use crate::vault::{Accounts, StoredAccount, Vault};
 
 const FILE: &str = "background.json";
@@ -31,6 +36,16 @@ const GROUP_ABOVE: usize = 3;
 /// Mail received this long before the last check still counts (clocks
 /// differ, and servers list mail a moment after receiving it).
 const MARGIN_MS: u64 = 5 * 60 * 1000;
+/// Scheduled mail that keeps failing (or an account that can't be reached)
+/// is left to the app after this long.
+const GIVE_UP_MS: u64 = 24 * 60 * 60 * 1000;
+/// Drafts remembered per account that must not be sent again.
+const MAX_SETTLED: usize = 50;
+
+/// One check at a time: two would send the same mail twice.
+static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Held while the file is read, changed and written.
+static FILE_LOCK: Mutex<()> = Mutex::new(());
 
 /// The notifications' texts, in the UI's language.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -46,6 +61,9 @@ pub struct Texts {
     /// For snoozed mail that came back; `{subject}` is replaced.
     #[serde(default)]
     pub snooze_back: String,
+    /// For a scheduled mail that may have been sent; `{subject}` is replaced.
+    #[serde(default)]
+    pub scheduled_unsure: String,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -78,6 +96,10 @@ struct Seen {
     /// IMAP: where the last check got to in the Inbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inbox: Option<InboxMark>,
+    /// IMAP: drafts that look scheduled but went out (or may have) and
+    /// couldn't be put away, oldest first (see `imap::send_due`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    settled: Vec<String>,
 }
 
 fn load(dir: &Path) -> State {
@@ -87,10 +109,23 @@ fn load(dir: &Path) -> State {
         .unwrap_or_default()
 }
 
+/// Written next to the file first: the system may end a job at any time,
+/// and half a file would be none.
 fn save(dir: &Path, state: &State) -> Result<(), String> {
     let bytes = serde_json::to_vec(state).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join(FILE), bytes).map_err(|e| e.to_string())
+    let new = dir.join(format!("{FILE}.new"));
+    std::fs::write(&new, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&new, dir.join(FILE)).map_err(|e| e.to_string())
+}
+
+/// Changes the kept state: `change` gets it as it is right now.
+fn update(dir: &Path, change: impl FnOnce(&mut State)) -> Result<State, String> {
+    let _one = FILE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut state = load(dir);
+    change(&mut state);
+    save(dir, &state)?;
+    Ok(state)
 }
 
 /// Turns notifying new mail on or off (from the UI's settings), and
@@ -102,20 +137,19 @@ pub fn configure(
     device: String,
     focused: Vec<String>,
 ) -> Result<(), String> {
-    let mut state = load(dir);
-    state.enabled = enabled;
-    state.texts = texts;
-    state.device = device;
-    state.focused = focused;
-    save(dir, &state)
+    update(dir, |state| {
+        state.enabled = enabled;
+        state.texts = texts;
+        state.device = device;
+        state.focused = focused;
+    })
+    .map(|_| ())
 }
 
 /// When scheduled mail is due (from the app); the next time to check.
 pub fn set_sends(dir: &Path, mut sends: Vec<u64>, now: u64) -> Result<Option<u64>, String> {
     sends.sort_unstable();
-    let mut state = load(dir);
-    state.sends = sends;
-    save(dir, &state)?;
+    let state = update(dir, |state| state.sends = sends)?;
     Ok(next_send_of(&state.sends, now))
 }
 
@@ -124,15 +158,20 @@ pub fn next_send(dir: &Path, now: u64) -> Option<u64> {
     next_send_of(&load(dir).sends, now)
 }
 
-/// A time that's past still waits for others' grace period (another
-/// action0 scheduled it): then once more.
+/// A time that's past is tried again: after others' grace period (another
+/// action0 may have scheduled it), then, as long as something fails, ever
+/// more rarely.
 fn next_send_of(sends: &[u64], now: u64) -> Option<u64> {
-    let first = *sends.first()?;
-    Some(if first <= now {
-        now + crate::scheduled::OTHERS_WAIT_MS
-    } else {
-        first
-    })
+    sends
+        .iter()
+        .map(|&at| {
+            if at > now {
+                at
+            } else {
+                now + ((now - at) / 2).max(scheduled::OTHERS_WAIT_MS)
+            }
+        })
+        .min()
 }
 
 /// A notification to show; tapping it opens `url`.
@@ -176,7 +215,8 @@ impl Default for Apis {
 /// is skipped). `imap`: the IMAP accounts' vault (Yahoo/AOL refresh tokens
 /// rotate, so it's written too). An account seen for the first time only
 /// starts counting. An account whose check fails is tried again next time
-/// from where it was.
+/// from where it was; so is scheduled mail that couldn't be sent, or an
+/// account that couldn't be looked through for it.
 pub async fn check(
     http: &reqwest::Client,
     dir: &Path,
@@ -186,6 +226,7 @@ pub async fn check(
     now: u64,
     apis: &Apis,
 ) -> Vec<Notice> {
+    let _one = RUNNING.lock().await;
     let mut state = load(dir);
     let texts = state.texts.clone();
     let device = state.device.clone();
@@ -195,12 +236,17 @@ pub async fn check(
         return Vec::new();
     }
     let mut notices = Vec::new();
+    // Every account was looked through for scheduled mail, without trouble.
+    let mut complete = true;
     for (key, account) in accounts {
         let token = match account.provider {
             Provider::Google => google_tokens.get(key).cloned(),
             Provider::Microsoft => microsoft_token(http, apis, account).await.ok(),
         };
-        let Some(token) = token else { continue };
+        let Some(token) = token else {
+            complete = false;
+            continue;
+        };
         if sending {
             let (sent, back) = match account.provider {
                 Provider::Google => (
@@ -212,20 +258,9 @@ pub async fn check(
                     scheduled::graph_wake_due(http, &apis.graph, &token, now).await,
                 ),
             };
-            notices.extend(sent_notices(
-                key,
-                &account.email,
-                &sent.unwrap_or_default(),
-                Done::Sent,
-                &texts,
-            ));
-            notices.extend(sent_notices(
-                key,
-                &account.email,
-                &back.unwrap_or_default(),
-                Done::Back,
-                &texts,
-            ));
+            let (sent, back) = (Run::of(sent), Run::of(back));
+            complete &= !sent.failed && !back.failed;
+            notices.extend(run_notices(key, &account.email, &sent, &back, &texts));
         }
         if !state.enabled {
             continue;
@@ -257,31 +292,27 @@ pub async fn check(
             imap,
             key,
             account,
-            seen.inbox,
+            seen,
             ImapWork {
                 notify: state.enabled,
                 send: sending.then_some((device.as_str(), now)),
             },
         )
         .await;
-        let Ok((found, mark, sent, back)) = checked else {
+        let Ok(ImapChecked {
+            new_mail,
+            sent,
+            back,
+        }) = checked
+        else {
+            complete = false;
             continue;
         };
-        notices.extend(sent_notices(
-            key,
-            &account.address,
-            &sent,
-            Done::Sent,
-            &texts,
-        ));
-        notices.extend(sent_notices(
-            key,
-            &account.address,
-            &back,
-            Done::Back,
-            &texts,
-        ));
-        let Some(mark) = mark else { continue };
+        complete &= !sent.failed && !back.failed;
+        notices.extend(run_notices(key, &account.address, &sent, &back, &texts));
+        let Some((found, mark)) = new_mail else {
+            continue;
+        };
         let first = seen
             .inbox
             .is_none_or(|before| before.validity != mark.validity);
@@ -300,12 +331,28 @@ pub async fn check(
     state
         .accounts
         .retain(|key, _| accounts.contains_key(key) || imap_accounts.contains_key(key));
-    // Done with what's due (another action0's mail after its grace period).
-    state
-        .sends
-        .retain(|at| now < at + scheduled::OTHERS_WAIT_MS);
-    let _ = save(dir, &state);
+    // Done with what was due: after others' grace period, once nothing
+    // failed. The app may have changed the rest meanwhile.
+    let done =
+        |at: u64| now >= at + scheduled::OTHERS_WAIT_MS && (complete || now >= at + GIVE_UP_MS);
+    let _ = update(dir, |kept| {
+        kept.accounts = state.accounts;
+        kept.sends.retain(|at| !done(*at));
+    });
     notices
+}
+
+/// The notifications for what went on with an account's scheduled and
+/// snoozed mail.
+fn run_notices(key: &str, email: &str, sent: &Run, back: &Run, texts: &Texts) -> Vec<Notice> {
+    [
+        (&sent.subjects, Done::Sent),
+        (&sent.unsure, Done::Unsure),
+        (&back.subjects, Done::Back),
+    ]
+    .into_iter()
+    .flat_map(|(subjects, done)| sent_notices(key, email, subjects, done, texts))
+    .collect()
 }
 
 /// What went on with mail in the background.
@@ -313,11 +360,13 @@ pub async fn check(
 enum Done {
     /// Scheduled mail went out.
     Sent,
+    /// Scheduled mail may have gone out.
+    Unsure,
     /// Snoozed mail came back.
     Back,
 }
 
-/// Notifications for scheduled mail that went out, or snoozed mail that came back.
+/// Notifications for mail something went on with.
 fn sent_notices(
     key: &str,
     email: &str,
@@ -327,6 +376,7 @@ fn sent_notices(
 ) -> Vec<Notice> {
     let (text, kind) = match done {
         Done::Sent => (&texts.scheduled_sent, "sent"),
+        Done::Unsure => (&texts.scheduled_unsure, "unsure"),
         Done::Back => (&texts.snooze_back, "back"),
     };
     if text.is_empty() {
@@ -377,18 +427,28 @@ struct ImapWork<'a> {
     send: Option<(&'a str, u64)>,
 }
 
-/// An IMAP account: due scheduled mail sent (their subjects), and unread
-/// Inbox mail with UIDs after `mark` (the newest [`MAX_PER_CHECK`]) and
-/// where the check got to (`None` if it didn't look). Yahoo/AOL get an
-/// access token first; a refresh token that rotated is kept in the vault.
+/// What an IMAP account's check found.
+struct ImapChecked {
+    /// Unread Inbox mail that's new, and where the check got to; `None` if
+    /// it didn't look, or couldn't.
+    new_mail: Option<(Vec<NewMail>, InboxMark)>,
+    sent: Run,
+    back: Run,
+}
+
+/// An IMAP account: due scheduled mail sent, snoozed mail brought back,
+/// and unread Inbox mail with UIDs after the last check's (the newest
+/// [`MAX_PER_CHECK`]). Yahoo/AOL get an access token first; a refresh token
+/// that rotated is kept in the vault. Drafts that must not be sent again
+/// are noted in `seen`.
 async fn imap_check(
     http: &reqwest::Client,
     vault: Option<&Vault<ImapAccount>>,
     key: &str,
     account: &ImapAccount,
-    mark: Option<InboxMark>,
+    seen: &mut Seen,
     work: ImapWork<'_>,
-) -> Result<(Vec<NewMail>, Option<InboxMark>, Vec<String>, Vec<String>), imap::MailServerError> {
+) -> Result<ImapChecked, imap::MailServerError> {
     let (secret, bearer) = match &account.auth {
         ImapAuth::Password { password } => (password.clone(), false),
         ImapAuth::OAuth { .. } => {
@@ -415,49 +475,52 @@ async fn imap_check(
     };
     let tls = imap::tls::Connector::new(account.pinned.as_deref())?;
     let mut session = imap::session::connect(&login, &tls).await?;
-    let back = match work.send {
-        Some((_, now)) => imap::wake_due(&mut session, now).await.unwrap_or_default(),
-        None => Vec::new(),
-    };
-    let sent = match work.send {
-        Some((device, now)) => {
-            let smtp = Login {
-                server: &account.settings.smtp,
-                username: &account.settings.username,
-                secret,
-            };
-            imap::send_due(
-                &mut session,
-                &smtp,
-                &tls,
-                saves_sent(&account.settings.smtp.host),
-                device,
-                now,
-            )
+    let (mut sent, mut back) = (Run::default(), Run::default());
+    if let Some((device, now)) = work.send {
+        back = Run::of(imap::wake_due(&mut session, now).await);
+        let smtp = Login {
+            server: &account.settings.smtp,
+            username: &account.settings.username,
+            secret,
+        };
+        let due = imap::send_due(
+            &mut session,
+            &smtp,
+            &tls,
+            saves_sent(&account.settings.smtp.host),
+            device,
+            now,
+            &mut seen.settled,
+        );
+        sent = Run::of(due.await);
+        let excess = seen.settled.len().saturating_sub(MAX_SETTLED);
+        seen.settled.drain(..excess);
+    }
+    let new_mail = if work.notify {
+        imap::new_unread(&mut session, seen.inbox, MAX_PER_CHECK)
             .await
-            .unwrap_or_default()
-        }
-        None => Vec::new(),
-    };
-    let result = if work.notify {
-        imap::new_unread(&mut session, mark, MAX_PER_CHECK)
-            .await
-            .map(|(found, mark)| (found, Some(mark)))
+            .ok()
     } else {
-        Ok((Vec::new(), None))
+        None
     };
     session.logout().await;
-    let (found, mark) = result?;
-    let mail = found
-        .into_iter()
-        .map(|unread| NewMail {
-            id: unread.id,
-            from: unread.from,
-            subject: unread.subject,
-            received: u64::try_from(unread.received).unwrap_or_default(),
-        })
-        .collect();
-    Ok((mail, mark, sent, back))
+    let new_mail = new_mail.map(|(found, mark)| {
+        let mail = found
+            .into_iter()
+            .map(|unread| NewMail {
+                id: unread.id,
+                from: unread.from,
+                subject: unread.subject,
+                received: u64::try_from(unread.received).unwrap_or_default(),
+            })
+            .collect();
+        (mail, mark)
+    });
+    Ok(ImapChecked {
+        new_mail,
+        sent,
+        back,
+    })
 }
 
 /// The SMTP server keeps a copy of sent mail itself (Gmail), like
@@ -855,6 +918,7 @@ mod tests {
             no_subject: "(no subject)".into(),
             scheduled_sent: "Sent “{subject}”".into(),
             snooze_back: "Back: {subject}".into(),
+            scheduled_unsure: "Maybe sent “{subject}”".into(),
         }
     }
 
@@ -1043,12 +1107,7 @@ mod tests {
         );
         // Once others' grace period is over, nothing's left to do.
         assert_eq!(next_send(&dir, due), Some(due + scheduled::OTHERS_WAIT_MS));
-        server.reset().await;
-        Mock::given(method("GET"))
-            .and(path("/gmail/drafts"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
-            .mount(&server)
-            .await;
+        empty_gmail(&server, true).await;
         check(
             &http,
             &dir,
@@ -1387,5 +1446,179 @@ mod tests {
         );
         assert_eq!(from_header("<anna@example.org>"), "anna@example.org");
         assert_eq!(from_header("bob@example.org"), "bob@example.org");
+    }
+
+    const MINUTE: u64 = 60 * 1000;
+
+    fn gmail_account() -> (Accounts, HashMap<String, String>) {
+        let key = "gmail:me@example.com".to_string();
+        (
+            [(key.clone(), account(Provider::Google, "me@example.com"))].into(),
+            [(key, "t".to_string())].into(),
+        )
+    }
+
+    /// Gmail without drafts or labels, or not answering.
+    async fn empty_gmail(server: &MockServer, works: bool) {
+        server.reset().await;
+        let answer = if works {
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({}))
+        } else {
+            ResponseTemplate::new(503)
+        };
+        for at in ["/gmail/drafts", "/gmail/labels"] {
+            Mock::given(method("GET"))
+                .and(path(at))
+                .respond_with(answer.clone())
+                .mount(server)
+                .await;
+        }
+    }
+
+    #[test]
+    fn tries_again_ever_more_rarely() {
+        let at = NOW;
+        assert_eq!(next_send_of(&[], NOW), None);
+        assert_eq!(next_send_of(&[at], at - 1), Some(at));
+        let next = |now: u64| next_send_of(&[at], now).unwrap() - now;
+        assert_eq!(next(at), 2 * MINUTE);
+        assert_eq!(next(at + 4 * MINUTE), 2 * MINUTE);
+        assert_eq!(next(at + 60 * MINUTE), 30 * MINUTE);
+        // A retry never delays mail that's due before it.
+        let soon = at + 65 * MINUTE;
+        assert_eq!(
+            next_send_of(&[at, soon], at + 60 * MINUTE),
+            Some(at + 65 * MINUTE)
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_a_due_time_until_every_account_was_looked_through() {
+        let dir = temp_dir("retry");
+        configure(&dir, false, texts(), "phone".into(), Vec::new()).unwrap();
+        let server = MockServer::start().await;
+        let http = http();
+        let (accounts, tokens) = gmail_account();
+        let due = NOW + 60 * MINUTE;
+        set_sends(&dir, vec![due], NOW).unwrap();
+
+        let run = async |tokens: &HashMap<String, String>, now: u64| {
+            check(&http, &dir, &accounts, None, tokens, now, &apis(&server)).await;
+            next_send(&dir, now)
+        };
+        empty_gmail(&server, false).await;
+        let later = due + 10 * MINUTE;
+        assert_eq!(run(&tokens, later).await, Some(later + 5 * MINUTE));
+        // No access to the account at all: the same.
+        empty_gmail(&server, true).await;
+        assert!(run(&HashMap::new(), later).await.is_some());
+        assert_eq!(run(&tokens, later).await, None);
+
+        // After a day it's left to the app.
+        set_sends(&dir, vec![due], NOW).unwrap();
+        empty_gmail(&server, false).await;
+        assert!(run(&tokens, due + GIVE_UP_MS - 1).await.is_some());
+        assert_eq!(run(&tokens, due + GIVE_UP_MS).await, None);
+    }
+
+    #[tokio::test]
+    async fn keeps_what_the_app_changed_while_it_ran() {
+        let dir = temp_dir("meanwhile");
+        configure(&dir, true, texts(), "phone".into(), Vec::new()).unwrap();
+        let server = MockServer::start().await;
+        let http = http();
+        let (accounts, tokens) = gmail_account();
+        set_sends(&dir, vec![NOW], NOW).unwrap();
+        let later = NOW + 10 * MINUTE;
+        // The app is opened while the job asks for the drafts.
+        let app = dir.clone();
+        Mock::given(method("GET"))
+            .and(path("/gmail/drafts"))
+            .respond_with(move |_: &wiremock::Request| {
+                configure(&app, false, texts(), "phone".into(), Vec::new()).unwrap();
+                set_sends(&app, vec![NOW, later + MINUTE], later).unwrap();
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({}))
+            })
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/gmail/labels"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        check(&http, &dir, &accounts, None, &tokens, later, &apis(&server)).await;
+        let state = load(&dir);
+        assert!(!state.enabled);
+        assert_eq!(state.sends, vec![later + MINUTE]);
+        assert_eq!(state.accounts["gmail:me@example.com"].checked, later);
+    }
+
+    #[tokio::test]
+    async fn two_jobs_at_once_send_a_mail_once() {
+        let dir = temp_dir("twice");
+        configure(&dir, false, texts(), "phone".into(), Vec::new()).unwrap();
+        let server = MockServer::start().await;
+        let http = http();
+        let (accounts, tokens) = gmail_account();
+        set_sends(&dir, vec![NOW], NOW).unwrap();
+        // The draft is there until it's sent.
+        Mock::given(method("GET"))
+            .and(path("/gmail/drafts"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({
+                        "drafts": [{ "id": "d1", "message": { "id": "m1" } }],
+                    }))
+                    .set_delay(std::time::Duration::from_millis(50)),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        for at in ["/gmail/drafts", "/gmail/labels"] {
+            Mock::given(method("GET"))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/gmail/messages/m1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "raw": "U3ViamVjdDogUmVwb3J0DQoNCkhp",
+                "payload": { "headers": [{
+                    "name": "X-Action0-Send-At",
+                    "value": format!("{}; by=phone", iso_utc(NOW)),
+                }] },
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/gmail/drafts/send"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({}))
+                    .set_delay(std::time::Duration::from_millis(50)),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let apis = apis(&server);
+        let one = check(&http, &dir, &accounts, None, &tokens, NOW, &apis);
+        let two = check(&http, &dir, &accounts, None, &tokens, NOW, &apis);
+        let (one, two) = tokio::join!(one, two);
+        assert_eq!(one.len() + two.len(), 1);
+        // The second only looked once the first was done.
+        let order: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| request.url.path().replace("/gmail/", ""))
+            .collect();
+        assert_eq!(
+            order.iter().rposition(|at| at == "drafts"),
+            Some(order.len() - 2),
+            "{order:?}"
+        );
     }
 }

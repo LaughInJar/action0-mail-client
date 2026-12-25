@@ -164,11 +164,13 @@ export function useSnoozedMail(refresh = false): SnoozedMail {
   plans.forEach((plan, index) => {
     const rows =
       results[index]?.data?.pages.flatMap((page) => page.items) ?? [];
-    const snoozed = rows.flatMap((message) =>
-      message.snoozedUntil === undefined
-        ? []
-        : [{ ...message, snoozedUntil: message.snoozedUntil }],
-    );
+    const snoozed = rows.flatMap((message) => {
+      // Marked as back but still here: moving it failed halfway. It's due.
+      const until =
+        message.snoozedUntil ??
+        (message.backFromSnooze ? message.receivedAt : undefined);
+      return until === undefined ? [] : [{ ...message, snoozedUntil: until }];
+    });
     counts.set(plan.handle.account.id, snoozed.length);
     entries.push(
       ...snoozed.map((message) => ({

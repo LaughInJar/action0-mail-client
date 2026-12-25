@@ -145,6 +145,7 @@ function errorText(cause: unknown, t: I18n, host: string): string {
     case "elsewhere":
     case "exists":
     case "rejected":
+    case "unconfirmed":
     case "changed":
     case "server":
     case "tooBig":

@@ -15,6 +15,7 @@ import { uniqueAddresses } from "../../core/compose";
 import type { AccountId } from "../../core/ids";
 import type { EmailAddress } from "../../core/model";
 import { useAddressSuggestions } from "../../data/drafts";
+import { foldText } from "../../lib/text";
 import { Icon } from "../common/Icon";
 import { useT } from "../../i18n/context";
 import { errorMessage } from "../common/errorMessage";
@@ -37,11 +38,19 @@ export interface AddressFieldProps {
 
 const SUGGEST_DELAY_MS = 150;
 
+const sameAddress = (a: string, b: string) =>
+  a.toLowerCase() === b.toLowerCase();
+
 /**
  * Recipients as chips plus a text input with suggestions (an ARIA
  * combobox). Comma, semicolon, Enter or Tab turn the text into chips;
  * pasted lists are split; invalid addresses stay, marked red, to be fixed.
  * Backspace in the empty input takes the last chip back for editing.
+ *
+ * Enter and Tab take the highlighted suggestion, so what's highlighted must
+ * be meant: suggestions always fit the text as it is now (they load a
+ * moment after typing), and a complete address stands for itself unless
+ * another one is chosen with the arrow keys.
  */
 export function AddressField({
   id,
@@ -56,7 +65,8 @@ export function AddressField({
   const [text, setText] = useState("");
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(0);
+  /** The address chosen with the arrow keys. */
+  const [chosen, setChosen] = useState<string | null>(null);
   const listId = useId();
   const t = useT();
 
@@ -69,22 +79,45 @@ export function AddressField({
       clearTimeout(timer);
     };
   }, [text]);
-  const { suggestions, notice } = useAddressSuggestions(
+  const { suggestions, stale, notice } = useAddressSuggestions(
     accountId,
     open ? query : "",
   );
+  const typed = text.trim();
   const taken = new Set(value.map((a) => a.address.toLowerCase()));
-  const options = text.trim()
-    ? suggestions.filter((s) => !taken.has(s.address.toLowerCase()))
+  // Found for the text before the last keys: only what still fits.
+  const outdated = stale || query.trim() !== typed;
+  const needle = foldText(typed);
+  const options = typed
+    ? suggestions.filter(
+        (s) =>
+          !taken.has(s.address.toLowerCase()) &&
+          (!outdated ||
+            foldText(`${s.name ?? ""} ${s.address}`).includes(needle)),
+      )
     : [];
   const showList = open && (options.length > 0 || notice !== undefined);
-  const activeIndex = Math.min(active, Math.max(0, options.length - 1));
+  const indexOf = (address: string) =>
+    options.findIndex((option) => sameAddress(option.address, address));
+  const entries = parseAddressInput(typed);
+  const complete =
+    entries.length > 0 && entries.every((entry) => entry.address);
+  /** The highlighted option; -1: none (Enter and Tab take the text). */
+  const activeIndex =
+    chosen !== null
+      ? indexOf(chosen)
+      : complete
+        ? // With the name from the contacts, if it's the same address.
+          indexOf(
+            entries.length === 1 ? (entries[0]?.address?.address ?? "") : "",
+          )
+        : 0;
 
   const add = (addresses: readonly EmailAddress[]) => {
     const fresh = uniqueAddresses(addresses, value);
     if (fresh.length > 0) onChange([...value, ...fresh]);
     setText("");
-    setActive(0);
+    setChosen(null);
   };
 
   const commitText = (raw: string): boolean => {
@@ -104,11 +137,14 @@ export function AddressField({
       case "ArrowDown":
       case "ArrowUp":
         if (!showList || options.length === 0) return;
-        setActive(
-          (activeIndex +
-            (event.key === "ArrowDown" ? 1 : -1) +
-            options.length) %
-            options.length,
+        setChosen(
+          options[
+            event.key === "ArrowDown"
+              ? (activeIndex + 1) % options.length
+              : activeIndex <= 0
+                ? options.length - 1
+                : activeIndex - 1
+          ]?.address ?? null,
         );
         break;
       case "Enter":
@@ -203,7 +239,7 @@ export function AddressField({
           aria-controls={listId}
           aria-autocomplete="list"
           aria-activedescendant={
-            showList && options.length > 0
+            showList && options[activeIndex]
               ? `${listId}-${String(activeIndex)}`
               : undefined
           }
@@ -215,7 +251,7 @@ export function AddressField({
           onChange={(event) => {
             setText(event.target.value);
             setOpen(true);
-            setActive(0);
+            setChosen(null);
           }}
           onKeyDown={onKeyDown}
           onPaste={onPaste}

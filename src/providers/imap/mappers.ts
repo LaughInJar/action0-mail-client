@@ -159,6 +159,11 @@ export function toMailError(
         reason: "mailRejected",
         params: { detail: failure.message },
       });
+    case "unconfirmed":
+      return new MailError("network", failure.message, {
+        ...options,
+        reason: "sendUnconfirmed",
+      });
     case "oauth":
       return new MailError("auth-required", failure.message, {
         ...options,

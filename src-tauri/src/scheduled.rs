@@ -58,6 +58,38 @@ impl Marker {
     }
 }
 
+/// What a look through an account's scheduled or snoozed mail did. What
+/// goes wrong with one mail doesn't keep the others from going.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Run {
+    /// Subjects of the mail that went out, or came back.
+    pub subjects: Vec<String>,
+    /// Subjects of mail that may have gone out: the server never said. It
+    /// isn't scheduled any more, so that nobody gets it twice.
+    pub unsure: Vec<String>,
+    /// Something didn't work: worth another try a bit later.
+    pub failed: bool,
+}
+
+impl Run {
+    /// The run, or a failed one if it didn't get anywhere.
+    pub fn of<E>(result: Result<Self, E>) -> Self {
+        result.unwrap_or(Self {
+            failed: true,
+            ..Self::default()
+        })
+    }
+
+    /// Notes how one mail went (`None`: there was nothing to do).
+    fn note<E>(&mut self, result: Result<Option<String>, E>) {
+        match result {
+            Ok(Some(subject)) => self.subjects.push(subject),
+            Ok(None) => {}
+            Err(_) => self.failed = true,
+        }
+    }
+}
+
 /// `raw` with the headers named in `drop` left out (folded lines too), and
 /// `Date` set to `date` if given. Only the header block changes.
 pub fn rewrite_headers(raw: &[u8], drop: &[&str], date: Option<&str>) -> Vec<u8> {
@@ -193,14 +225,14 @@ async fn expect_success(response: reqwest::Response) -> Result<(), String> {
     }
 }
 
-/// Gmail (`base`: `…/users/me/`): sends the drafts that are due; their subjects.
+/// Gmail (`base`: `…/users/me/`): sends the drafts that are due.
 pub async fn gmail_send_due(
     http: &reqwest::Client,
     base: &str,
     token: &str,
     device: &str,
     now: u64,
-) -> Result<Vec<String>, String> {
+) -> Result<Run, String> {
     #[derive(Deserialize)]
     struct Drafts {
         #[serde(default)]
@@ -244,68 +276,75 @@ pub async fn gmail_send_due(
         token,
     )
     .await?;
-    let mut sent = Vec::new();
+    let mut run = Run::default();
     for draft in list.drafts {
-        let id = &draft.message.id;
-        let meta: Meta = get_json(
-            http,
-            &format!(
-                "{base}messages/{id}?format=metadata&metadataHeaders={SEND_AT_HEADER}&metadataHeaders=Subject"
-            ),
-            token,
-        )
-        .await?;
-        let header = |name: &str| {
-            meta.payload
-                .headers
-                .iter()
-                .find(|header| header.name.eq_ignore_ascii_case(name))
-                .map(|header| header.value.as_str())
+        let send = async {
+            let id = &draft.message.id;
+            let meta: Meta = get_json(
+                http,
+                &format!(
+                    "{base}messages/{id}?format=metadata&metadataHeaders={SEND_AT_HEADER}&metadataHeaders=Subject"
+                ),
+                token,
+            )
+            .await?;
+            let header = |name: &str| {
+                meta.payload
+                    .headers
+                    .iter()
+                    .find(|header| header.name.eq_ignore_ascii_case(name))
+                    .map(|header| header.value.as_str())
+            };
+            let due = header(SEND_AT_HEADER)
+                .and_then(Marker::parse)
+                .is_some_and(|marker| marker.is_due(now, device));
+            if !due {
+                return Ok(None);
+            }
+            let subject = header("Subject").unwrap_or_default().to_string();
+            let raw: Raw =
+                get_json(http, &format!("{base}messages/{id}?format=raw"), token).await?;
+            let bytes = BASE64URL
+                .decode(raw.raw.trim())
+                .map_err(|e| e.to_string())?;
+            let message = rewrite_headers(&bytes, &[SEND_AT_HEADER], Some(&rfc5322_utc(now)));
+            let response = http
+                .post(format!("{base}drafts/send"))
+                .bearer_auth(token)
+                .json(&serde_json::json!({
+                    "id": draft.id,
+                    "message": {
+                        "raw": BASE64URL.encode(message),
+                        "threadId": draft.message.thread_id,
+                    },
+                }))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            // Another action0 sent it meanwhile (the draft is gone): fine.
+            if response.status().as_u16() == 404 {
+                return Ok(None);
+            }
+            expect_success(response).await?;
+            Ok::<_, String>(Some(subject))
         };
-        let Some(marker) = header(SEND_AT_HEADER).and_then(Marker::parse) else {
-            continue;
-        };
-        if !marker.is_due(now, device) {
-            continue;
-        }
-        let subject = header("Subject").unwrap_or_default().to_string();
-        let raw: Raw = get_json(http, &format!("{base}messages/{id}?format=raw"), token).await?;
-        let bytes = BASE64URL
-            .decode(raw.raw.trim())
-            .map_err(|e| e.to_string())?;
-        let message = rewrite_headers(&bytes, &[SEND_AT_HEADER], Some(&rfc5322_utc(now)));
-        let response = http
-            .post(format!("{base}drafts/send"))
-            .bearer_auth(token)
-            .json(&serde_json::json!({
-                "id": draft.id,
-                "message": {
-                    "raw": BASE64URL.encode(message),
-                    "threadId": draft.message.thread_id,
-                },
-            }))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        // Another action0 sent it meanwhile (the draft is gone): fine.
-        if response.status().as_u16() == 404 {
-            continue;
-        }
-        expect_success(response).await?;
-        sent.push(subject);
+        let result = send.await;
+        run.note(result);
     }
-    Ok(sent)
+    Ok(run)
 }
 
 /// Personal Outlook accounts (`base`: `…/v1.0/me/`): sends the drafts that
-/// are due, their time cleared first; their subjects.
+/// are due. Sending takes them as they are, marker included, so it's cut
+/// down to the time first (which app scheduled it is nobody's business);
+/// a draft that isn't sent after all stays scheduled that way.
 pub async fn graph_send_due(
     http: &reqwest::Client,
     base: &str,
     token: &str,
     device: &str,
     now: u64,
-) -> Result<Vec<String>, String> {
+) -> Result<Run, String> {
     #[derive(Deserialize)]
     struct List {
         #[serde(default)]
@@ -337,45 +376,54 @@ pub async fn graph_send_due(
             &format!("singleValueExtendedProperties($filter=id eq '{GRAPH_PROPERTY}')"),
         );
     let list: List = get_json(http, url.as_str(), token).await?;
-    let mut sent = Vec::new();
+    let mut run = Run::default();
     for message in list.value {
-        let Some(marker) = message
+        let marker = message
             .single_value_extended_properties
             .iter()
             .find(|property| property.id.eq_ignore_ascii_case(GRAPH_PROPERTY))
             .and_then(|property| property.value.as_deref())
-            .and_then(Marker::parse)
-        else {
+            .and_then(Marker::parse);
+        let Some(marker) = marker.filter(|marker| marker.is_due(now, device)) else {
             continue;
         };
-        if !marker.is_due(now, device) {
-            continue;
-        }
-        let path = format!("{base}messages/{}", message.id);
-        let cleared = http
-            .patch(&path)
-            .bearer_auth(token)
-            .json(&serde_json::json!({
-                "singleValueExtendedProperties": [{ "id": GRAPH_PROPERTY, "value": "" }],
-            }))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        if cleared.status().as_u16() == 404 {
-            continue;
-        }
-        expect_success(cleared).await?;
-        let response = http
-            .post(format!("{path}/send"))
-            .bearer_auth(token)
-            .header(reqwest::header::CONTENT_LENGTH, "0")
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        expect_success(response).await?;
-        sent.push(message.subject.unwrap_or_default());
+        let send = async {
+            let path = format!("{base}messages/{}", message.id);
+            if marker.by.is_some() {
+                let marked = http
+                    .patch(&path)
+                    .bearer_auth(token)
+                    .json(&serde_json::json!({
+                        "singleValueExtendedProperties": [
+                            { "id": GRAPH_PROPERTY, "value": iso_utc(marker.at) },
+                        ],
+                    }))
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                // Another action0 sent it meanwhile (the draft is gone): fine.
+                if marked.status().as_u16() == 404 {
+                    return Ok(None);
+                }
+                expect_success(marked).await?;
+            }
+            let response = http
+                .post(format!("{path}/send"))
+                .bearer_auth(token)
+                .header(reqwest::header::CONTENT_LENGTH, "0")
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if response.status().as_u16() == 404 {
+                return Ok(None);
+            }
+            expect_success(response).await?;
+            Ok::<_, String>(Some(message.subject.unwrap_or_default()))
+        };
+        let result = send.await;
+        run.note(result);
     }
-    Ok(sent)
+    Ok(run)
 }
 
 /// Snooze's Gmail label (see `SNOOZED_LABEL` in `src/providers/gmail/labels.ts`).
@@ -384,15 +432,17 @@ const GMAIL_SNOOZED: &str = "Snoozed (action0)";
 const GRAPH_SNOOZED: &str = "Snoozed (action0)";
 const GRAPH_SNOOZE_PROPERTY: &str =
     "String {8a3b7c2e-5d41-4f0a-9b6e-a0c1d2e3f405} Name action0Snooze";
+/// The property's value once a message is back.
+const GRAPH_BACK: &str = "back";
 
 /// Gmail: snoozed mail that's due goes back into the Inbox, unread and
-/// marked (its time label goes, and is deleted once empty); its subjects.
+/// marked (its time label goes, and is deleted once empty).
 pub async fn gmail_wake_due(
     http: &reqwest::Client,
     base: &str,
     token: &str,
     now: u64,
-) -> Result<Vec<String>, String> {
+) -> Result<Run, String> {
     #[derive(Deserialize)]
     struct Labels {
         #[serde(default)]
@@ -434,7 +484,7 @@ pub async fn gmail_wake_due(
         .iter()
         .find(|label| label.name == GMAIL_SNOOZED)
     else {
-        return Ok(Vec::new());
+        return Ok(Run::default());
     };
     let prefix = format!("{GMAIL_SNOOZED}/");
     let due: Vec<&Label> = labels
@@ -449,7 +499,7 @@ pub async fn gmail_wake_due(
         })
         .collect();
     if due.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Run::default());
     }
     let back_name = format!("{GMAIL_SNOOZED}/Back");
     let back = match labels.labels.iter().find(|label| label.name == back_name) {
@@ -476,20 +526,23 @@ pub async fn gmail_wake_due(
                 .id
         }
     };
-    let mut subjects = Vec::new();
+    let mut run = Run::default();
     for label in due {
-        let list: List = get_json(
-            http,
-            &format!("{base}messages?labelIds={}&maxResults=500", label.id),
-            token,
-        )
-        .await?;
-        let ids: Vec<String> = list
-            .messages
-            .into_iter()
-            .map(|message| message.id)
-            .collect();
-        if !ids.is_empty() {
+        let wake = async {
+            let list: List = get_json(
+                http,
+                &format!("{base}messages?labelIds={}&maxResults=500", label.id),
+                token,
+            )
+            .await?;
+            let ids: Vec<String> = list
+                .messages
+                .into_iter()
+                .map(|message| message.id)
+                .collect();
+            if ids.is_empty() {
+                return Ok(ids);
+            }
             let response = http
                 .post(format!("{base}messages/batchModify"))
                 .bearer_auth(token)
@@ -502,22 +555,31 @@ pub async fn gmail_wake_due(
                 .await
                 .map_err(|e| e.to_string())?;
             expect_success(response).await?;
-            for id in &ids {
-                let meta: Meta = get_json(
-                    http,
-                    &format!("{base}messages/{id}?format=metadata&metadataHeaders=Subject"),
-                    token,
-                )
-                .await?;
-                subjects.push(
+            Ok::<_, String>(ids)
+        };
+        let Ok(ids) = wake.await else {
+            run.failed = true;
+            continue;
+        };
+        for id in &ids {
+            // They're back in any case: without a subject if need be.
+            let meta: Option<Meta> = get_json(
+                http,
+                &format!("{base}messages/{id}?format=metadata&metadataHeaders=Subject"),
+                token,
+            )
+            .await
+            .ok();
+            run.subjects.push(
+                meta.and_then(|meta| {
                     meta.payload
                         .headers
                         .into_iter()
                         .find(|header| header.name.eq_ignore_ascii_case("Subject"))
-                        .map(|header| header.value)
-                        .unwrap_or_default(),
-                );
-            }
+                })
+                .map(|header| header.value)
+                .unwrap_or_default(),
+            );
         }
         // Nothing has it any more.
         let _ = http
@@ -526,17 +588,18 @@ pub async fn gmail_wake_due(
             .send()
             .await;
     }
-    Ok(subjects)
+    Ok(run)
 }
 
 /// Outlook (`base`: `…/v1.0/me/`): snoozed mail that's due goes back into
-/// the Inbox, unread and marked; its subjects.
+/// the Inbox, unread and marked. Mail that's marked but still in the
+/// Snoozed folder was on its way when something failed: it's due.
 pub async fn graph_wake_due(
     http: &reqwest::Client,
     base: &str,
     token: &str,
     now: u64,
-) -> Result<Vec<String>, String> {
+) -> Result<Run, String> {
     #[derive(Deserialize)]
     #[serde(bound(deserialize = "T: Deserialize<'de>"))]
     struct Page<T> {
@@ -569,7 +632,7 @@ pub async fn graph_wake_due(
         .append_pair("$select", "id");
     let folders: Page<Folder> = get_json(http, url.as_str(), token).await?;
     let Some(folder) = folders.value.into_iter().next() else {
-        return Ok(Vec::new());
+        return Ok(Run::default());
     };
     let mut url = url::Url::parse(&format!("{base}mailFolders/{}/messages", folder.id))
         .map_err(|e| e.to_string())?;
@@ -581,41 +644,46 @@ pub async fn graph_wake_due(
             &format!("singleValueExtendedProperties($filter=id eq '{GRAPH_SNOOZE_PROPERTY}')"),
         );
     let messages: Page<Message> = get_json(http, url.as_str(), token).await?;
-    let mut subjects = Vec::new();
+    let mut run = Run::default();
     for message in messages.value {
-        let due = message
+        let state = message
             .single_value_extended_properties
             .iter()
             .find(|property| property.id.eq_ignore_ascii_case(GRAPH_SNOOZE_PROPERTY))
             .and_then(|property| property.value.as_deref())
-            .and_then(parse_iso_utc)
-            .is_some_and(|at| at <= now);
-        if !due {
+            .unwrap_or_default();
+        if state != GRAPH_BACK && parse_iso_utc(state).is_none_or(|at| at > now) {
             continue;
         }
-        let path = format!("{base}messages/{}", message.id);
-        let marked = http
-            .patch(&path)
-            .bearer_auth(token)
-            .json(&serde_json::json!({
-                "isRead": false,
-                "singleValueExtendedProperties": [{ "id": GRAPH_SNOOZE_PROPERTY, "value": "back" }],
-            }))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        expect_success(marked).await?;
-        let moved = http
-            .post(format!("{path}/move"))
-            .bearer_auth(token)
-            .json(&serde_json::json!({ "destinationId": "inbox" }))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        expect_success(moved).await?;
-        subjects.push(message.subject.unwrap_or_default());
+        let wake = async {
+            let path = format!("{base}messages/{}", message.id);
+            let marked = http
+                .patch(&path)
+                .bearer_auth(token)
+                .json(&serde_json::json!({
+                    "isRead": false,
+                    "singleValueExtendedProperties": [
+                        { "id": GRAPH_SNOOZE_PROPERTY, "value": GRAPH_BACK },
+                    ],
+                }))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            expect_success(marked).await?;
+            let moved = http
+                .post(format!("{path}/move"))
+                .bearer_auth(token)
+                .json(&serde_json::json!({ "destinationId": "inbox" }))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            expect_success(moved).await?;
+            Ok::<_, String>(Some(message.subject.unwrap_or_default()))
+        };
+        let result = wake.await;
+        run.note(result);
     }
-    Ok(subjects)
+    Ok(run)
 }
 
 #[cfg(test)]
@@ -711,7 +779,8 @@ mod tests {
         let sent = gmail_send_due(&http, &base, "token", "me", NOW)
             .await
             .unwrap();
-        assert_eq!(sent, vec!["Hi".to_string()]);
+        assert_eq!(sent.subjects, vec!["Hi".to_string()]);
+        assert!(!sent.failed);
         let requests = server.received_requests().await.unwrap();
         let send = requests
             .iter()
@@ -724,5 +793,192 @@ mod tests {
         let message = String::from_utf8(message).unwrap();
         assert!(!message.contains("X-Action0-Send-At"));
         assert!(message.contains("Date: Tue, 03 Nov 2026 07:00:00 +0000"));
+    }
+
+    fn http() -> reqwest::Client {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        reqwest::Client::new()
+    }
+
+    async fn answer(server: &MockServer, verb: &str, at: &str, template: ResponseTemplate) {
+        Mock::given(method(verb))
+            .and(path(at))
+            .respond_with(template)
+            .mount(server)
+            .await;
+    }
+
+    fn json(value: serde_json::Value) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(value)
+    }
+
+    /// A message with one extended property.
+    fn with_property(id: &str, property: &str, value: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "subject": id.to_uppercase(),
+            "singleValueExtendedProperties": [{ "id": property, "value": value }],
+        })
+    }
+
+    /// The bodies `verb` requests to `at` had.
+    async fn bodies(server: &MockServer, verb: &str, at: &str) -> Vec<serde_json::Value> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.method.as_str() == verb && request.url.path() == at)
+            .map(|request| serde_json::from_slice(&request.body).unwrap_or_default())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn one_gmail_draft_in_trouble_doesnt_keep_the_others() {
+        let server = MockServer::start().await;
+        let base = format!("{}/", server.uri());
+        answer(
+            &server,
+            "GET",
+            "/drafts",
+            json(serde_json::json!({
+                "drafts": [
+                    { "id": "d1", "message": { "id": "m1" } },
+                    { "id": "d2", "message": { "id": "m2" } },
+                ],
+            })),
+        )
+        .await;
+        answer(&server, "GET", "/messages/m1", ResponseTemplate::new(500)).await;
+        answer(
+            &server,
+            "GET",
+            "/messages/m2",
+            json(serde_json::json!({
+                "raw": BASE64URL.encode("Subject: Two\r\n\r\nHi\r\n"),
+                "payload": { "headers": [
+                    { "name": "X-Action0-Send-At", "value": "2026-11-03T06:59:00.000Z; by=me" },
+                    { "name": "Subject", "value": "Two" },
+                ] },
+            })),
+        )
+        .await;
+        answer(&server, "POST", "/drafts/send", json(serde_json::json!({}))).await;
+        let run = gmail_send_due(&http(), &base, "token", "me", NOW)
+            .await
+            .unwrap();
+        assert_eq!(run.subjects, vec!["Two"]);
+        assert!(run.failed);
+    }
+
+    #[tokio::test]
+    async fn an_outlook_draft_that_isnt_sent_stays_scheduled() {
+        let server = MockServer::start().await;
+        let base = format!("{}/", server.uri());
+        let marker = "2026-11-03T06:59:00.000Z; by=me";
+        answer(
+            &server,
+            "GET",
+            "/mailFolders/drafts/messages",
+            json(serde_json::json!({
+                "value": [
+                    with_property("a", GRAPH_PROPERTY, marker),
+                    with_property("b", GRAPH_PROPERTY, marker),
+                    with_property("later", GRAPH_PROPERTY, "2026-11-03T08:00:00.000Z; by=me"),
+                ],
+            })),
+        )
+        .await;
+        for id in ["a", "b"] {
+            answer(
+                &server,
+                "PATCH",
+                &format!("/messages/{id}"),
+                json(serde_json::json!({})),
+            )
+            .await;
+        }
+        answer(
+            &server,
+            "POST",
+            "/messages/a/send",
+            ResponseTemplate::new(503),
+        )
+        .await;
+        answer(
+            &server,
+            "POST",
+            "/messages/b/send",
+            ResponseTemplate::new(202),
+        )
+        .await;
+        let run = graph_send_due(&http(), &base, "token", "me", NOW)
+            .await
+            .unwrap();
+        assert_eq!(run.subjects, vec!["B"]);
+        assert!(run.failed);
+        // The time stays; which app it was doesn't go out with the mail.
+        let patches = bodies(&server, "PATCH", "/messages/a").await;
+        assert_eq!(
+            patches,
+            vec![serde_json::json!({
+                "singleValueExtendedProperties": [
+                    { "id": GRAPH_PROPERTY, "value": "2026-11-03T06:59:00Z" },
+                ],
+            })]
+        );
+        let left = Marker::parse("2026-11-03T06:59:00Z").unwrap();
+        assert!(left.is_due(NOW, "anyone"));
+    }
+
+    #[tokio::test]
+    async fn outlook_mail_stuck_on_its_way_back_is_due() {
+        let server = MockServer::start().await;
+        let base = format!("{}/", server.uri());
+        answer(
+            &server,
+            "GET",
+            "/mailFolders",
+            json(serde_json::json!({ "value": [{ "id": "snoozed" }] })),
+        )
+        .await;
+        answer(
+            &server,
+            "GET",
+            "/mailFolders/snoozed/messages",
+            json(serde_json::json!({
+                "value": [
+                    with_property("gone", GRAPH_SNOOZE_PROPERTY, "2026-11-03T06:00:00Z"),
+                    with_property("stuck", GRAPH_SNOOZE_PROPERTY, "back"),
+                    with_property("later", GRAPH_SNOOZE_PROPERTY, "2026-11-04T06:00:00Z"),
+                ],
+            })),
+        )
+        .await;
+        answer(
+            &server,
+            "PATCH",
+            "/messages/gone",
+            ResponseTemplate::new(500),
+        )
+        .await;
+        answer(
+            &server,
+            "PATCH",
+            "/messages/stuck",
+            json(serde_json::json!({})),
+        )
+        .await;
+        answer(
+            &server,
+            "POST",
+            "/messages/stuck/move",
+            json(serde_json::json!({})),
+        )
+        .await;
+        let run = graph_wake_due(&http(), &base, "token", NOW).await.unwrap();
+        assert_eq!(run.subjects, vec!["STUCK"]);
+        assert!(run.failed);
+        assert!(bodies(&server, "PATCH", "/messages/later").await.is_empty());
     }
 }

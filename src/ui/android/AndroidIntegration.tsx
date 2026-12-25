@@ -47,6 +47,7 @@ export function AndroidIntegration({ compose }: { compose: ComposeActions }) {
           newMessages: t.android.newMessages,
           noSubject: t.common.noSubject,
           scheduledSent: t.schedule.sent("{subject}"),
+          scheduledUnsure: t.schedule.unconfirmed("{subject}"),
           snoozeBack: t.snooze.backNotice("{subject}"),
         },
         device: deviceIdOf(store),
@@ -59,9 +60,19 @@ export function AndroidIntegration({ compose }: { compose: ComposeActions }) {
   // background job when it's due.
   const { entries } = useScheduledMail();
   const snoozed = useSnoozedMail().entries;
+  // Not the one being written: the job would send it half finished.
+  const editing = useUi(({ composer }) =>
+    composer?.schedule
+      ? `${composer.accountId}|${composer.schedule.sendAt.toISOString()}`
+      : undefined,
+  );
   const sends = JSON.stringify([
     ...entries
-      .filter((entry) => entry.scheduling === "drafts")
+      .filter(
+        (entry) =>
+          entry.scheduling === "drafts" &&
+          `${entry.accountId}|${entry.message.sendAt}` !== editing,
+      )
       .map((entry) => Date.parse(entry.message.sendAt)),
     ...snoozed.map((entry) => Date.parse(entry.message.snoozedUntil)),
   ]);
