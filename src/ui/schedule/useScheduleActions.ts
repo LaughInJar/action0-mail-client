@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import type { ScheduledEntry } from "../../core/schedule";
+import { isMailError } from "../../core/errors";
 import { useDraftSync } from "../../data/drafts";
 import { useT } from "../../i18n/context";
 import { deviceIdOf } from "../../state/device";
@@ -44,25 +45,48 @@ export function useScheduleActions(): ScheduleActions {
       accountId: entry.accountId,
       messageId: entry.message.id,
     });
+    /** Changing the time didn't work: does the mail still go out? */
+    const failTime = (entry: ScheduledEntry, was: Date) => (error: unknown) => {
+      const draft =
+        isMailError(error) && error.reason === "notScheduled"
+          ? error.draft
+          : undefined;
+      if (!draft) {
+        fail(s.couldntReschedule(when(was)))(error);
+        return;
+      }
+      store.getState().showToast({
+        message: s.notScheduled(
+          entry.message.subject.trim() || t.common.noSubject,
+        ),
+        tone: "error",
+        action: {
+          label: s.open,
+          run: () => {
+            compose.resumeDraft(entry.accountId, draft.id);
+          },
+        },
+      });
+    };
     const reschedule = (entry: ScheduledEntry, sendAt: Date) => {
       const before = new Date(entry.message.sendAt);
       const by = deviceIdOf(store);
-      sync
-        .reschedule(entry.accountId, entry.message.id, { sendAt, by })
-        .then((messageId) => {
+      const was = { sendAt: before, by };
+      const next = { sendAt, by };
+      sync.reschedule(entry.accountId, entry.message.id, next, was).then(
+        (messageId) => {
           store.getState().showToast({
             message: s.rescheduled(when(sendAt)),
             tone: "info",
             revert: () => {
               sync
-                .reschedule(entry.accountId, messageId, {
-                  sendAt: before,
-                  by,
-                })
-                .catch(fail(s.couldntSchedule));
+                .reschedule(entry.accountId, messageId, was, next)
+                .catch(failTime(entry, sendAt));
             },
           });
-        }, fail(s.couldntSchedule));
+        },
+        failTime(entry, before),
+      );
     };
     return {
       sendNow: (entry) => {

@@ -75,8 +75,14 @@ export interface ComposeActions {
   readonly editDraft: (message: MessageRef) => void;
   /** Continues a draft of an account by its id (e.g. after a reload). */
   readonly resumeDraft: (accountId: AccountId, draftId: DraftId) => void;
-  /** Closes the composer; unsaved changes are saved. */
-  readonly close: () => void;
+  /**
+   * Closes the composer; unsaved changes are saved. Not if the mail's send
+   * time came while it was being edited: the composer then asks what
+   * happens to it. Returns whether it closed.
+   */
+  readonly close: () => boolean;
+  /** Closes the composer without asking: the mail stays in Drafts. */
+  readonly keepAsDraft: () => void;
   /** Deletes the draft and closes the composer (undoable). */
   readonly discard: () => void;
   /** Queues the mail for sending after the undo-send period (a setting). */
@@ -246,10 +252,37 @@ export function useComposeActions(): ComposeActions {
       });
     };
 
-    /** Opens a composer, saving the open one first. */
-    const open = (init: ComposerInit) => {
+    /**
+     * Puts a composer's mail away (it closes, or another mail takes its
+     * place): into Drafts, or back onto the queue of the server that held it.
+     */
+    const putAway = (session: ComposerSession) => {
+      if (
+        session.schedule &&
+        registry.get(session.accountId)?.provider.capabilities.scheduling ===
+          "held"
+      )
+        schedule(session, session.schedule.sendAt);
+      else void saveSession(store, sync, session, t);
+    };
+
+    /** Makes room for another mail in the composer. */
+    const makeRoom = () => {
       const current = store.getState().composer;
-      if (current) void saveSession(store, sync, current, t);
+      if (!current) return;
+      putAway(current);
+      if (current.overdue)
+        store.getState().showToast({
+          message: t.schedule.overdueKept(
+            current.subject.trim() || t.common.noSubject,
+          ),
+          tone: "info",
+        });
+    };
+
+    /** Opens a composer, putting the open one away first. */
+    const open = (init: ComposerInit) => {
+      makeRoom();
       const session = store.getState().openComposer(init);
       // Load attachment bytes once; saves upload them again from memory.
       if (session.attachments.some((part) => !part.content)) {
@@ -345,6 +378,11 @@ export function useComposeActions(): ComposeActions {
         attachments: draft.attachments,
         ...(draft.threading ? { threading: draft.threading } : {}),
         ...(draft.schedule ? { schedule: draft.schedule } : {}),
+        // Only the server's own queue sends such mail, and it's off it now.
+        ...(draft.schedule &&
+        registry.get(accountId)?.provider.capabilities.scheduling === "held"
+          ? { held: true as const }
+          : {}),
         focus: "body",
       };
     };
@@ -389,7 +427,10 @@ export function useComposeActions(): ComposeActions {
             });
           },
           (error: unknown) => {
-            // The mail is still there: back into the composer.
+            // The mail is still there: back into the composer (what's in
+            // it meanwhile is a draft).
+            const { composer } = store.getState();
+            if (composer) void saveSession(store, sync, composer, t);
             store.getState().openComposer({
               ...session,
               dirty: true,
@@ -548,16 +589,29 @@ export function useComposeActions(): ComposeActions {
 
       close: () => {
         const current = store.getState().composer;
+        if (!current) return true;
+        if (current.overdue) {
+          store.getState().updateComposer(
+            current.key,
+            {
+              asking: true,
+              window:
+                current.window === "minimized" ? "docked" : current.window,
+            },
+            false,
+          );
+          return false;
+        }
+        store.getState().closeComposer(current.key);
+        putAway(current);
+        return true;
+      },
+
+      keepAsDraft: () => {
+        const current = store.getState().composer;
         if (!current) return;
         store.getState().closeComposer(current.key);
-        // A mail the server held goes back onto its queue.
-        if (
-          current.schedule &&
-          registry.get(current.accountId)?.provider.capabilities.scheduling ===
-            "held"
-        )
-          schedule(current, current.schedule.sendAt);
-        else void saveSession(store, sync, current, t);
+        void saveSession(store, sync, current, t);
       },
 
       discard: () => {
@@ -595,14 +649,14 @@ export function useComposeActions(): ComposeActions {
       },
 
       undoSend: (id) => {
-        const { pendingSends, composer } = store.getState();
+        const { pendingSends } = store.getState();
         const pending =
           id === undefined
             ? pendingSends.findLast((p) => p.state === "waiting")
             : pendingSends.find((p) => p.id === id);
         if (!pending || pending.state === "sending") return;
         store.getState().takePendingSend(pending.id);
-        if (composer) void saveSession(store, sync, composer, t);
+        makeRoom();
         const { session } = pending;
         store.getState().openComposer({
           ...session,
@@ -686,8 +740,7 @@ export function useComposeActions(): ComposeActions {
       },
 
       restoreDraft: (session) => {
-        const current = store.getState().composer;
-        if (current) void saveSession(store, sync, current, t);
+        makeRoom();
         store.getState().openComposer({
           ...session,
           dirty: true,

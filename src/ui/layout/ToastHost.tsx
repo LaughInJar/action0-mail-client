@@ -48,6 +48,18 @@ export function ToastHost({ onUndo }: { onUndo: () => void }) {
               {toast.link.label}
             </a>
           )}
+          {toast.action && (
+            <button
+              type="button"
+              onClick={() => {
+                dismissToast(toast.id);
+                toast.action?.run();
+              }}
+              className="shrink-0 rounded px-2 py-1 font-semibold hover:bg-white/15 dark:hover:bg-black/10 pointer-coarse:min-h-11"
+            >
+              {toast.action.label}
+            </button>
+          )}
           {(toast.undo ?? toast.restoreDraft ?? toast.revert) && (
             <button
               type="button"

@@ -34,6 +34,10 @@ pub enum ErrorKind {
     /// server a script.
     #[serde(rename = "rejected")]
     Rejected,
+    /// The connection broke off after the SMTP server got the whole mail,
+    /// before it said whether it takes it: it may be on its way.
+    #[serde(rename = "unconfirmed")]
+    Unconfirmed,
     /// The filters were changed elsewhere since they were read.
     #[serde(rename = "changed")]
     Changed,

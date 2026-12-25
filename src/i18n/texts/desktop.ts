@@ -69,6 +69,11 @@ const en = {
     unsavedTitle: "Your draft couldn’t be saved",
     unsavedMessage: (why: string) =>
       `${why} If you leave now, your latest changes are lost.`,
+    /** The scheduled mail in the composer couldn't be scheduled again. */
+    unscheduledTitle: (subject: string) =>
+      `“${subject}” isn’t scheduled any more`,
+    unscheduledMessage: (why: string) =>
+      `${why} If you leave now, it stays in Drafts and doesn’t go out.`,
     anyway: { quit: "Quit anyway", update: "Restart anyway" },
   },
 };
@@ -141,6 +146,9 @@ const de: typeof en = {
     unsavedTitle: "Dein Entwurf konnte nicht gespeichert werden",
     unsavedMessage: (why) =>
       `${why} Wenn du jetzt gehst, sind deine letzten Änderungen verloren.`,
+    unscheduledTitle: (subject) => `„${subject}“ ist nicht mehr geplant`,
+    unscheduledMessage: (why) =>
+      `${why} Wenn du jetzt gehst, bleibt sie in den Entwürfen und geht nicht raus.`,
     anyway: { quit: "Trotzdem beenden", update: "Trotzdem neu starten" },
   },
 };

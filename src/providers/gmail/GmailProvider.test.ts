@@ -89,6 +89,30 @@ describe("GmailProvider.listMailboxes", () => {
     ]);
     expect(mailboxes[0]?.counts?.unread).toBe(4);
   });
+
+  it("does without a label that's deleted while it asks", async () => {
+    server.use(
+      http.get(url("labels"), () =>
+        HttpResponse.json({
+          labels: [
+            { id: "INBOX", name: "INBOX", type: "system" },
+            { id: "Label_1", name: "Gone", type: "user" },
+          ],
+        }),
+      ),
+      http.get(url("labels/:id"), ({ params }) =>
+        params.id === "Label_1"
+          ? HttpResponse.json({ error: { code: 404 } }, { status: 404 })
+          : HttpResponse.json(gmailLabel(String(params.id), { name: "INBOX" })),
+      ),
+    );
+    const mailboxes = await provider().listMailboxes();
+    expect(mailboxes.map((m) => m.name)).toEqual([
+      "Inbox",
+      "All Mail",
+      "Back from snooze",
+    ]);
+  });
 });
 
 describe("GmailProvider.listMessages", () => {

@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { useDraftSync } from "../../data/drafts";
 import { useT } from "../../i18n/context";
 import { useUiStore } from "../../state/context";
+import { deviceIdOf } from "../../state/device";
 import type { UiStore } from "../../state/uiStore";
 import { useAsk } from "../common/useAsk";
 import { errorMessage } from "../common/errorMessage";
@@ -23,9 +24,10 @@ function sendingDone(store: UiStore): Promise<void> {
 
 /**
  * Makes sure that no mail is lost when the desktop app quits or restarts
- * for an update: unsaved text is saved as a draft without asking; for mail
- * that didn't go out yet, the user chooses between sending it now and
- * keeping it as a draft. Resolves with whether the app may leave: not if
+ * for an update: unsaved text is saved as a draft without asking, and a
+ * scheduled mail the server gave back to be edited goes back onto its
+ * queue; for mail that didn't go out yet, the user chooses between sending
+ * it now and keeping it as a draft. Resolves with whether the app may leave: not if
  * the user cancels, or if saving or sending fails (the queue bar and the
  * composer say why).
  */
@@ -48,6 +50,29 @@ export function useLeave(): (why: "quit" | "update") => Promise<boolean> {
           options: [{ value: "leave", label: d.anyway[why], tone: "danger" }],
         });
         if (answer !== "leave") return false;
+      }
+
+      if (saved?.held && saved.schedule) {
+        const plan = { ...saved.schedule, by: deviceIdOf(store) };
+        try {
+          await sync.schedule(
+            saved.key,
+            saved.accountId,
+            { ...saved, schedule: plan },
+            saved.draftId,
+            plan,
+          );
+          store.getState().closeComposer(saved.key);
+        } catch (error) {
+          const answer = await ask({
+            title: d.unscheduledTitle(
+              saved.subject.trim() || t.common.noSubject,
+            ),
+            message: d.unscheduledMessage(errorMessage(error, t)),
+            options: [{ value: "leave", label: d.anyway[why], tone: "danger" }],
+          });
+          if (answer !== "leave") return false;
+        }
       }
 
       const unsent = store

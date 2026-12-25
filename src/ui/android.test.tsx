@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ProviderSetup } from "../accounts/types";
 import { createGoogleAndroidSetup } from "../app/googleSetup";
 import { validateMicrosoftClientId } from "../app/microsoftSetup";
-import { createDemoData } from "../providers/fake/demoData";
+import { createDemoData, DEMO_MAILBOX } from "../providers/fake/demoData";
 import { createDemoModule, DEMO_ACCOUNT } from "../providers/fake/module";
 import { fakeAndroidPlatform } from "../test/androidPlatform";
 import { demoHash, renderApp, TEST_NOW } from "../test/renderApp";
@@ -65,6 +65,9 @@ describe("the Android app", () => {
           newMessages: "{count} new messages",
           noSubject: "(no subject)",
           scheduledSent: "Sent your scheduled mail “{subject}”",
+          scheduledUnsure: expect.stringMatching(
+            /^Your scheduled mail “\{subject\}” may have been sent/,
+          ) as unknown,
           snoozeBack: "Back from snooze: {subject}",
         },
         device: expect.stringMatching(/^[0-9a-f]{16}$/) as unknown,
@@ -84,7 +87,7 @@ describe("the Android app", () => {
 
   it("hands the times scheduled mail is due to a background job", async () => {
     const android = fakeAndroidPlatform();
-    const { services } = renderApp({ platform: android.platform });
+    const { services, user } = renderApp({ platform: android.platform });
     await subject("Welcome to the demo");
     const provider = services.registry.get(DEMO_ACCOUNT.id)?.provider;
     const sendAt = Date.now() + 60 * 60_000;
@@ -110,6 +113,30 @@ describe("the Android app", () => {
       expect(android.platform.mobile.scheduleSends).toHaveBeenLastCalledWith([
         sendAt,
       ]);
+    });
+
+    // While it's open in the composer, the job must not send it.
+    const [item] = (
+      (await provider?.listMessages({
+        mailboxId: DEMO_MAILBOX.drafts,
+        limit: 10,
+      })) ?? { items: [] }
+    ).items.filter((message) => message.subject === "Later");
+    act(() => {
+      if (item)
+        services.router.navigate({
+          accountId: DEMO_ACCOUNT.id,
+          mailboxId: DEMO_MAILBOX.drafts,
+          messageId: item.id,
+        });
+    });
+    await subject("Later");
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await screen.findByRole("dialog", { name: "Later" });
+    await waitFor(() => {
+      expect(android.platform.mobile.scheduleSends).toHaveBeenLastCalledWith(
+        [],
+      );
     });
   });
 

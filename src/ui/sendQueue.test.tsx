@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MailError } from "../core/errors";
 import type { FakeMailProvider } from "../providers/fake/FakeMailProvider";
+import { DEMO_WORK_ACCOUNT } from "../providers/fake/module";
 import { fakeDesktopPlatform } from "../test/desktopPlatform";
 import { renderApp } from "../test/renderApp";
 
@@ -244,5 +245,77 @@ describe("quitting the desktop app", () => {
       expect(installed).toHaveBeenLastCalledWith(true);
     });
     expect(await subjects(app, "drafts")).toContain("Offer");
+  });
+
+  it("puts a mail back onto Outlook's queue that was being edited", async () => {
+    const desktop = fakeDesktopPlatform();
+    const controls = desktop.platform.desktop;
+    const { user, services } = renderApp({
+      platform: desktop.platform,
+      workAccount: true,
+    });
+    await screen.findByRole("option", { name: /Welcome to the demo/ });
+    const provider = services.registry.get(DEMO_WORK_ACCOUNT.id)
+      ?.provider as FakeMailProvider;
+    const draft = {
+      to: [{ address: "anna@example.org" }],
+      cc: [],
+      bcc: [],
+      subject: "Planned",
+      html: "<p>Hi</p>",
+      text: "Hi",
+      attachments: [],
+    };
+    const saved = await provider.saveDraft(draft);
+    await provider.scheduleDraft(
+      { ...draft, id: saved.id },
+      { sendAt: new Date(Date.now() + 60 * 60_000), by: "me" },
+    );
+    const scheduled = async () => {
+      const mailbox = (await provider.listMailboxes()).find(
+        (m) => m.role === "scheduled",
+      );
+      if (!mailbox) return [];
+      const page = await provider.listMessages({
+        mailboxId: mailbox.id,
+        limit: 10,
+      });
+      return page.items.map((item) => ({ ...item, mailbox: mailbox.id }));
+    };
+    const [item] = await scheduled();
+    await act(() => services.queryClient.invalidateQueries());
+    act(() => {
+      if (item)
+        services.router.navigate({
+          accountId: DEMO_WORK_ACCOUNT.id,
+          mailboxId: item.mailbox,
+          messageId: item.id,
+        });
+    });
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    await composer("Planned");
+    expect(await scheduled()).toEqual([]);
+
+    // Not possible right now: asks, and stays.
+    const schedule = vi
+      .spyOn(provider, "scheduleDraft")
+      .mockRejectedValueOnce(new MailError("network", "No connection."));
+    act(() => {
+      desktop.requestQuit();
+    });
+    const dialog = await question("“Planned” isn’t scheduled any more");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(controls.quit).not.toHaveBeenCalled();
+    schedule.mockRestore();
+
+    act(() => {
+      desktop.requestQuit();
+    });
+    await waitFor(() => {
+      expect(controls.quit).toHaveBeenCalledTimes(1);
+    });
+    expect((await scheduled()).map((entry) => entry.subject)).toEqual([
+      "Planned",
+    ]);
   });
 });

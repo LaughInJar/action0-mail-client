@@ -152,6 +152,8 @@ export interface BackgroundTexts {
   readonly noSubject: string;
   /** A scheduled mail sent while the app wasn't open; `{subject}` is replaced. */
   readonly scheduledSent: string;
+  /** One that may have been sent (the server's answer got lost); `{subject}` is replaced. */
+  readonly scheduledUnsure: string;
   /** Snoozed mail that came back while the app wasn't open; `{subject}` is replaced. */
   readonly snoozeBack: string;
 }

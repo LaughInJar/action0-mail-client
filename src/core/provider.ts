@@ -382,7 +382,9 @@ export interface MailProvider {
 
   /**
    * Creates a draft (no `id`) or replaces one with new content. Returns the
-   * draft's id and the id of its new message.
+   * draft's id and the id of its new message. If a new draft was made but
+   * not everything got into it (a file's upload failed), the error names it
+   * ({@link MailError.draft}).
    */
   saveDraft(
     draft: DraftInput,
@@ -405,7 +407,9 @@ export interface MailProvider {
    * Sends a draft with the given (final) content. The draft is gone
    * afterwards; the sent message is in the sent mailbox. Rejects only if
    * the mail didn't go out: once the server has it, a missing copy is
-   * reported in the result ({@link SentDraft.copyFailed}).
+   * reported in the result ({@link SentDraft.copyFailed}). The recipients
+   * never get a draft's `schedule`, but it's for scheduled mail that's due:
+   * if sending fails, the draft is still scheduled.
    */
   sendDraft(
     draft: DraftInput & { readonly id: DraftId },
@@ -451,7 +455,9 @@ export interface MailProvider {
    * Takes messages out of the `snoozed` mailbox, their time cleared, into
    * `to` (folder accounts: always a folder, the Inbox by default; label
    * accounts: `null` adds nothing). `back`: they came back on their own:
-   * unread, and marked `backFromSnooze`.
+   * unread, and marked `backFromSnooze`. If that breaks off halfway, the
+   * message is still in the `snoozed` mailbox, with its time or that mark:
+   * marked mail there counts as due.
    */
   unsnooze(
     ids: readonly MessageId[],

@@ -682,6 +682,40 @@ describe("GraphProvider drafts", () => {
     });
   });
 
+  it("goes on with the draft whose file couldn't be uploaded, instead of making another", async () => {
+    const { graph, provider } = setup();
+    const big = file("video.bin", "x".repeat(UPLOAD_CHUNK_BYTES + 10));
+    graph.failUploadAt = 0;
+    const blocked = await failure(
+      provider.saveDraft({ ...base, attachments: [big] }),
+    );
+    const drafts = () => graph.messages.filter((m) => m.isDraft);
+    expect(drafts()).toHaveLength(1);
+    expect(isMailError(blocked) && blocked.draft?.id).toBe(drafts()[0]?.id);
+    expect(isMailError(blocked) && blocked.params.name).toBe("video.bin");
+  });
+
+  it("goes on with a reply Outlook started, whose text didn't get in", async () => {
+    const { graph, provider } = setup();
+    graph.add({ id: "orig", subject: "Question" });
+    const reply = {
+      ...base,
+      threading: {
+        inReplyTo: "<orig@example.com>",
+        references: ["<orig@example.com>"],
+      },
+    };
+    graph.failures.set("PATCH me/messages/draft-1", 400);
+    const unfilled = await failure(provider.saveDraft(reply));
+    expect(isMailError(unfilled) && unfilled.draft?.id).toBe("draft-1");
+    // An existing draft is known anyway.
+    graph.failures.set("PATCH me/messages/draft-1", 400);
+    const again = await failure(
+      provider.saveDraft({ ...reply, id: asDraftId("draft-1") }),
+    );
+    expect(isMailError(again) && again.draft).toBeUndefined();
+  });
+
   it("forwards keep files of the original: fetched, then uploaded", async () => {
     const { graph, provider } = setup();
     graph.add({
@@ -822,7 +856,7 @@ describe("GraphProvider Send later", () => {
     expect((await provider.listMessages(scheduled)).items).toEqual([]);
   });
 
-  it("keeps a personal account's time on the draft, and clears it when sending", async () => {
+  it("keeps a personal account's time on the draft until it's sent", async () => {
     const { graph, provider } = setup({ personal: true });
     expect(provider.capabilities.scheduling).toBe("drafts");
     const { id } = await provider.saveDraft(draft);
@@ -835,9 +869,26 @@ describe("GraphProvider Send later", () => {
     ]);
     expect((await provider.getDraft(id)).schedule).toEqual(schedule);
 
+    // It's due, but the server is busy: still scheduled (by nobody in
+    // particular, so the device's id never goes along with the mail).
+    graph.failures.set(`POST me/messages/${id}/send`, 400);
+    await failure(provider.sendDraft({ ...draft, id, schedule }));
+    expect((await provider.getDraft(id)).schedule).toEqual({
+      ...schedule,
+      by: "",
+    });
+
     await provider.sendDraft({ ...draft, id, schedule });
     expect(saved).toMatchObject({ parentFolderId: "sent-id", isDraft: false });
-    expect(saved?.singleValueExtendedProperties?.[0]?.value).toBe("");
+    expect((await provider.listMessages(scheduled)).items).toEqual([]);
+
+    // Sent for another reason than its time: without it.
+    const other = await provider.saveDraft({ ...draft, schedule });
+    await provider.sendDraft({ ...draft, id: other.id });
+    expect(
+      graph.messages.find((m) => m.id === other.id)
+        ?.singleValueExtendedProperties?.[0]?.value,
+    ).toBe("");
   });
 });
 
@@ -922,6 +973,76 @@ describe("GraphProvider snooze", () => {
     expect(message?.singleValueExtendedProperties?.[0]?.value).toBe("back");
     await provider.clearBackFromSnooze([id("a")]);
     expect(message?.singleValueExtendedProperties?.[0]?.value).toBe("");
+  });
+
+  const until = "2026-11-03T07:00:00.000Z";
+  const snoozedFolder = (graph: FakeGraph) =>
+    graph.folders.find((folder) => folder.displayName === "Snoozed (action0)")
+      ?.id ?? "";
+
+  it("finds the Snoozed folder another action0 made", async () => {
+    const { graph, provider, another } = setup();
+    graph.add({ id: "a" });
+    graph.add({ id: "b" });
+    await provider.snooze([id("a")], new Date(until));
+    await another().snooze([id("b")], new Date(until));
+    expect(graph.messages.map((m) => m.parentFolderId)).toEqual([
+      snoozedFolder(graph),
+      snoozedFolder(graph),
+    ]);
+  });
+
+  it("knows the return time wherever it reads a message", async () => {
+    const { graph, provider } = setup();
+    graph.add({ id: "a", conversationId: "talk", subject: "Report" });
+    const start = await provider.changesSince(undefined);
+    await provider.snooze([id("a")], new Date(until));
+    const next = await provider.changesSince(start.token);
+    expect(
+      next.changes.map(
+        (change) => change.kind !== "removed" && change.message.snoozedUntil,
+      ),
+    ).toEqual([until]);
+    expect((await provider.getMessage(id("a"))).snoozedUntil).toBe(until);
+    expect(
+      (await provider.getThread(asThreadId("talk"))).messages[0]?.snoozedUntil,
+    ).toBe(until);
+    const everywhere = { mailboxId: ALL_VIEW_ID, search: "report", limit: 10 };
+    expect(
+      (await provider.listThreads(everywhere)).items[0]?.messages[0]
+        ?.snoozedUntil,
+    ).toBe(until);
+    expect(
+      (await provider.listMessages({ ...everywhere, order: "oldest" })).items[0]
+        ?.snoozedUntil,
+    ).toBe(until);
+  });
+
+  it("still brings back mail that got stuck on its way", async () => {
+    const { graph, provider } = setup();
+    graph.add({ id: "a" });
+    await provider.snooze([id("a")], new Date(until));
+    const mailboxId = box(snoozedFolder(graph));
+    await provider.listMailboxes();
+    const listed = async () =>
+      (await provider.listMessages({ mailboxId, limit: 10 })).items.map((m) => [
+        m.id,
+        m.snoozedUntil,
+        m.backFromSnooze,
+      ]);
+
+    // Marked, but not moved: that counts as due.
+    graph.failures.set("POST me/messages/a/move", 400);
+    await failure(provider.unsnooze([id("a")], { to: null, back: true }));
+    expect(await listed()).toEqual([["a", undefined, true]]);
+    await provider.unsnooze([id("a")], { to: null, back: true });
+    expect(graph.messages[0]?.parentFolderId).toBe("inbox-id");
+
+    // Taken out by the user: it keeps its time if that fails.
+    await provider.snooze([id("a")], new Date(until));
+    graph.failures.set("POST me/messages/a/move", 400);
+    await failure(provider.unsnooze([id("a")], { to: null, back: false }));
+    expect(await listed()).toEqual([["a", until, undefined]]);
   });
 });
 

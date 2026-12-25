@@ -120,6 +120,8 @@ export type MailServerRole = "imap" | "smtp" | "caldav" | "sieve";
  * - `tooBig`: the SMTP server refused the mail's size.
  * - `rejected`: the SMTP server refused a recipient or the mail, or the
  *   filter server a script (`message`).
+ * - `unconfirmed`: the connection broke off after the SMTP server got the
+ *   whole mail, before its answer: it may have been sent.
  * - `changed`: the filters were changed elsewhere since they were read.
  * - `elsewhere`: the calendar server leads to another domain (`host`); the
  *   login goes there only once the user agrees.
@@ -135,6 +137,7 @@ export type MailServerErrorKind =
   | "exists"
   | "tooBig"
   | "rejected"
+  | "unconfirmed"
   | "changed"
   | "elsewhere"
   | "server";

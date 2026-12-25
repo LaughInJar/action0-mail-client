@@ -358,3 +358,9 @@ _Approved decisions go here, newest last, one line each with a short rationale._
   - Android: no backups, neither to the cloud nor to a new phone (accounts are connected again there); files shared by other apps are taken only from other apps' `content:` addresses.
   - A login renewed while its account is signed out isn't kept, nor is the key or sign-in of an AI service that isn't added after all. AI requests don't follow redirects to another server.
   - `npm audit` and `cargo audit` are clean before a release; the updater is built without its `zip` feature.
+- **Send later and snooze fixes decisions:**
+  - Scheduled mail being edited isn't sent half finished: a minute before its time it becomes a normal draft and the composer says so; closing it asks (send now, new time, keep as draft; "Keep writing" is the default). Only one running action0 can know this: with the device asleep or offline, another one may send the last saved version (Gmail, IMAP).
+  - Sending or waking that fails for a passing reason is tried again after 1, 2, 4, then every 8 minutes, with one toast; a refused mail shows in the bar at once with the reason. The Android background job retries ever more rarely, a day at most, and one mail's trouble never keeps the others.
+  - A mail whose sending an SMTP server didn't confirm (connection lost after the whole mail) is never sent again unasked: it loses its time, stays in Drafts, and action0 says to check first.
+  - A held Outlook mail goes back onto the queue whenever the composer lets go of it (another mail, quitting). If its time can't be changed, the old one is restored; if that fails too, action0 says it's only a draft now.
+  - In address fields Enter and Tab take the highlighted suggestion only if it fits the text as it is; a complete typed address always wins unless another one is chosen with the arrow keys.

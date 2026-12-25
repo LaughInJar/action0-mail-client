@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { AccountId, MessageId } from "../../core/ids";
+import { Retries } from "../../core/retry";
 import { isDueBack } from "../../core/snooze";
 import { cachedMailboxes, useApplyIntent } from "../../data/mutations";
 import { useSnoozedMail, type SnoozedEntry } from "../../data/scheduled";
@@ -10,6 +11,9 @@ import { useRouter, useUiStore } from "../../state/context";
 import { errorMessage } from "../common/errorMessage";
 import { SEND_CHECK_MS } from "./ScheduledSender";
 
+const keyOf = ({ accountId, message }: SnoozedEntry) =>
+  `${accountId}|${message.id}|${message.snoozedUntil}`;
+
 /** The app is visible and focused: the Inbox shows it anyway. */
 const appInFront = () => !document.hidden && document.hasFocus();
 
@@ -17,8 +21,9 @@ const appInFront = () => !document.hidden && document.hasFocus();
  * Brings snoozed mail back into the Inbox when it's due, unread and
  * marked "back from snooze", while the app runs (also in the background
  * and from the desktop app's tray); mail that was due while nothing ran
- * comes back at the start. Says so with a notification (the notifications
- * setting) or, in front, a toast.
+ * comes back at the start. What fails is tried again, a bit later each
+ * time. Says so with a notification (the notifications setting) or, in
+ * front, a toast.
  */
 export function SnoozeWaker() {
   const { entries } = useSnoozedMail(true);
@@ -30,8 +35,8 @@ export function SnoozeWaker() {
   const t = useT();
   const z = t.snooze;
   const [now, setNow] = useState(() => Date.now());
-  /** Messages brought back in this run (each once, even if that failed). */
-  const tried = useRef(new Set<string>());
+  /** Messages brought back in this run, by message and return time (it may be snoozed again). */
+  const retries = useRef(new Retries());
 
   useEffect(() => {
     const tick = () => {
@@ -50,10 +55,12 @@ export function SnoozeWaker() {
   useEffect(() => {
     const due = new Map<AccountId, SnoozedEntry[]>();
     for (const entry of entries) {
-      const key = `${entry.accountId}|${entry.message.id}`;
-      if (tried.current.has(key) || !isDueBack(entry.message.snoozedUntil, now))
+      if (
+        !isDueBack(entry.message.snoozedUntil, now) ||
+        !retries.current.due(keyOf(entry), now)
+      )
         continue;
-      tried.current.add(key);
+      retries.current.started(keyOf(entry));
       due.set(entry.accountId, [...(due.get(entry.accountId) ?? []), entry]);
     }
     for (const [accountId, back] of due) {
@@ -96,10 +103,14 @@ export function SnoozeWaker() {
           } else store.getState().showToast({ message: text, tone: "info" });
         },
         (error: unknown) => {
-          store.getState().showToast({
-            message: `${z.couldntWake}: ${errorMessage(error, t)}`,
-            tone: "error",
-          });
+          const firstTime = back
+            .map((entry) => retries.current.failed(keyOf(entry), Date.now()))
+            .some(Boolean);
+          if (firstTime)
+            store.getState().showToast({
+              message: `${z.couldntWake}: ${errorMessage(error, t)}`,
+              tone: "error",
+            });
         },
       );
     }

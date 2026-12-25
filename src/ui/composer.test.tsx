@@ -49,6 +49,86 @@ function writeBody(text: string) {
 }
 
 describe("writing a new mail", () => {
+  it("never swaps a typed address for a suggestion of an earlier text", async () => {
+    const { user, services } = renderApp();
+    await subject("Welcome to the demo");
+    const provider = services.registry.list()[0]?.provider;
+    if (!provider) throw new Error("No account");
+    // The contacts answer the first letters at once, then not any more.
+    const searchContacts = provider.searchContacts.bind(provider);
+    const waiting: (() => void)[] = [];
+    vi.spyOn(provider, "searchContacts").mockImplementation(
+      async (query, signal) => {
+        if (query !== "ann")
+          await new Promise<void>((resolve) => waiting.push(resolve));
+        return searchContacts(query, signal);
+      },
+    );
+    await user.keyboard("c");
+    await composer("New message");
+    await user.keyboard("ann");
+    await suggestion(/Anna Berger/);
+    const chips = () =>
+      screen
+        .queryAllByRole("button", { name: /^Remove (?!the signature)/ })
+        .map((button) => button.getAttribute("aria-label"));
+
+    // Goes on typing somebody else, then Enter right away.
+    await user.keyboard("ika@example.net");
+    expect(screen.queryByRole("listbox", { name: "Suggestions" })).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(chips()).toEqual(["Remove annika@example.net"]);
+
+    // Letters that still fit the suggestion keep it.
+    await user.keyboard("ann");
+    await suggestion(/Anna Berger/);
+    await user.keyboard("a b{Tab}");
+    expect(chips()).toEqual([
+      "Remove annika@example.net",
+      "Remove Anna Berger",
+    ]);
+  });
+
+  it("takes a complete address as typed, unless another is chosen", async () => {
+    const { user, services } = renderApp();
+    await subject("Welcome to the demo");
+    const provider = services.registry.list()[0]?.provider;
+    if (!provider) throw new Error("No account");
+    vi.spyOn(provider, "searchContacts").mockResolvedValue([
+      { name: "Max Muster", address: "max@example.com.au" },
+      { name: "Max", address: "max@example.com" },
+    ]);
+    await user.keyboard("c");
+    await composer("New message");
+    const selected = () =>
+      within(screen.getByRole("listbox", { name: "Suggestions" }))
+        .getAllByRole("option")
+        .filter((option) => option.getAttribute("aria-selected") === "true")
+        .map((option) => option.textContent);
+
+    // Another one's address begins the same way: not that one.
+    await user.keyboard("max@example.co");
+    await suggestion(/Max Muster/);
+    expect(selected()).toEqual([]);
+    expect(field("To")).not.toHaveAttribute("aria-activedescendant");
+    await user.keyboard("{Enter}");
+    // The very same one: with its name.
+    await user.keyboard("max@example.com");
+    await waitFor(() => {
+      expect(selected()).toEqual(["Max max@example.com"]);
+    });
+    await user.keyboard("{Enter}");
+    // Chosen with the arrow keys.
+    await user.keyboard("max@example.org");
+    await suggestion(/Max Muster/);
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(
+      screen
+        .getAllByRole("button", { name: /^Remove (?!the signature)/ })
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["Remove max@example.co", "Remove Max", "Remove Max Muster"]);
+  });
+
   it("suggests recipients, saves a draft, and sends after the undo period", async () => {
     const { user } = renderApp();
     await subject("Welcome to the demo");

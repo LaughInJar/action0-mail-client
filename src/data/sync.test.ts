@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { AccountRegistry } from "../accounts/AccountRegistry";
 import { asMailboxId, asMessageId } from "../core/ids";
-import type { Mailbox, MessageSummary } from "../core/model";
+import type { Mailbox, Message, MessageSummary } from "../core/model";
 import {
   createDemoArrival,
   createDemoData,
@@ -67,6 +67,29 @@ describe("MailSync", () => {
     await provider.archive([asMessageId("welcome")]);
     expect(await sync.check(DEMO_ACCOUNT.id)).toBeUndefined();
     expect(rows()).not.toContain("welcome");
+  });
+
+  it("tells the open message when it's snoozed or back elsewhere", async () => {
+    const { sync, provider, queryClient } = await setup();
+    await sync.check(DEMO_ACCOUNT.id);
+    const id = asMessageId("welcome");
+    const key = queryKeys.message(DEMO_ACCOUNT.id, id);
+    queryClient.setQueryData(key, await provider.getMessage(id));
+    const open = () => queryClient.getQueryData<Message>(key);
+
+    const until = new Date("2026-10-19T06:00:00Z");
+    await provider.snooze([id], until);
+    await sync.check(DEMO_ACCOUNT.id);
+    expect(open()?.snoozedUntil).toBe(until.toISOString());
+
+    await provider.unsnooze([id], { to: null, back: true });
+    await sync.check(DEMO_ACCOUNT.id);
+    expect(open()?.snoozedUntil).toBeUndefined();
+    expect(open()?.backFromSnooze).toBe(true);
+
+    await provider.clearBackFromSnooze([id]);
+    await sync.check(DEMO_ACCOUNT.id);
+    expect(open()?.backFromSnooze).toBeUndefined();
   });
 
   it("reports new unread Inbox mail as arrivals", async () => {

@@ -41,6 +41,8 @@ export interface Toast {
   readonly undo?: readonly UndoStep[];
   /** Reverts the action the toast reports (changes that aren't mail intents). */
   readonly revert?: () => void;
+  /** Something else the toast offers (opening the mail it's about, say). */
+  readonly action?: { readonly label: string; readonly run: () => void };
   /** A link the toast offers, opened in a new tab. */
   readonly link?: { readonly label: string; readonly href: string };
 }
@@ -204,6 +206,18 @@ export interface ComposerSession extends ComposerContent {
   readonly saveError?: string;
   /** The AI field is open (Reply with AI opens the composer with it). */
   readonly ai?: boolean;
+  /**
+   * The server held this scheduled mail and gave it back to be edited: it
+   * only goes out once it's scheduled again.
+   */
+  readonly held?: true;
+  /**
+   * When the scheduled mail was to go out, if that time came while it was
+   * being edited: it has no `schedule` any more, and closing it asks.
+   */
+  readonly overdue?: Date;
+  /** Closing was chosen for an overdue mail: the composer asks what happens to it. */
+  readonly asking?: boolean;
 }
 
 /**
@@ -273,7 +287,10 @@ export interface PendingSend {
   readonly failure?: string;
 }
 
-/** Whether leaving now would lose mail: one that didn't go out yet, or unsaved text. */
+/**
+ * Whether leaving now would lose mail: one that didn't go out yet, unsaved
+ * text, or a scheduled mail that nobody holds while it's being edited.
+ */
 export function hasUnsentMail({
   composer,
   pendingSends,
@@ -281,7 +298,9 @@ export function hasUnsentMail({
   return (
     pendingSends.length > 0 ||
     (composer !== null &&
-      (composer.saving || composer.revision > composer.savedRevision))
+      (composer.saving ||
+        composer.revision > composer.savedRevision ||
+        (composer.held === true && composer.schedule !== undefined)))
   );
 }
 
@@ -422,7 +441,11 @@ export interface UiActions {
   readonly updateComposer: (
     key: number,
     patch: Partial<
-      ComposerContent & Pick<ComposerSession, "showCcBcc" | "window" | "focus">
+      ComposerContent &
+        Pick<
+          ComposerSession,
+          "showCcBcc" | "window" | "focus" | "overdue" | "asking"
+        >
     >,
     edit: boolean,
   ) => void;

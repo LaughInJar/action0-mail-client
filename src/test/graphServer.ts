@@ -593,7 +593,11 @@ export class FakeGraph {
     if (method === "GET" && path === "me/mailFolders")
       return {
         status: 200,
-        body: { value: this.#childrenOf(this.wellKnown.msgfolderroot ?? "") },
+        body: {
+          value: this.#childrenOf(this.wellKnown.msgfolderroot ?? "").map(
+            (folder) => selectFolder(folder, query.get("$select")),
+          ),
+        },
       };
     if ((match = /^me\/mailFolders\/([^/]+)\/childFolders$/.exec(path))) {
       const parent = this.#folderId(match[1] ?? "");
@@ -788,7 +792,7 @@ export class FakeGraph {
       if (method === "GET")
         return {
           status: 200,
-          body: select(message, query.get("$select")),
+          body: select(message, query),
         };
       if (method === "PATCH") {
         this.change(message.id, body as Partial<FakeGraphMessage>);
@@ -1045,7 +1049,7 @@ export class FakeGraph {
     return {
       status: 200,
       body: {
-        value: page.map((m) => select(m, query.get("$select"))),
+        value: page.map((m) => select(m, query)),
         ...(query.get("$count") === "true"
           ? { "@odata.count": items.length }
           : {}),
@@ -1191,20 +1195,38 @@ function selectContact(
   );
 }
 
-/**
- * The `$select`ed fields of a message (all without `$select`), with its
- * extended properties (as if `$expand`ed).
- */
-function select(message: FakeGraphMessage, fields: string | null): unknown {
-  const { attachments: _attachments, ...rest } = message;
-  if (fields === null) return rest;
-  const wanted = new Set(fields.split(","));
+/** The `$select`ed fields of a folder (all without `$select`). */
+function selectFolder(folder: GraphMailFolder, fields: string | null): unknown {
+  if (fields === null) return folder;
+  const wanted = new Set(["id", ...fields.split(",")]);
   return Object.fromEntries(
-    Object.entries(rest).filter(
-      ([key]) =>
-        key === "id" ||
-        key === "singleValueExtendedProperties" ||
-        wanted.has(key),
+    Object.entries(folder).filter(([key]) => wanted.has(key)),
+  );
+}
+
+/**
+ * The `$select`ed fields of a message (all without `$select`), and those of
+ * its extended properties that `$expand` asks for.
+ */
+function select(message: FakeGraphMessage, query: URLSearchParams): unknown {
+  const {
+    attachments: _attachments,
+    singleValueExtendedProperties: properties = [],
+    ...rest
+  } = message;
+  const fields = query.get("$select")?.split(",");
+  const asked = new Set(
+    [...(query.get("$expand") ?? "").matchAll(/id eq '([^']*)'/g)].map(
+      (match) => match[1],
     ),
   );
+  const expanded = properties.filter((property) => asked.has(property.id));
+  return {
+    ...Object.fromEntries(
+      Object.entries(rest).filter(
+        ([key]) => !fields || key === "id" || fields.includes(key),
+      ),
+    ),
+    ...(expanded.length > 0 ? { singleValueExtendedProperties: expanded } : {}),
+  };
 }

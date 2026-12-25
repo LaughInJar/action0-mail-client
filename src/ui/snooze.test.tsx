@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { MailError } from "../core/errors";
 import { asMessageId, type AccountId } from "../core/ids";
 import { DEMO_ACCOUNT, DEMO_WORK_ACCOUNT } from "../providers/fake/module";
 import { demoHash, renderApp } from "../test/renderApp";
@@ -103,6 +104,54 @@ describe("Snooze", () => {
     await waitFor(() => {
       expect(screen.queryByText("Back from snooze")).toBeNull();
     });
+  });
+
+  it("brings mail back again when it was snoozed a second time", async () => {
+    const { services } = renderApp({ hash: demoHash("inbox") });
+    await screen.findByRole("option", { name: /Welcome to the demo/ });
+    const back = () => {
+      expect(screen.getAllByRole("option")[0]).toHaveTextContent(
+        /Trip to Lake Como.*Back from snooze|Back from snooze.*Trip to Lake Como/,
+      );
+    };
+    await snoozed(services, "trip-1", Date.now() - 2000);
+    await waitFor(back);
+    await snoozed(services, "trip-1", Date.now() - 1000);
+    await waitFor(back);
+    expect(snoozedItem()).toBeNull();
+  });
+
+  it("tries again when bringing mail back fails, and says so once", async () => {
+    const { services } = renderApp({ hash: demoHash("inbox") });
+    await screen.findByRole("option", { name: /Welcome to the demo/ });
+    const provider = services.registry.get(DEMO_ACCOUNT.id)?.provider;
+    if (!provider) throw new Error("No account");
+    const offline = () => new MailError("network", "No connection.");
+    const unsnooze = vi
+      .spyOn(provider, "unsnooze")
+      .mockRejectedValueOnce(offline())
+      .mockRejectedValueOnce(offline());
+    await snoozed(services, "trip-1", Date.now() - 1000);
+    await toastText(/^Couldn’t bring snoozed mail back/);
+    const { getState } = services.uiStore;
+    act(() => {
+      getState().dismissToast(getState().toast?.id ?? 0);
+    });
+    const pass = (ms: number) => {
+      const now = Date.now() + ms;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    };
+    pass(61_000);
+    await waitFor(() => {
+      expect(unsnooze).toHaveBeenCalledTimes(2);
+    });
+    expect(getState().toast).toBeNull();
+    pass(125_000);
+    await toastText("Back from snooze: Trip to Lake Como");
+    expect(snoozedItem()).toBeNull();
   });
 
   it("moves folder accounts' mail into their Snoozed folder, and combines every account's", async () => {

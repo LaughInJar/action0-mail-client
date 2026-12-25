@@ -21,6 +21,7 @@ import { belowElement } from "../common/menuPosition";
 import { SendLaterMenu } from "../schedule/SendLaterMenu";
 import { Icon } from "../common/Icon";
 import { IconButton } from "../common/IconButton";
+import { useAsk } from "../common/useAsk";
 import { useFocusTrap } from "../common/useFocusTrap";
 import { SafeHtmlFrame } from "../reader/SafeHtmlFrame";
 import { AddressField } from "./AddressField";
@@ -91,6 +92,7 @@ function ComposerWindow({
     setAiFocus((count) => count + 1);
   };
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const ask = useAsk();
   const c = t.composer;
 
   useFocusTrap(rootRef, fullScreen);
@@ -273,6 +275,38 @@ function ComposerWindow({
     const button = sendLaterRef.current;
     if (button) setSendLaterAt(belowElement(button));
   };
+  const when = (date: Date) =>
+    formatSendAt(date.toISOString(), { locale: t.locale });
+  /** Closing a mail whose send time has passed: what happens to it? */
+  const askOverdue = async (overdue: Date) => {
+    const o = t.schedule.overdue;
+    const answer = await ask({
+      title: o.title,
+      message: o.message(
+        session.subject.trim() || t.common.noSubject,
+        when(overdue),
+      ),
+      options: [
+        { value: "send", label: o.send, tone: "primary" },
+        ...(canSchedule ? [{ value: "time", label: o.time }] : []),
+        { value: "draft", label: o.draft },
+      ],
+      cancelLabel: o.back,
+    });
+    if (answer === "send") trySend();
+    else if (answer === "time") openSendLater();
+    else if (answer === "draft") actions.keepAsDraft();
+  };
+  const askOverdueRef = useRef(askOverdue);
+  useEffect(() => {
+    askOverdueRef.current = askOverdue;
+  });
+  useEffect(() => {
+    const { composer, updateComposer } = store.getState();
+    if (!session.asking || composer?.key !== key || !composer.asking) return;
+    updateComposer(key, { asking: false }, false);
+    if (composer.overdue) void askOverdueRef.current(composer.overdue);
+  }, [session.asking, key, store]);
 
   const onKeyDown = (event: KeyboardEvent) => {
     // The Send later menu or its dialog has the keys.
@@ -350,11 +384,15 @@ function ComposerWindow({
       if (current?.key !== key || current.accountId !== from) return;
       void sync.discard(key, from, current.draftId).catch(() => undefined);
       const bytes = new Map(loaded.map((part) => [part.id, part.content]));
-      const { draftId, ...rest } = current;
+      const { draftId, held: _held, ...rest } = current;
       store.getState().openComposer({
         ...rest,
         ...sending,
         accountId,
+        // Not on the new account's queue yet, if its server has one.
+        ...(target?.provider.capabilities.scheduling === "held"
+          ? { held: true as const }
+          : {}),
         // Parts of the old account's mail come along as bytes.
         attachments: rest.attachments.map((part) => {
           const content = part.content ?? bytes.get(part.id);
@@ -755,15 +793,31 @@ function ComposerWindow({
               </button>
             </div>
           )}
+          {session.overdue && !session.schedule && (
+            <div
+              role="status"
+              className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-zinc-200 bg-amber-50 px-3 py-1.5 text-sm text-amber-950 dark:border-zinc-800 dark:bg-amber-950 dark:text-amber-100"
+            >
+              <Icon name="clock" className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1 basis-48">
+                {t.schedule.overdueLine(when(session.overdue))}
+              </span>
+              {canSchedule && (
+                <button
+                  type="button"
+                  onClick={openSendLater}
+                  className="rounded px-2 py-0.5 font-medium hover:bg-amber-100 dark:hover:bg-amber-900 pointer-coarse:min-h-11"
+                >
+                  {t.schedule.newTime}
+                </button>
+              )}
+            </div>
+          )}
           {session.schedule && (
             <div className="flex shrink-0 items-center gap-2 border-t border-zinc-200 bg-blue-50 px-3 py-1.5 text-sm text-blue-900 dark:border-zinc-800 dark:bg-blue-950 dark:text-blue-100">
               <Icon name="clock" className="size-4 shrink-0" />
               <span className="min-w-0 flex-1 truncate">
-                {t.schedule.scheduledLine(
-                  formatSendAt(session.schedule.sendAt.toISOString(), {
-                    locale: t.locale,
-                  }),
-                )}
+                {t.schedule.scheduledLine(when(session.schedule.sendAt))}
               </span>
               <button
                 type="button"

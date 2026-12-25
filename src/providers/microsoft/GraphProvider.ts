@@ -579,6 +579,7 @@ export class GraphProvider implements MailProvider {
       {
         $filter: conversationFilter(id),
         $select: MESSAGE_SELECT,
+        $expand: SNOOZE_EXPAND,
         $top: 50,
       },
       signal,
@@ -875,18 +876,37 @@ export class GraphProvider implements MailProvider {
     draft: DraftInput,
     signal?: AbortSignal,
   ): Promise<{ readonly id: DraftId; readonly messageId: MessageId }> {
-    let id = draft.id as string | undefined;
-    if (id === undefined) {
-      id = await this.#createDraft(draft, signal);
-    } else {
+    if (draft.id !== undefined) {
       await this.#http.patch(
-        `me/messages/${enc(id)}`,
+        `me/messages/${enc(draft.id)}`,
         draftFields(draft, this.#marks),
         signal,
       );
+      await this.#syncAttachments(draft.id, draft.attachments, signal);
+      return { id: draft.id, messageId: asMessageId(draft.id) };
     }
-    await this.#syncAttachments(id, draft.attachments, signal);
-    return { id: asDraftId(id), messageId: asMessageId(id) };
+    const started = await this.#startDraft(draft, signal);
+    const created = {
+      id: asDraftId(started.id),
+      messageId: asMessageId(started.id),
+    };
+    try {
+      if (started.original !== undefined)
+        await this.#fillReply(started.id, started.original, draft, signal);
+      await this.#syncAttachments(started.id, draft.attachments, signal);
+    } catch (error) {
+      // The next save goes on with this draft, or Drafts fills with copies.
+      throw isMailError(error)
+        ? new MailError(error.code, error.message, {
+            cause: error,
+            params: error.params,
+            draft: created,
+            ...(error.status === undefined ? {} : { status: error.status }),
+            ...(error.reason === undefined ? {} : { reason: error.reason }),
+          })
+        : error;
+    }
+    return created;
   }
 
   async draftIdOf(
@@ -953,14 +973,21 @@ export class GraphProvider implements MailProvider {
     await this.#http.delete(`me/messages/${enc(id)}`, signal);
   }
 
-  /** Saves the final content and sends; the message keeps its id in Sent Items. */
+  /**
+   * Saves the final content and sends; the message keeps its id in Sent
+   * Items. A draft with a time (a personal account's, now due) keeps it
+   * until then, without the device that set it: if sending fails, it's
+   * still scheduled.
+   */
   async sendDraft(
     draft: DraftInput & { readonly id: DraftId },
     signal?: AbortSignal,
   ): Promise<SentDraft> {
-    // Without its Send later time, if it had one.
-    const { schedule: _schedule, ...content } = draft;
-    await this.saveDraft(content, signal);
+    const { schedule, ...content } = draft;
+    await this.saveDraft(
+      schedule ? { ...content, schedule: { ...schedule, by: "" } } : content,
+      signal,
+    );
     return this.#send(content, signal);
   }
 
@@ -1118,23 +1145,33 @@ export class GraphProvider implements MailProvider {
     return this.#moveAll(ids, folder, signal);
   }
 
-  /** Back into `to` (the Inbox by default), the time cleared; `back`: unread and marked. */
+  /**
+   * Back into `to` (the Inbox by default), the time cleared; `back`: unread
+   * and marked. It takes two requests: whichever fails, the mail must not
+   * stay in the Snoozed folder without being due. Mail that comes back is
+   * marked first (marked mail in that folder counts as due); taken out by
+   * the user, it's moved first.
+   */
   async unsnooze(
     ids: readonly MessageId[],
     { to, back }: { readonly to: MailboxId | null; readonly back: boolean },
     signal?: AbortSignal,
   ): Promise<MutationResult> {
+    const destination = to ?? "inbox";
+    if (!back) {
+      const moved = await this.#moveAll(ids, destination, signal);
+      await this.clearBackFromSnooze(ids, signal);
+      return moved;
+    }
     await this.#patchAll(
       ids,
       {
-        singleValueExtendedProperties: [
-          { id: SNOOZE_PROPERTY, value: back ? "back" : "" },
-        ],
-        ...(back ? { isRead: false } : {}),
+        singleValueExtendedProperties: [{ id: SNOOZE_PROPERTY, value: "back" }],
+        isRead: false,
       },
       signal,
     );
-    return this.#moveAll(ids, to ?? "inbox", signal);
+    return this.#moveAll(ids, destination, signal);
   }
 
   async clearBackFromSnooze(
@@ -1216,7 +1253,7 @@ export class GraphProvider implements MailProvider {
       "me/mailFolders",
       {
         $filter: `displayName eq '${SNOOZED_FOLDER.replace(/'/g, "''")}'`,
-        $select: "id",
+        $select: "id,displayName",
       },
       signal,
     );
@@ -1420,7 +1457,10 @@ export class GraphProvider implements MailProvider {
     const summaries = await this.#http.batch<GraphMessage>(
       touched.map((id) => ({
         method: "GET",
-        path: `me/messages/${enc(id)}?$select=${SUMMARY_SELECT}`,
+        path: `me/messages/${enc(id)}?${new URLSearchParams({
+          $select: SUMMARY_SELECT,
+          $expand: SNOOZE_EXPAND,
+        }).toString()}`,
       })),
       signal,
     );
@@ -1752,7 +1792,12 @@ export class GraphProvider implements MailProvider {
     return (
       await this.#all<GraphMessage>(
         messagesPath(mailboxId),
-        { $search: searchValue(text), $select: SUMMARY_SELECT, $top: 250 },
+        {
+          $search: searchValue(text),
+          $select: SUMMARY_SELECT,
+          $expand: SNOOZE_EXPAND,
+          $top: 250,
+        },
         signal,
         MAX_SORTED_RESULTS,
       )
@@ -1869,6 +1914,7 @@ export class GraphProvider implements MailProvider {
         path: `me/messages?${new URLSearchParams({
           $filter: conversationFilter(id),
           $select: SUMMARY_SELECT,
+          $expand: SNOOZE_EXPAND,
           $top: String(MAX_THREAD_MESSAGES),
         }).toString()}`,
       })),
@@ -1927,11 +1973,9 @@ export class GraphProvider implements MailProvider {
         `me/messages/${enc(id)}`,
         {
           $select: MESSAGE_SELECT,
-          ...(this.#marks
-            ? {
-                $expand: `singleValueExtendedProperties($filter=id eq '${SEND_AT_PROPERTY}')`,
-              }
-            : {}),
+          $expand: `singleValueExtendedProperties($filter=id eq '${SNOOZE_PROPERTY}'${
+            this.#marks ? ` or id eq '${SEND_AT_PROPERTY}'` : ""
+          })`,
         },
         signal,
       ),
@@ -1974,14 +2018,15 @@ export class GraphProvider implements MailProvider {
   }
 
   /**
-   * Creates a draft. A reply starts from Outlook's `createReply` on the
-   * original (found by its Message-ID), so the conversation and threading
-   * headers are right; its content is then replaced.
+   * Creates a draft, without its files. A reply starts from Outlook's
+   * `createReply` on the original (found by its Message-ID), so the
+   * conversation and threading headers are right; `original` then says that
+   * its content still has to be replaced ({@link #fillReply}).
    */
-  async #createDraft(
+  async #startDraft(
     draft: DraftInput,
     signal: AbortSignal | undefined,
-  ): Promise<string> {
+  ): Promise<{ readonly id: string; readonly original?: string }> {
     const options = { retry: false, ...(signal ? { signal } : {}) };
     const inReplyTo = draft.threading?.inReplyTo;
     const original =
@@ -1994,24 +2039,32 @@ export class GraphProvider implements MailProvider {
         draftFields(draft, this.#marks),
         options,
       );
-      return created.id;
+      return { id: created.id };
     }
     // Forwards start as Outlook's forwards, so the original shows
     // "Forwarded" once sent (and they carry its attachments already).
-    const forward = draft.threading?.forward === true;
     const created = await this.#http.post<GraphMessage>(
-      `me/messages/${enc(original)}/${forward ? "createForward" : "createReply"}`,
+      `me/messages/${enc(original)}/${draft.threading?.forward ? "createForward" : "createReply"}`,
       undefined,
       options,
     );
+    return { id: created.id, original };
+  }
+
+  /** The content of a reply or forward that Outlook started. */
+  async #fillReply(
+    id: string,
+    original: string,
+    draft: DraftInput,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
     await this.#http.patch(
-      `me/messages/${enc(created.id)}`,
+      `me/messages/${enc(id)}`,
       draftFields(draft, this.#marks),
       signal,
     );
-    if (forward)
-      await this.#reuseCopies(created.id, original, draft.attachments, signal);
-    return created.id;
+    if (draft.threading?.forward)
+      await this.#reuseCopies(id, original, draft.attachments, signal);
   }
 
   /**

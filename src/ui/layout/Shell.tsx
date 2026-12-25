@@ -236,9 +236,10 @@ function MailApp() {
       <SettingsHost />
       <OriginalHost />
       <ConfirmHost />
-      <QuestionHost />
       <AddAccountDialog />
       <ComposerHost breakpoint={breakpoint} actions={compose} />
+      {/* After the composer, which covers the screen on phones. */}
+      <QuestionHost />
       <SendQueueBar actions={compose} />
       {fileDrop && (
         <div className="pointer-events-none fixed inset-3 z-[60] grid place-items-center rounded-2xl border-4 border-dashed border-blue-500 bg-blue-50/80 text-lg font-semibold text-blue-900 dark:bg-blue-950/80 dark:text-blue-100">
