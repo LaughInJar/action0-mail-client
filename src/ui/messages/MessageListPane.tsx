@@ -20,6 +20,8 @@ import { FocusTabs } from "./FocusTabs";
 import { findMailbox } from "../../data/hooks";
 import { focusViews, isFocusView } from "../../core/focus";
 import { MessageList } from "./MessageList";
+import { swipeItem } from "./swipeActions";
+import type { SwipeSide } from "./useRowSwipe";
 import {
   everywhereMailbox,
   routeOfRow,
@@ -90,6 +92,19 @@ export function MessageListPane({ breakpoint }: { breakpoint: Breakpoint }) {
   const loadMore = useCallback(() => {
     void fetchNextPage();
   }, [fetchNextPage]);
+
+  const swipeOf = (key: MessageKey, side: SwipeSide) => {
+    const row = rows?.find((candidate) => candidate.key === key);
+    if (!row) return undefined;
+    const { swipeLeft, swipeRight } = store.getState().settings;
+    return swipeItem(
+      side === "left" ? swipeLeft : swipeRight,
+      row,
+      actions,
+      sources.get(row.accountId),
+      t,
+    );
+  };
 
   let body;
   if (!route) body = <Note>{l.chooseFolder}</Note>;
@@ -191,6 +206,7 @@ export function MessageListPane({ breakpoint }: { breakpoint: Breakpoint }) {
         fetchNextPage={loadMore}
         onOpen={onOpen}
         enterOpens={breakpoint === "narrow" || isDrafts}
+        swipeOf={swipeOf}
         {...(actions.canStar
           ? {
               onToggleStar: (key: MessageKey) => {

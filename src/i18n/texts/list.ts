@@ -43,6 +43,18 @@ const en = {
   unread: "Unread, ",
   hasAttachments: ", has attachments",
   starred: ", starred",
+  /** Behind a row that's being swiped: short, the icon says the rest. */
+  swipe: {
+    archive: "Archive",
+    trash: "Delete",
+    restore: "Restore",
+    read: "Read",
+    unread: "Unread",
+    star: "Star",
+    unstar: "Remove star",
+    snooze: "Snooze",
+    move: "Move",
+  },
   inAccount: (email: string) => `, in ${email}`,
   allInboxes: "All inboxes",
   /** The combined views, as a list's name. */
@@ -104,6 +116,17 @@ const de: typeof en = {
   unread: "Ungelesen, ",
   hasAttachments: ", mit Anhang",
   starred: ", mit Stern",
+  swipe: {
+    archive: "Archivieren",
+    trash: "Löschen",
+    restore: "Wiederherstellen",
+    read: "Gelesen",
+    unread: "Ungelesen",
+    star: "Stern",
+    unstar: "Stern entfernen",
+    snooze: "Zurückstellen",
+    move: "Verschieben",
+  },
   inAccount: (email) => `, in ${email}`,
   allInboxes: "Alle Posteingänge",
   combined: {

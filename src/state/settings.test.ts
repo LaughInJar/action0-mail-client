@@ -159,4 +159,13 @@ describe("templates in the settings", () => {
       parseSettings({ deviceId: "no spaces!", lastSendLater: "soon" }),
     ).toMatchObject({ deviceId: "", lastSendLater: "" });
   });
+
+  it("keeps known swipe actions, else the defaults", () => {
+    expect(
+      parseSettings({ swipeLeft: "trash", swipeRight: "none" }),
+    ).toMatchObject({ swipeLeft: "trash", swipeRight: "none" });
+    expect(
+      parseSettings({ swipeLeft: "explode", swipeRight: 3 }),
+    ).toMatchObject({ swipeLeft: "archive", swipeRight: "read" });
+  });
 });

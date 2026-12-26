@@ -2,6 +2,8 @@ import { memo } from "react";
 import { formatListDate, formatSendAt } from "../common/format";
 import { Icon } from "../common/Icon";
 import type { RowView } from "./rowView";
+import type { SwipeTone } from "./swipeActions";
+import type { RowSwipe } from "./useRowSwipe";
 import { useT } from "../../i18n/context";
 
 /** Props of {@link MessageRow}. */
@@ -21,6 +23,34 @@ export interface MessageRowProps {
   readonly starrable: boolean;
   /** One line instead of two (the density setting). */
   readonly compact: boolean;
+  /** The row is being swiped: the strip behind it. */
+  readonly swipe?: RowSwipe;
+}
+
+const STRIP: Readonly<Record<SwipeTone, string>> = {
+  green: "bg-green-700",
+  red: "bg-red-700",
+  blue: "bg-blue-700",
+  amber: "bg-amber-700",
+  violet: "bg-violet-700",
+  zinc: "bg-zinc-600",
+};
+
+/** What letting go does, on the side the row uncovers (the row's menu has it too). */
+function SwipeStrip({ side, item, armed }: RowSwipe) {
+  return (
+    <div
+      aria-hidden="true"
+      data-swipe={armed ? "armed" : "moving"}
+      className={`absolute inset-0 flex items-center gap-3 px-5 text-sm font-medium text-white ${STRIP[item.tone]} ${side === "left" ? "flex-row-reverse" : ""}`}
+    >
+      <Icon
+        name={item.icon}
+        className={`size-5 shrink-0 transition-transform motion-reduce:transition-none ${armed ? "scale-135" : ""}`}
+      />
+      <span>{item.label}</span>
+    </div>
+  );
 }
 
 /** One message (or conversation) in the list. Clicks are handled by the list (event delegation). */
@@ -33,6 +63,7 @@ export const MessageRow = memo(function MessageRow({
   draggable,
   starrable,
   compact,
+  swipe,
 }: MessageRowProps) {
   const { unread } = view;
   const t = useT();
@@ -151,10 +182,7 @@ export const MessageRow = memo(function MessageRow({
       data-row-key={view.key}
       draggable={draggable}
       className={[
-        "group relative flex cursor-default gap-3 border-b border-zinc-100 px-3 select-none dark:border-zinc-800/70",
-        compact
-          ? "items-center py-1.5 pointer-coarse:min-h-11"
-          : "py-2.5 pointer-coarse:py-3",
+        "group relative cursor-default overflow-hidden border-b border-zinc-100 select-none dark:border-zinc-800/70",
         selected && selectionMode
           ? "bg-blue-100 dark:bg-blue-500/25"
           : focused
@@ -165,57 +193,74 @@ export const MessageRow = memo(function MessageRow({
           : "",
       ].join(" ")}
     >
-      {view.account && (
-        <span
-          aria-hidden="true"
-          className="absolute inset-y-0 left-0 w-[3px]"
-          style={{ backgroundColor: view.account.color }}
-        />
-      )}
-      <span
-        className={`flex w-4 shrink-0 justify-center ${compact ? "" : "pt-1.5"}`}
+      {swipe && <SwipeStrip {...swipe} />}
+      <div
+        data-row-content=""
+        className={[
+          "relative flex gap-3 px-3",
+          compact
+            ? "items-center py-1.5 pointer-coarse:min-h-11"
+            : "py-2.5 pointer-coarse:py-3",
+          // Covers the strip while it moves (dark: the focused tint, opaque).
+          swipe
+            ? focused
+              ? "bg-blue-50 dark:bg-[#0e1b30]"
+              : "bg-white dark:bg-zinc-950"
+            : "",
+        ].join(" ")}
       >
-        {selectionMode ? (
+        {view.account && (
           <span
-            className={`grid size-4 place-items-center rounded border ${selected ? "border-blue-600 bg-blue-600 text-white" : "border-zinc-400 dark:border-zinc-500"}`}
-          >
-            {selected && <Icon name="check" className="size-3" />}
-          </span>
-        ) : (
-          unread && (
-            <span className="size-2 rounded-full bg-blue-600 dark:bg-blue-400">
-              <span className="sr-only">{l.unread}</span>
-            </span>
-          )
+            aria-hidden="true"
+            className="absolute inset-y-0 left-0 w-[3px]"
+            style={{ backgroundColor: view.account.color }}
+          />
         )}
-      </span>
-      {compact ? (
-        <>
-          <span
-            className={`w-[30%] max-w-44 shrink-0 truncate text-sm ${unread ? "font-semibold" : ""}`}
-          >
-            {who}
-          </span>
-          {subjectAndSnippet}
-          {markers}
-          {time}
-        </>
-      ) : (
-        <div className="min-w-0 flex-1">
-          <div className="flex items-baseline gap-2">
+        <span
+          className={`flex w-4 shrink-0 justify-center ${compact ? "" : "pt-1.5"}`}
+        >
+          {selectionMode ? (
             <span
-              className={`min-w-0 flex-1 truncate text-sm ${unread ? "font-semibold" : ""}`}
+              className={`grid size-4 place-items-center rounded border ${selected ? "border-blue-600 bg-blue-600 text-white" : "border-zinc-400 dark:border-zinc-500"}`}
+            >
+              {selected && <Icon name="check" className="size-3" />}
+            </span>
+          ) : (
+            unread && (
+              <span className="size-2 rounded-full bg-blue-600 dark:bg-blue-400">
+                <span className="sr-only">{l.unread}</span>
+              </span>
+            )
+          )}
+        </span>
+        {compact ? (
+          <>
+            <span
+              className={`w-[30%] max-w-44 shrink-0 truncate text-sm ${unread ? "font-semibold" : ""}`}
             >
               {who}
             </span>
-            {time}
-          </div>
-          <div className="flex items-center gap-2">
             {subjectAndSnippet}
             {markers}
+            {time}
+          </>
+        ) : (
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline gap-2">
+              <span
+                className={`min-w-0 flex-1 truncate text-sm ${unread ? "font-semibold" : ""}`}
+              >
+                {who}
+              </span>
+              {time}
+            </div>
+            <div className="flex items-center gap-2">
+              {subjectAndSnippet}
+              {markers}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 });

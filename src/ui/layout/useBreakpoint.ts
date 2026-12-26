@@ -12,6 +12,8 @@ export type Breakpoint = "wide" | "medium" | "narrow";
 export const WIDE_QUERY = "(min-width: 1024px)";
 export const MEDIUM_QUERY = "(min-width: 640px)";
 export const COARSE_POINTER_QUERY = "(pointer: coarse)";
+/** Some touch screen, even if a mouse is the main pointer (touch laptops). */
+export const ANY_COARSE_POINTER_QUERY = "(any-pointer: coarse)";
 
 /** Live result of a media query (false where `matchMedia` is unavailable). */
 export function useMediaQuery(query: string): boolean {

@@ -189,6 +189,14 @@ Right-click, a long press (`useLongPress`) or the Menu key / Shift+F10 (`isMenuK
 - In the calendar grid a long press lifts an event to drag it (`useGridGestures`); let go without moving, and `onMenu` opens its menu instead. Events that can't be dragged get the long press from `EventChip` itself.
 - Shift+right-click keeps the browser's own menu (`wantsAppMenu`).
 
+### Swiping a row
+
+`useRowSwipe` (`src/ui/messages/useRowSwipe.ts`) turns a finger's sideways movement on the message list into an action. The list has `touch-action: pan-y pinch-zoom`, so the browser scrolls up and down and leaves sideways movement to the hook; the first 10 px decide. What a direction does comes from `swipeItem()` (`swipeActions.ts`): the setting (`swipeLeft`, `swipeRight`) picks one of the row's `mailActionItems`, the same as in its context menu, or nothing if it doesn't apply in this list.
+
+- The finger moves the row's `[data-row-content]` directly, without React; the state (`swipes`) only says which rows show a strip (`SwipeStrip`), and whether letting go runs the action (from 40% of the width, or a flick).
+- `MailActions.leavesList()` tells from the same prediction as the action itself whether the row leaves the list. Then it slides out, closes up and the action runs; otherwise it springs back and the action runs at once. A row that's still there afterwards comes back.
+- Several selected rows, a second finger, a long press and `pointercancel` end a swipe.
+
 ### Live updates
 
 `useMailSync` (`src/ui/sync/`) checks every account every 60 s while the app is in front, every 5 minutes in the background, and right away when the tab comes back, the network returns or the desktop app asks (`onPollRequest`). For each account, `createMailSync()` (`src/data/sync.ts`) calls `provider.changesSince(token)` (Gmail's history API, Graph's delta queries) and applies the change set to every cached list of that account: rows update, new mail is inserted by date, removed mail goes away, open searches refetch, counts refresh. Nothing reloads, nothing jumps; the list offers "↑ N new messages" when you're scrolled down. New unread Inbox mail is reported as arrivals, which become desktop notifications while the app isn't in front. Sync pauses while the app's own changes are on their way, so it never brings back a row that just left; if one started or finished while the answer was on its way (`changesMade`), the answer may be from before it, and the check is repeated (three times at most, then the next check takes over from the same token). `onChecked` tells listeners about every check that got through; the Android app passes on what's on screen that way, so its background check doesn't notify about it.
