@@ -55,6 +55,8 @@ export class FakeGraph {
   readonly wellKnown: Record<string, string>;
   readonly seen: SeenRequest[] = [];
   readonly people: { displayName: string; address: string }[] = [];
+  /** What `microsoft.graph.eventMessage` says about invitations, by message id. */
+  readonly invitations = new Map<string, Partial<GraphMessage>>();
   /** The user's categories (`me/outlook/masterCategories`). */
   readonly categories: GraphCategory[] = [];
   /** Focused Inbox sender rules (`me/inferenceClassification/overrides`). */
@@ -634,7 +636,7 @@ export class FakeGraph {
         return { status: 200, body: folder };
       }
       if (method === "DELETE") {
-        this.folders.splice(this.folders.indexOf(folder), 1);
+        this.#deleteFolder(folder);
         return { status: 204 };
       }
     }
@@ -670,6 +672,17 @@ export class FakeGraph {
         },
       });
       return { status: 201, body: { uploadUrl: `${UPLOAD_BASE}${session}` } };
+    }
+    if (
+      (match = /^me\/messages\/([^/]+)\/microsoft\.graph\.eventMessage$/.exec(
+        path,
+      ))
+    ) {
+      const name = match[1] ?? "";
+      const invitation = this.invitations.get(name);
+      return invitation
+        ? { status: 200, body: { id: name, ...invitation } }
+        : notFound;
     }
     if ((match = /^me\/messages\/([^/]+)\/\$value$/.exec(path))) {
       const message = this.#message(match[1] ?? "");
@@ -1007,6 +1020,14 @@ export class FakeGraph {
       items = items.filter((m) => m.flag?.flagStatus === "flagged");
     if (filter.includes("isRead eq false"))
       items = items.filter((m) => m.isRead === false);
+    for (const [, operator, at] of filter.matchAll(
+      /receivedDateTime (ge|lt) (\S+)/g,
+    ))
+      items = items.filter((m) => {
+        const received = Date.parse(m.receivedDateTime ?? "");
+        const limit = Date.parse(at ?? "");
+        return operator === "ge" ? received >= limit : received < limit;
+      });
     const byFocus = /inferenceClassification eq '(focused|other)'/.exec(filter);
     if (byFocus)
       items = items.filter(
@@ -1056,6 +1077,19 @@ export class FakeGraph {
         ...(skip + top < items.length ? { "@odata.nextLink": next.href } : {}),
       },
     };
+  }
+
+  /** For good, with everything in it. */
+  #deleteFolder(folder: GraphMailFolder) {
+    for (const child of this.folders.filter(
+      ({ parentFolderId }) => parentFolderId === folder.id,
+    ))
+      this.#deleteFolder(child);
+    this.folders.splice(this.folders.indexOf(folder), 1);
+    for (const message of this.messages.filter(
+      (m) => m.parentFolderId === folder.id,
+    ))
+      this.remove(message.id);
   }
 
   /** Folder delta: rounds end at once; later rounds report changed folders. */
@@ -1224,7 +1258,11 @@ function select(message: FakeGraphMessage, query: URLSearchParams): unknown {
   return {
     ...Object.fromEntries(
       Object.entries(rest).filter(
-        ([key]) => !fields || key === "id" || fields.includes(key),
+        ([key]) =>
+          !fields ||
+          key === "id" ||
+          key.startsWith("@") ||
+          fields.includes(key),
       ),
     ),
     ...(expanded.length > 0 ? { singleValueExtendedProperties: expanded } : {}),

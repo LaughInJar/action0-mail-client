@@ -99,6 +99,24 @@ describe("IcsCalendarProvider", () => {
     });
   });
 
+  it("downloads the file for everyone who asks, also when the first one leaves", async () => {
+    let answer: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const fetcher = vi.fn(async () => {
+      await answered;
+      return new Response(ICS);
+    });
+    const ics = provider(fetcher);
+    const leaving = new AbortController();
+    const first = ics.listEvents([CALENDAR], range, leaving.signal);
+    const second = ics.listEvents([CALENDAR], range);
+    leaving.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    answer();
+    expect(await second).not.toHaveLength(0);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it("explains servers that don't allow browsers, missing calendars and other files", async () => {
     const reason = async (fetcher: typeof fetch) => {
       const error = await provider(fetcher)

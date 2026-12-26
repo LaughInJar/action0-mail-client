@@ -174,6 +174,26 @@ describe("the menu of list rows", () => {
   });
 });
 
+describe("the menu as a sheet", () => {
+  it("is used with the arrow keys right away", async () => {
+    const { user } = renderApp({ viewport: "narrow" });
+    await longPress(await option(/New logo draft/));
+    const opened = within(
+      await screen.findByRole("dialog", { name: "New logo draft" }),
+    ).getByRole("menu");
+    await waitFor(() => {
+      expect(opened).toHaveFocus();
+    });
+    await user.keyboard("{ArrowDown}");
+    expect(entry(opened, "Select")).toHaveFocus();
+    opened.focus();
+    await user.keyboard("{ArrowUp}");
+    expect(entry(opened, "Filter mail like this")).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+});
+
 describe("the menu of a mailbox", () => {
   it("marks everything read, and Undo brings the unread ones back", async () => {
     const { user } = renderApp({ hash: demoHash("work") });

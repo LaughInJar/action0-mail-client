@@ -157,9 +157,9 @@ Like Gmail, messages in Trash or Spam show up only there, even if they still car
 
 - `belongsTo(mailbox, message, isolating)`: a message in an isolating mailbox belongs only to that mailbox. Otherwise a `flagged`-role mailbox shows flagged messages, any other `view` shows everything, and labels and folders show their members.
 - `visibleMessages(thread, mailbox, isolating)`: the messages of a conversation that show in a mailbox. Inside Trash or Spam only those there; elsewhere all except those in Trash or Spam (your replies from Sent show in the Inbox's conversation too).
-- `threadBelongsTo`: a conversation shows wherever one of its messages does.
+- `threadBelongsTo`: a conversation shows wherever one of its messages does; in a split Inbox on the side (Focused or Other) of its newest Inbox message.
 
-The same functions patch cached lists: `patchList` and `patchThreadList` apply predicted changes (rows leave, come back at their date position on undo, as far as the loaded pages reach), `applyServerChanges` and `applyServerChangesToThreads` apply what live updates report, and `patchCounts` adjusts the unread and total counts. `rowsLeaving` (`src/data/listRows.ts`) tells the UI which rows an action removes from the current list, so the cursor can move on.
+The same functions patch cached lists: `patchList` and `patchThreadList` apply predicted changes (rows leave, come back at their date position on undo, as far as the loaded pages reach; Scheduled and Snoozed go by their own time, soonest first), `applyServerChanges` and `applyServerChangesToThreads` apply what live updates report, `patchCounts` adjusts the unread and total counts, and `takeBack` turns the changes of an action that failed into ones that undo it, whatever else changed since. `rowsLeaving` (`src/data/listRows.ts`) tells the UI which rows an action removes from the current list, so the cursor can move on.
 
 ## Intents
 

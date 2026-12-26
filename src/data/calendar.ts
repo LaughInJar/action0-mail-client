@@ -29,6 +29,7 @@ import type { CalendarServerInfo } from "../accounts/calendarServer";
 import { useCalendarServerList, useCalendarServers } from "./calendarServers";
 import { useUi } from "../state/context";
 import { queryKeys } from "./keys";
+import { pauseReloads } from "./reloads";
 
 /** Creates the provider of an iCal subscription (wired up in `src/app`). */
 export type IcsFactory = (subscription: IcsSubscription) => CalendarProvider;
@@ -285,14 +286,15 @@ export function useRespond() {
     mutationFn: ({ source, event, response }: RespondVariables) =>
       source.provider.respond(event, response),
     onMutate: async ({ source, event, response }) => {
-      await queryClient.cancelQueries({
-        queryKey: queryKeys.calendarSource(source.key),
-      });
+      const resume = await pauseReloads(
+        queryClient,
+        queryKeys.calendarSource(source.key),
+      );
       const before = event.myResponse;
       patchEvent(queryClient, source, event, (cached) =>
         withAnswer(cached, response),
       );
-      return { before };
+      return { before, resume };
     },
     onError: (_error, { source, event }, context) => {
       const before = context?.before;
@@ -317,6 +319,9 @@ export function useRespond() {
           queryKey: queryKeys.calendarEvents(source.key),
         });
       }
+    },
+    onSettled: (_data, _error, _variables, context) => {
+      context?.resume();
     },
   });
 }

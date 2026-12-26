@@ -14,6 +14,7 @@ import type { Sender } from "../core/model";
 import type { SenderSettings } from "../core/provider";
 import { useReadyHandle } from "./hooks";
 import { queryKeys } from "./keys";
+import { pauseReloads } from "./reloads";
 
 /** How long the senders stay fresh (they rarely change). */
 const SENDERS_STALE_MS = 5 * 60_000;
@@ -163,17 +164,20 @@ export function useUpdateSignature() {
     },
     onMutate: async ({ accountId, address, html }) => {
       const key = queryKeys.senders(accountId);
-      await queryClient.cancelQueries({ queryKey: key });
+      const resume = await pauseReloads(queryClient, key);
       const before = queryClient.getQueryData<readonly Sender[]>(key);
       queryClient.setQueryData<readonly Sender[]>(key, (senders) =>
         senders?.map((sender) =>
           sender.address === address ? { ...sender, signature: html } : sender,
         ),
       );
-      return { before };
+      return { before, resume };
     },
     onError: (_error, { accountId }, context) => {
       queryClient.setQueryData(queryKeys.senders(accountId), context?.before);
+    },
+    onSettled: (_data, _error, _variables, context) => {
+      context?.resume();
     },
   });
 }

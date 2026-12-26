@@ -8,6 +8,7 @@
 import { fold, words } from "../../core/contacts";
 import { MailError } from "../../core/errors";
 import type { EmailAddress } from "../../core/model";
+import { waitFor } from "../../lib/shared";
 import { loadIcal, type Ical, type IcalComponent } from "../ical/icalendar";
 import { toMailError } from "../imap/mappers";
 import type { CaldavBridge, DavRequest, DavResponse } from "./bridge";
@@ -191,20 +192,21 @@ export class CardDavAddressBooks {
 
   /**
    * The address books under the home: listed once, or again with
-   * `refresh` (books added on the server meanwhile then show up).
+   * `refresh` (books added on the server meanwhile then show up). Everyone
+   * waits for the same listing, so `signal` only ends this wait.
    */
   books(
     signal?: AbortSignal,
     refresh = false,
   ): Promise<readonly AddressBookEntry[]> {
     if (refresh || !this.#listed) {
-      const listing = this.#list(signal);
+      const listing = this.#list();
       this.#listed = listing;
       listing.catch(() => {
         if (this.#listed === listing) this.#listed = undefined;
       });
     }
-    return this.#listed;
+    return waitFor(this.#listed, signal);
   }
 
   /** Every contact address matching `query`, best first. */
@@ -264,24 +266,21 @@ export class CardDavAddressBooks {
     return answer;
   }
 
-  async #list(signal: AbortSignal | undefined): Promise<AddressBookEntry[]> {
+  async #list(): Promise<AddressBookEntry[]> {
     const home = await this.home();
     if (!home) {
       this.#current = [];
       return [];
     }
-    const answer = await this.send(
-      {
-        method: "PROPFIND",
-        url: home,
-        headers: {
-          "Content-Type": "application/xml; charset=utf-8",
-          Depth: "1",
-        },
-        body: ADDRESSBOOKS_PROPFIND,
+    const answer = await this.send({
+      method: "PROPFIND",
+      url: home,
+      headers: {
+        "Content-Type": "application/xml; charset=utf-8",
+        Depth: "1",
       },
-      signal,
-    );
+      body: ADDRESSBOOKS_PROPFIND,
+    });
     if (answer.status !== 207)
       throw new MailError(
         "provider",

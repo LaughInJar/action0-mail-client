@@ -69,8 +69,9 @@ function moveFocus(
   const index = entries.indexOf(document.activeElement as HTMLElement);
   let next: HTMLElement | undefined;
   if (event.key === "ArrowDown") next = entries[(index + 1) % entries.length];
+  // Nothing focused yet (the sheet): up starts at the end.
   else if (event.key === "ArrowUp")
-    next = entries.at((index - 1) % entries.length);
+    next = entries.at(index === -1 ? -1 : index - 1);
   else if (event.key === "Home") next = entries[0];
   else if (event.key === "End") next = entries.at(-1);
   else return false;
@@ -199,7 +200,6 @@ function SheetMenu({ label, title, entries, note, onClose }: ContextMenuProps) {
       onBackdrop={() => {
         if (fresh.current) onClose();
       }}
-      focusContainer
     >
       <h2
         id={titleId}
@@ -212,11 +212,13 @@ function SheetMenu({ label, title, entries, note, onClose }: ContextMenuProps) {
         role="menu"
         aria-label={label}
         tabIndex={-1}
+        // The menu itself, so no entry looks chosen but ↑/↓ work.
+        data-initial-focus=""
         data-own-keys=""
         onKeyDown={(event) => {
           moveFocus(event, menuRef.current);
         }}
-        className="min-h-0 overflow-y-auto overscroll-contain py-1"
+        className="min-h-0 overflow-y-auto overscroll-contain py-1 focus:outline-none"
       >
         {entries.map((entry) => (
           <Entry

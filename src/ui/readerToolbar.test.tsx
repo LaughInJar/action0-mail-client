@@ -38,6 +38,7 @@ function layOut(width: number) {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -117,6 +118,21 @@ describe("the reader toolbar", () => {
     expect(
       within(toolbar()).getByRole("button", { name: "More actions" }),
     ).toHaveFocus();
+  });
+
+  it("keeps ⋯ within the window, however many entries it has", async () => {
+    layOut(300);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 120, 224, 900),
+    );
+    const { user } = renderApp();
+    await subject("Welcome to the demo");
+    await user.click(
+      within(toolbar()).getByRole("button", { name: "More actions" }),
+    );
+    const menu = screen.getByRole("menu", { name: "More actions" });
+    expect(menu.style.getPropertyValue("--menu-top")).toBe("120px");
+    expect(menu).toHaveClass("overflow-y-auto");
   });
 
   it("moves Snooze into ⋯ before Reply", async () => {

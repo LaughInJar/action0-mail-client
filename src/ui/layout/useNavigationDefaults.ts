@@ -1,7 +1,8 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { useAccounts } from "../../accounts/context";
 import { inboxListOf } from "../../core/focus";
+import { findMailbox } from "../../data/hooks";
 import { useAppPart, useRoute, useRouter, useUi } from "../../state/context";
 import type { Breakpoint } from "./useBreakpoint";
 import { useMailboxList } from "../common/mailboxNames";
@@ -15,7 +16,9 @@ import { unifiedRoleOf } from "../../data/unified";
  * - phones also open it on start, but as a new history entry on top of the
  *   folder tree, so Back leads to the folders.
  * Routes to accounts that no longer exist are reset; All inboxes moves on
- * to another account, or to the one account left.
+ * to another account, or to the one account left. A mailbox that goes away
+ * while it's open (deleted with its parent, or elsewhere) gives way to the
+ * Inbox.
  */
 export function useNavigationDefaults(breakpoint: Breakpoint): void {
   const route = useRoute();
@@ -29,11 +32,35 @@ export function useNavigationDefaults(breakpoint: Breakpoint): void {
   const { data: mailboxes } = useMailboxList(
     route === null ? firstAccountId : undefined,
   );
+  const { data: around } = useMailboxList(route?.accountId);
+  /** The open mailbox, once it was listed. */
+  const listed = useRef<string | null>(null);
+  // Renaming can give a mailbox another id; the open one then moves along.
+  const changing = useIsMutating() > 0;
+  const routeSetting = useUi((state) =>
+    route === null ? undefined : state.settings.focusedInbox[route.accountId],
+  );
   const focusSetting = useUi((state) =>
     firstAccountId === undefined
       ? undefined
       : state.settings.focusedInbox[firstAccountId],
   );
+
+  useEffect(() => {
+    if (route === null || route.unified || !around) return;
+    const open = `${route.accountId} ${route.mailboxId}`;
+    if (findMailbox(around, route.mailboxId)) {
+      listed.current = open;
+      return;
+    }
+    if (changing || listed.current !== open) return;
+    listed.current = null;
+    const inbox = inboxListOf(around, routeSetting);
+    router.navigate(
+      inbox ? { accountId: route.accountId, mailboxId: inbox.id } : null,
+      { replace: true },
+    );
+  }, [route, around, changing, routeSetting, router]);
 
   useEffect(() => {
     // The calendar or the contacts are open: mail has no route meanwhile.

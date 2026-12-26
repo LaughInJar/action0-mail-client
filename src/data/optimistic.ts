@@ -59,6 +59,11 @@ export function planChanges(
     snoozed: roleId(mailboxes, "snoozed"),
     folders: capabilities.mailboxKinds.includes("folder"),
     kindOf,
+    fixed: new Set(
+      mailboxes.flatMap(({ id, kind, role }) =>
+        kind === "label" && (role === "sent" || role === "drafts") ? [id] : [],
+      ),
+    ),
   };
 
   const changes: MessageChange[] = [];
@@ -83,6 +88,8 @@ interface ApplyContext {
   /** Folder-based provider: special mailboxes are reached by moving. */
   readonly folders: boolean;
   readonly kindOf: ReadonlyMap<MailboxId, Mailbox["kind"]>;
+  /** Labels only the provider takes off (Gmail's Sent and Drafts). */
+  readonly fixed: ReadonlySet<MailboxId>;
 }
 
 /** Mailboxes whose messages appear in no other list (Gmail: Spam and Trash). */
@@ -190,11 +197,12 @@ function apply(
     case "move": {
       const isFolder = (id: MailboxId) => kindOf.get(id) === "folder";
       // Folders are exclusive: leave every folder. Labels: leave `from`, unless it's a view.
+      // Sent and Drafts, as labels, can't be left either.
+      const stays =
+        kindOf.get(intent.from) === "view" || context.fixed.has(intent.from);
       const kept = isFolder(intent.to)
         ? message.mailboxIds.filter((id) => !isFolder(id))
-        : message.mailboxIds.filter(
-            (id) => id !== intent.from || kindOf.get(intent.from) === "view",
-          );
+        : message.mailboxIds.filter((id) => id !== intent.from || stays);
       return withMailboxes(message, [...kept, intent.to]);
     }
     case "set-labels":
@@ -310,10 +318,88 @@ function staysIn(
   return change.deleted !== true && belongsTo(mailbox, change.after, isolating);
 }
 
+/** Whether the message was in the list before the change. */
+function wasIn(
+  mailbox: Mailbox,
+  change: MessageChange,
+  isolating: ReadonlySet<MailboxId>,
+): boolean {
+  return (
+    change.restored !== true && belongsTo(mailbox, change.before, isolating)
+  );
+}
+
+/**
+ * The changes that take an action back that failed: they undo what it did
+ * to each message and keep what changed since (`now`, the messages as they
+ * are cached). A message that was moved on meanwhile stays where it is.
+ */
+export function takeBack(
+  changes: readonly MessageChange[],
+  now: readonly MessageSummary[],
+): MessageChange[] {
+  const cached = new Map(now.map((message) => [message.id, message]));
+  return changes.map((change): MessageChange => {
+    const { id, before, after } = change;
+    if (change.deleted === true)
+      return { id, before, after: before, restored: true };
+    const current = cached.get(id) ?? after;
+    const added = after.mailboxIds.filter(
+      (mailbox) => !before.mailboxIds.includes(mailbox),
+    );
+    const movedOn = !added.every((mailbox) =>
+      current.mailboxIds.includes(mailbox),
+    );
+    const mailboxIds = movedOn
+      ? current.mailboxIds
+      : [
+          ...new Set([
+            ...before.mailboxIds.filter(
+              (mailbox) =>
+                current.mailboxIds.includes(mailbox) ||
+                !after.mailboxIds.includes(mailbox),
+            ),
+            ...current.mailboxIds.filter((mailbox) => !added.includes(mailbox)),
+          ]),
+        ];
+    /** The old value where the action's is still there. */
+    const old = <T>(was: T, set: T, is: T): T => (is === set ? was : is);
+    const {
+      snoozedUntil: until,
+      backFromSnooze: back,
+      focus,
+      ...rest
+    } = current;
+    const oldUntil = old(before.snoozedUntil, after.snoozedUntil, until);
+    const oldBack = old(before.backFromSnooze, after.backFromSnooze, back);
+    const oldFocus = old(before.focus, after.focus, focus);
+    return {
+      id,
+      before: current,
+      after: {
+        ...rest,
+        mailboxIds,
+        flags: {
+          seen: old(before.flags.seen, after.flags.seen, current.flags.seen),
+          flagged: old(
+            before.flags.flagged,
+            after.flags.flagged,
+            current.flags.flagged,
+          ),
+        },
+        ...(oldUntil === undefined ? {} : { snoozedUntil: oldUntil }),
+        ...(oldBack ? { backFromSnooze: true as const } : {}),
+        ...(oldFocus === undefined ? {} : { focus: oldFocus }),
+      },
+    };
+  });
+}
+
 /**
  * Applies changes to a cached message list: updates rows, removes rows that
  * no longer belong to the mailbox, and re-inserts rows that came back (undo)
- * at their date position in `order`, as far as the loaded pages reach.
+ * or got another time (snoozed again) at their place in `order`, as far as
+ * the loaded pages reach.
  */
 export function patchList(
   data: MessageListData,
@@ -323,29 +409,33 @@ export function patchList(
   order: MessageOrder = "newest",
 ): MessageListData {
   const byId = new Map(changes.map((change) => [change.id, change]));
+  const sorting = sortingOf(mailbox, order);
+  const present = new Set<MessageId>();
+  const moved: MessageSummary[] = [];
   let pages: Page<MessageSummary>[] = data.pages.map((page) => ({
     ...page,
     items: page.items.flatMap((item) => {
       const change = byId.get(item.id);
       if (!change) return [item];
-      return staysIn(mailbox, change, isolating)
-        ? [patched(item, change.after)]
-        : [];
+      if (!staysIn(mailbox, change, isolating)) return [];
+      present.add(item.id);
+      const row = patched(item, change.after);
+      if (sorting.dateOf(row) === sorting.dateOf(item)) return [row];
+      moved.push(row);
+      return [];
     }),
   }));
 
-  const present = new Set(
-    pages.flatMap((page) => page.items.map((item) => item.id)),
-  );
   const returning = changes
     .filter(
       (change) =>
         !present.has(change.id) &&
         staysIn(mailbox, change, isolating) &&
-        !belongsTo(mailbox, change.before, isolating),
+        !wasIn(mailbox, change, isolating),
     )
     .map((change) => change.after);
-  for (const row of returning) pages = insertByDate(pages, row, order);
+  for (const row of [...moved, ...returning])
+    pages = insertSorted(pages, row, sorting);
 
   return { ...data, pages };
 }
@@ -370,15 +460,37 @@ function patched(item: MessageSummary, after: MessageSummary): MessageSummary {
   };
 }
 
-function insertByDate<T>(
+/** What a list is sorted by, and which way. */
+interface Sorting<T> {
+  readonly dateOf: (item: T) => string;
+  /** The latest first; else the earliest. */
+  readonly latestFirst: boolean;
+}
+
+/** Scheduled and snoozed mail comes soonest first, whatever the list's order. */
+function sortingOf(
+  mailbox: Mailbox,
+  order: MessageOrder,
+): Sorting<MessageSummary> {
+  if (mailbox.role === "scheduled")
+    return { dateOf: (m) => m.sendAt ?? m.receivedAt, latestFirst: false };
+  if (mailbox.role === "snoozed")
+    return {
+      dateOf: (m) => m.snoozedUntil ?? m.receivedAt,
+      latestFirst: false,
+    };
+  return { dateOf: (m) => m.receivedAt, latestFirst: order === "newest" };
+}
+
+/** Puts a row at its place; `pages` itself if that isn't loaded yet. */
+function insertSorted<T>(
   pages: Page<T>[],
   row: T,
-  order: MessageOrder,
-  dateOf: (item: T) => string = (item) => (item as MessageSummary).receivedAt,
+  { dateOf, latestFirst }: Sorting<T>,
 ): Page<T>[] {
   const date = dateOf(row);
   const comesAfter = (item: T) =>
-    order === "newest" ? dateOf(item) < date : dateOf(item) > date;
+    latestFirst ? dateOf(item) < date : dateOf(item) > date;
   for (const [pageIndex, page] of pages.entries()) {
     const index = page.items.findIndex(comesAfter);
     if (index !== -1) {
@@ -415,19 +527,22 @@ export function applyServerChanges(
     );
   if (latest.size === 0) return data;
 
+  const sorting = sortingOf(mailbox, order);
   const present = new Set<MessageId>();
   let pages: Page<MessageSummary>[] = data.pages.map((page) => ({
     ...page,
     items: page.items.flatMap((item) => {
-      present.add(item.id);
       if (!latest.has(item.id)) return [item];
       const next = latest.get(item.id);
+      // One that got another time comes in again below.
+      if (next && sorting.dateOf(next) !== sorting.dateOf(item)) return [];
+      present.add(item.id);
       return next && belongsTo(mailbox, next, isolating) ? [next] : [];
     }),
   }));
   for (const [id, message] of latest)
     if (message && !present.has(id) && belongsTo(mailbox, message, isolating))
-      pages = insertByDate(pages, message, order);
+      pages = insertSorted(pages, message, sorting);
   return { ...data, pages };
 }
 
@@ -453,11 +568,11 @@ export function patchCounts(
     let { total, unread } = mailbox.counts;
     for (const change of changes) {
       const { before, after } = change;
-      const wasIn = belongsTo(mailbox, before, isolating);
-      const isIn = staysIn(mailbox, change, isolating);
-      total += Number(isIn) - Number(wasIn);
+      const was = wasIn(mailbox, change, isolating);
+      const is = staysIn(mailbox, change, isolating);
+      total += Number(is) - Number(was);
       unread +=
-        Number(isIn && !after.flags.seen) - Number(wasIn && !before.flags.seen);
+        Number(is && !after.flags.seen) - Number(was && !before.flags.seen);
     }
     const counts = { total: Math.max(0, total), unread: Math.max(0, unread) };
     return counts.total === mailbox.counts.total &&
@@ -496,12 +611,25 @@ export function visibleMessages<T extends MessageSummary>(
   );
 }
 
-/** Whether a conversation shows up in `mailbox`: one of its messages does. */
+/**
+ * Whether a conversation shows up in `mailbox`: one of its messages does.
+ * In a split Inbox it's only on one side, that of its newest Inbox message.
+ */
 export function threadBelongsTo(
   mailbox: Mailbox,
   thread: ThreadSummary,
   isolating: ReadonlySet<MailboxId> = new Set(),
 ): boolean {
+  if (mailbox.standard === "focused" || mailbox.standard === "other") {
+    const inbox = mailbox.parentId;
+    const newest = thread.messages.findLast(
+      (message) =>
+        inbox !== undefined &&
+        message.mailboxIds.includes(inbox) &&
+        !message.mailboxIds.some((id) => isolating.has(id)),
+    );
+    return newest !== undefined && belongsTo(mailbox, newest, isolating);
+  }
   return thread.messages.some((message) =>
     belongsTo(mailbox, message, isolating),
   );
@@ -525,19 +653,36 @@ function threadDate(
 const byDate = (a: MessageSummary, b: MessageSummary) =>
   a.receivedAt.localeCompare(b.receivedAt);
 
-/** A conversation with changes applied to its messages (deleted ones dropped). */
+/**
+ * A conversation with changes applied to its messages (deleted ones
+ * dropped, those of a deletion taken back put in again); the same object if
+ * none of them is its.
+ */
 function changedThread(
   thread: ThreadSummary,
   byId: ReadonlyMap<MessageId, MessageChange>,
 ): ThreadSummary {
+  const ids = new Set(thread.messages.map((message) => message.id));
+  const restored = [...byId.values()].filter(
+    (change) =>
+      change.restored === true &&
+      !ids.has(change.id) &&
+      threadIdOf(change.after) === thread.id,
+  );
+  if (restored.length === 0 && !thread.messages.some((m) => byId.has(m.id)))
+    return thread;
+  const messages = thread.messages.flatMap((message) => {
+    const change = byId.get(message.id);
+    if (!change) return [message];
+    if (change.deleted === true) return [];
+    return [patched(message, change.after)];
+  });
   return {
     ...thread,
-    messages: thread.messages.flatMap((message) => {
-      const change = byId.get(message.id);
-      if (!change) return [message];
-      if (change.deleted === true) return [];
-      return [patched(message, change.after)];
-    }),
+    messages:
+      restored.length === 0
+        ? messages
+        : [...messages, ...restored.map((change) => change.after)].sort(byDate),
   };
 }
 
@@ -559,9 +704,8 @@ export function patchThreadList(
   let pages: Page<ThreadSummary>[] = data.pages.map((page) => ({
     ...page,
     items: page.items.flatMap((thread) => {
-      if (!thread.messages.some((message) => byId.has(message.id)))
-        return [thread];
       const next = changedThread(thread, byId);
+      if (next === thread) return [thread];
       return next.messages.length > 0 &&
         threadBelongsTo(mailbox, next, isolating)
         ? [next]
@@ -582,7 +726,13 @@ export function patchThreadList(
     const base = known.get(id)?.messages ?? [];
     const changed = new Set(group.map((change) => change.id));
     const rest = base.filter((message) => !changed.has(message.id));
-    const before = { id, messages: [...rest, ...group.map((c) => c.before)] };
+    const before = {
+      id,
+      messages: [
+        ...rest,
+        ...group.flatMap((c) => (c.restored === true ? [] : [c.before])),
+      ].sort(byDate),
+    };
     const after = {
       id,
       messages: [...rest, ...group.map((c) => c.after)].sort(byDate),
@@ -591,7 +741,10 @@ export function patchThreadList(
       threadBelongsTo(mailbox, after, isolating) &&
       !threadBelongsTo(mailbox, before, isolating)
     )
-      pages = insertByDate(pages, after, order, threadDate(mailbox, isolating));
+      pages = insertSorted(pages, after, {
+        dateOf: threadDate(mailbox, isolating),
+        latestFirst: order === "newest",
+      });
   }
   return { ...data, pages };
 }
@@ -599,7 +752,9 @@ export function patchThreadList(
 /**
  * {@link applyServerChanges} for conversation lists: a message updates in
  * its row or joins its conversation's row (which then moves to its new date
- * position); a message of a conversation that isn't listed starts a row.
+ * position); a message of a conversation that isn't listed starts a row,
+ * with the conversation's other messages from `whole` (see
+ * {@link startingThreads}).
  */
 export function applyServerChangesToThreads(
   data: ThreadListData,
@@ -607,6 +762,7 @@ export function applyServerChangesToThreads(
   changes: readonly MailChange[],
   isolating: ReadonlySet<MailboxId> = new Set(),
   order: MessageOrder = "newest",
+  whole: ReadonlyMap<ThreadId, ThreadSummary> = new Map(),
 ): ThreadListData {
   const latest = new Map<MessageId, MessageSummary | null>();
   for (const change of changes)
@@ -616,13 +772,8 @@ export function applyServerChangesToThreads(
     );
   if (latest.size === 0) return data;
   const dateOf = threadDate(mailbox, isolating);
-
-  const joining = new Map<ThreadId, MessageSummary[]>();
-  for (const message of latest.values()) {
-    if (!message) continue;
-    const id = threadIdOf(message);
-    joining.set(id, [...(joining.get(id) ?? []), message]);
-  }
+  const sorting = { dateOf, latestFirst: order === "newest" };
+  const joining = byConversation(latest.values());
 
   const moved: ThreadSummary[] = [];
   const listed = new Set<ThreadId>();
@@ -657,13 +808,62 @@ export function applyServerChangesToThreads(
       return [next];
     }),
   }));
-  for (const thread of moved)
-    pages = insertByDate(pages, thread, order, dateOf);
+  for (const thread of moved) pages = insertSorted(pages, thread, sorting);
   for (const [id, messages] of joining) {
     if (listed.has(id)) continue;
-    const thread = { id, messages: [...messages].sort(byDate) };
+    const rest = (whole.get(id)?.messages ?? []).filter(
+      (message) => !latest.has(message.id),
+    );
+    const thread = { id, messages: [...rest, ...messages].sort(byDate) };
     if (threadBelongsTo(mailbox, thread, isolating))
-      pages = insertByDate(pages, thread, order, dateOf);
+      pages = insertSorted(pages, thread, sorting);
   }
   return { ...data, pages };
+}
+
+/** Messages by the conversation they're in. */
+function byConversation(
+  messages: Iterable<MessageSummary | null>,
+): Map<ThreadId, MessageSummary[]> {
+  const groups = new Map<ThreadId, MessageSummary[]>();
+  for (const message of messages) {
+    if (!message) continue;
+    const id = threadIdOf(message);
+    groups.set(id, [...(groups.get(id) ?? []), message]);
+  }
+  return groups;
+}
+
+/**
+ * The conversations {@link applyServerChangesToThreads} would start a row
+ * for: the list doesn't know their other messages, so they have to be
+ * loaded first, or the row (and every action on it) would stand for the
+ * changed messages only.
+ */
+export function startingThreads(
+  data: ThreadListData,
+  mailbox: Mailbox,
+  changes: readonly MailChange[],
+  isolating: ReadonlySet<MailboxId> = new Set(),
+  order: MessageOrder = "newest",
+): ThreadId[] {
+  const listed = new Set(
+    data.pages.flatMap((page) => page.items.map((thread) => thread.id)),
+  );
+  const pages = [...data.pages];
+  const sorting = {
+    dateOf: threadDate(mailbox, isolating),
+    latestFirst: order === "newest",
+  };
+  const messages = changes.flatMap((change) =>
+    change.kind === "removed" ? [] : [change.message],
+  );
+  return [...byConversation(messages)].flatMap(([id, group]) => {
+    const row = { id, messages: [...group].sort(byDate) };
+    return !listed.has(id) &&
+      threadBelongsTo(mailbox, row, isolating) &&
+      insertSorted(pages, row, sorting) !== pages
+      ? [id]
+      : [];
+  });
 }

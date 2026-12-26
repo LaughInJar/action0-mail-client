@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { FakeMailProvider } from "../providers/fake/FakeMailProvider";
-import { renderApp } from "../test/renderApp";
+import { demoHash, renderApp } from "../test/renderApp";
 
 const subject = (name: string) =>
   screen.findByRole("heading", { level: 1, name });
@@ -62,6 +62,53 @@ describe("move picker", () => {
 
     await user.keyboard("z");
     expect(await option(/Welcome to the demo/)).toBeInTheDocument();
+  });
+});
+
+describe("Gmail's Sent", () => {
+  it("can't be left: moving adds the label, says so, and undo takes it off", async () => {
+    const { user, services } = renderApp({ hash: demoHash("sent") });
+    const provider = services.registry.list()[0]?.provider as FakeMailProvider;
+    const rows = await screen.findAllByRole("option");
+    await waitFor(() => {
+      expect(services.router.getRoute()?.messageId).toBeDefined();
+    });
+    const id = services.router.getRoute()!.messageId!;
+    const before = (await provider.getMessage(id)).mailboxIds;
+    expect(before).not.toContain("receipts");
+    await user.keyboard("v");
+    await screen.findByRole("dialog", { name: /Move to/ });
+    await user.keyboard("rec{Enter}");
+    expect(
+      await toastText("Added label Receipts to 1 message"),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("option")).toHaveLength(rows.length);
+    await waitFor(async () => {
+      expect(new Set((await provider.getMessage(id)).mailboxIds)).toEqual(
+        new Set([...before, "receipts"]),
+      );
+    });
+    await user.keyboard("z");
+    await waitFor(async () => {
+      expect((await provider.getMessage(id)).mailboxIds).toEqual(before);
+    });
+    expect(screen.getAllByRole("option")).toHaveLength(rows.length);
+  });
+});
+
+describe("the pickers' lists", () => {
+  it("scroll to the entry the arrow keys reach", async () => {
+    const { user } = renderApp();
+    await subject("Welcome to the demo");
+    await user.keyboard("v");
+    const dialog = await screen.findByRole("dialog", { name: /Move to/ });
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    const options = within(dialog).getAllByRole("option");
+    expect(options[2]).toHaveAttribute("aria-selected", "true");
+    expect(scrolled.mock.contexts).toEqual([options[1], options[2]]);
+    expect(scrolled).toHaveBeenLastCalledWith({ block: "nearest" });
+    scrolled.mockRestore();
   });
 });
 

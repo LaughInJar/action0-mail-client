@@ -59,6 +59,10 @@ export interface MessageListProps {
   readonly listKey?: string;
   readonly hasNextPage: boolean;
   readonly isFetchingNextPage: boolean;
+  /** Why loading further rows failed: the end of the list says so and offers to try again. */
+  readonly nextPageError?: string;
+  /** A remark below the last row (what the list leaves out). */
+  readonly endNote?: string;
   readonly fetchNextPage: () => void;
   /** Shows a message (plain click or tap). */
   readonly onOpen: (key: MessageKey) => void;
@@ -105,6 +109,8 @@ export function MessageList({
   listKey,
   hasNextPage,
   isFetchingNextPage,
+  nextPageError,
+  endNote,
   fetchNextPage,
   onOpen,
   enterOpens,
@@ -266,12 +272,15 @@ export function MessageList({
     if (list) rowOf(list, focusedId)?.scrollIntoView({ block: "nearest" });
   }, [focusedId]);
 
-  // Load the next page when the end of the list scrolls into view.
+  // Load the next page when the end of the list scrolls into view (after a
+  // failure only on request, or it would try forever).
+  const failed = nextPageError !== undefined;
   useEffect(() => {
     const sentinel = sentinelRef.current;
     if (
       !sentinel ||
       !hasNextPage ||
+      failed ||
       typeof IntersectionObserver === "undefined"
     )
       return;
@@ -289,7 +298,7 @@ export function MessageList({
     return () => {
       observer.disconnect();
     };
-  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+  }, [hasNextPage, isFetchingNextPage, failed, fetchNextPage]);
 
   const selectionMode = selectedIds.size > 0;
 
@@ -384,7 +393,18 @@ export function MessageList({
           );
         })}
         {hasNextPage && (
-          <div ref={sentinelRef} className="flex justify-center p-3">
+          <div
+            ref={sentinelRef}
+            className="flex flex-col items-center gap-1 p-3"
+          >
+            {failed && !isFetchingNextPage && (
+              <p
+                role="alert"
+                className="text-center text-sm text-red-700 dark:text-red-400"
+              >
+                {t.list.couldntLoadMore(nextPageError)}
+              </p>
+            )}
             <button
               type="button"
               disabled={isFetchingNextPage}
@@ -394,9 +414,16 @@ export function MessageList({
               }}
               className="rounded-md px-3 py-1.5 text-sm text-blue-700 hover:bg-zinc-100 disabled:text-zinc-400 dark:text-blue-300 dark:hover:bg-zinc-800 pointer-coarse:min-h-11"
             >
-              {isFetchingNextPage ? t.common.loading : t.list.loadMore}
+              {isFetchingNextPage
+                ? t.common.loading
+                : failed
+                  ? t.common.tryAgain
+                  : t.list.loadMore}
             </button>
           </div>
+        )}
+        {!hasNextPage && endNote !== undefined && (
+          <p className="p-4 text-center text-xs text-zinc-500">{endNote}</p>
         )}
       </div>
     </div>

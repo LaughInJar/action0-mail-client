@@ -372,13 +372,15 @@ export interface MailProvider {
   ): Promise<MutationResult>;
 
   /**
-   * Deletes every message in a trash- or junk-role mailbox permanently.
-   * Rejects for any other mailbox.
+   * Deletes every message in a trash- or junk-role mailbox permanently, and
+   * in a folder account the folders in the Trash with everything inside.
+   * Resolves with how many messages of the mailbox itself and how many
+   * folders (at any depth) went. Rejects for any other mailbox.
    */
   emptyMailbox(
     mailboxId: MailboxId,
     signal?: AbortSignal,
-  ): Promise<{ readonly deleted: number }>;
+  ): Promise<{ readonly deleted: number; readonly folders?: number }>;
 
   /**
    * Creates a draft (no `id`) or replaces one with new content. Returns the

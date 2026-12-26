@@ -5,6 +5,7 @@ import type { AiChoice, AiServiceConfig } from "../../ai/types";
 import { useT } from "../../i18n/context";
 import { useUi } from "../../state/context";
 import { Icon } from "../common/Icon";
+import { scrollToOption } from "../common/scrollToOption";
 import { aiModelsKey, serviceLabel, type AiChoiceState } from "./useAi";
 
 interface Option {
@@ -169,9 +170,12 @@ function PickerList({
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
             const delta = event.key === "ArrowDown" ? 1 : -1;
-            setActive(
-              Math.max(0, Math.min(options.length - 1, current + delta)),
+            const next = Math.max(
+              0,
+              Math.min(options.length - 1, current + delta),
             );
+            setActive(next);
+            scrollToOption(optionId(next));
           } else if (event.key === "Enter") {
             event.preventDefault();
             pick(options[current]);

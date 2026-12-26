@@ -2,11 +2,12 @@
 //! of `imap_bytes` (the original, or one part decoded); and the background
 //! check's question (Android): unread Inbox mail since the last check.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::error::MailServerError;
+use super::error::{ErrorKind, MailServerError};
 use super::folders::{self, FolderTree};
 use super::ids::{self, Location, Scheme};
 use super::list;
@@ -120,6 +121,88 @@ pub async fn open_group<S: Transport>(
     let selected = session.open_folder(&tree.raw(path), access).await?;
     let now = selected.mailbox.uid_validity.unwrap_or_default();
     Ok(validity == 0 || now == validity)
+}
+
+/// The messages that are still there, by folder, looked up right before
+/// they're changed: another program may have moved or deleted some, and the
+/// server takes a change to UIDs it doesn't have without a word. Those are
+/// looked for once more; `not found` if none is left.
+pub async fn locate_present<S: Transport>(
+    session: &mut ImapSession<S>,
+    account: &Account,
+    tree: &FolderTree,
+    ids: &[String],
+) -> Result<Vec<Group>, MailServerError> {
+    let mut found: Vec<Group> = Vec::new();
+    let mut wanted = ids.to_vec();
+    for _ in 0..2 {
+        let mut missing = Vec::new();
+        for Group {
+            path,
+            validity,
+            members,
+        } in locate(session, account, tree, &wanted).await?
+        {
+            let open = match open_group(session, tree, &path, validity, Access::ReadWrite).await {
+                Err(error) if error.kind != ErrorKind::NotFound => return Err(error),
+                other => other.unwrap_or(false),
+            };
+            let uids: Vec<u32> = members.iter().map(|(_, uid)| *uid).collect();
+            let present = if open {
+                present(session, &uids).await?
+            } else {
+                HashSet::new()
+            };
+            let (there, gone): (Vec<_>, Vec<_>) = members
+                .into_iter()
+                .partition(|(_, uid)| present.contains(uid));
+            missing.extend(gone.into_iter().map(|(id, _)| id));
+            if there.is_empty() {
+                continue;
+            }
+            match found
+                .iter_mut()
+                .find(|group| group.path == path && group.validity == validity)
+            {
+                Some(group) => group.members.extend(there),
+                None => found.push(Group {
+                    path,
+                    validity,
+                    members: there,
+                }),
+            }
+        }
+        let mut known = account.ids();
+        for id in &missing {
+            known.remove(id);
+        }
+        drop(known);
+        if missing.is_empty() {
+            break;
+        }
+        wanted = missing;
+    }
+    if found.is_empty() && !ids.is_empty() {
+        return Err(MailServerError::not_found("The message is gone."));
+    }
+    Ok(found)
+}
+
+/// Which of `uids` the open folder still has (not marked `\Deleted`).
+async fn present<S: Transport>(
+    session: &mut ImapSession<S>,
+    uids: &[u32],
+) -> Result<HashSet<u32>, MailServerError> {
+    let mut present = HashSet::new();
+    for set in proto::uid_sets(uids) {
+        let command = Command::new(format!("UID SEARCH UNDELETED UID {set}"));
+        present.extend(
+            proto::search(session, &command)
+                .await?
+                .map_err(|refused| refused.error)?,
+        );
+    }
+    Ok(present)
 }
 
 /// A whole message: its bytes (cached) and its row.

@@ -5,7 +5,8 @@
 //! STATUS for every folder (in the LIST where the server has LIST-STATUS) and
 //! looks into those whose state changed:
 //!
-//! - new mail: the UIDs from the old UIDNEXT on (`added`);
+//! - new mail: the UIDs from the old UIDNEXT on (`added`, or `updated`
+//!   where action0 itself moved the message there);
 //! - with QRESYNC: `UID FETCH … (CHANGEDSINCE <modseq> VANISHED)` gives the
 //!   flag changes (`updated`) and the expunged UIDs (`removed`);
 //! - with CONDSTORE only: CHANGEDSINCE gives the flag changes, and expunged
@@ -96,14 +97,19 @@ impl Found {
         self.added.len() + self.updated.len() + self.removed.len()
     }
 
-    /// The changes, a message both removed and added (it moved) as `updated`.
+    /// The changes, a message both removed and there (it moved) as `updated`.
     fn changes(self) -> Vec<Change> {
         let removed: HashSet<&str> = self.removed.iter().map(String::as_str).collect();
-        let added: HashSet<&str> = self.added.iter().map(|s| s.id.as_str()).collect();
+        let present: HashSet<&str> = self
+            .added
+            .iter()
+            .chain(&self.updated)
+            .map(|s| s.id.as_str())
+            .collect();
         let mut changes = Vec::new();
         let mut done: HashSet<String> = HashSet::new();
         for id in &self.removed {
-            if !added.contains(id.as_str()) && done.insert(id.clone()) {
+            if !present.contains(id.as_str()) && done.insert(id.clone()) {
                 changes.push(Change::Removed { id: id.clone() });
             }
         }
@@ -314,11 +320,14 @@ async fn check_folder<S: Transport>(
         }
         new_uids.sort_unstable();
         let summaries = list::summaries(session, account, &folder, &new_uids, rich).await?;
-        found.added.extend(
-            new_uids
-                .iter()
-                .filter_map(|uid| summaries.get(uid).cloned()),
-        );
+        let ids = account.ids();
+        for summary in new_uids.iter().filter_map(|uid| summaries.get(uid)) {
+            if ids.moved_to(&summary.id, path) {
+                found.updated.push(summary.clone());
+            } else {
+                found.added.push(summary.clone());
+            }
+        }
     }
 
     let mut changed: Vec<u32> = Vec::new();
@@ -559,6 +568,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mail_action0_moved_itself_is_not_new() {
+        let before = token(&[("INBOX", state(5, 10, Some(100), 0, 0))]);
+        let rest = format!(
+            "
+            C: A0003 LIST \"\" \"*\" RETURN (STATUS (MESSAGES UIDNEXT UIDVALIDITY UNSEEN HIGHESTMODSEQ))
+            S: * LIST () \"/\" INBOX
+            S: * STATUS INBOX (MESSAGES 2 UIDNEXT 12 UIDVALIDITY 5 UNSEEN 2 HIGHESTMODSEQ 100)
+            S: A0003 OK done
+            C: A0004 EXAMINE \"INBOX\"
+            S: * 2 EXISTS
+            S: * OK [UIDVALIDITY 5] ok
+            S: A0004 OK done
+            C: A0005 UID FETCH 10:* (UID FLAGS)
+            S: * 1 FETCH (UID 10 FLAGS ())
+            S: * 2 FETCH (UID 11 FLAGS ())
+            S: A0005 OK done
+            C: A0006 UID FETCH 10:11 (UID FLAGS INTERNALDATE {HEADER_FIELDS} EMAILID THREADID)
+            S: * 1 FETCH (UID 10 FLAGS () EMAILID (back) THREADID (t1) INTERNALDATE \"01-Oct-2026 10:00:00 +0000\" BODY[HEADER.FIELDS (SUBJECT)] {{2}}
+            S:
+            S: )
+            S: * 2 FETCH (UID 11 FLAGS () EMAILID (new) THREADID (t2) INTERNALDATE \"01-Oct-2026 10:00:00 +0000\" BODY[HEADER.FIELDS (SUBJECT)] {{2}}
+            S:
+            S: )
+            S: A0006 OK done
+            C: A0007 UID FETCH 10:11 (UID BODY.PEEK[TEXT]<0.2048>)
+            S: A0007 OK done
+            "
+        );
+        let (mut session, server) = logged_in(
+            "IMAP4rev1 LIST-EXTENDED LIST-STATUS CONDSTORE QRESYNC OBJECTID",
+            &rest,
+        )
+        .await;
+        session.enabled = Capabilities::from_iter(["CONDSTORE", "QRESYNC"]);
+        let account = Account::default();
+        // Archived, then undone: both moves were action0's.
+        account.ids().note_moved("e:back", "Archive");
+        account.ids().note_moved("e:back", "INBOX");
+        account.ids().note_moved("e:new", "Archive");
+        let answer = changes(
+            &mut session,
+            &account,
+            &ChangesRequest {
+                token: Some(before),
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        server.await.unwrap().unwrap();
+        assert_eq!(answer.changes.len(), 2);
+        assert!(
+            answer
+                .changes
+                .iter()
+                .any(|c| matches!(c, Change::Updated { message } if message.id == "e:back"))
+        );
+        assert!(
+            answer
+                .changes
+                .iter()
+                .any(|c| matches!(c, Change::Added { message } if message.id == "e:new"))
+        );
+    }
+
+    #[tokio::test]
     async fn compares_the_newest_messages_without_condstore() {
         let rest = format!(
             "
@@ -671,7 +746,7 @@ mod tests {
         let found = Found {
             added: vec![summary("e:1", "f:Archive"), summary("e:2", "f:INBOX")],
             updated: vec![summary("e:2", "f:INBOX"), summary("e:3", "f:INBOX")],
-            removed: vec!["e:1".into(), "e:4".into()],
+            removed: vec!["e:1".into(), "e:3".into(), "e:4".into()],
         };
         let changes = found.changes();
         assert_eq!(changes.len(), 4);

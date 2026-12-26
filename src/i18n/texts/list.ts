@@ -34,6 +34,10 @@ const en = {
   newAbove: (n: number) =>
     n === 1 ? "1 new message" : `${String(n)} new messages`,
   loadMore: "Load more",
+  couldntLoadMore: (why: string) => `Couldn’t load more messages: ${why}`,
+  /** Below a list over several folders that ends early. */
+  onlyPerFolder: (n: string, oldest: boolean) =>
+    `This list only has the ${oldest ? "oldest" : "newest"} ${n} messages of each folder.`,
   draft: "Draft",
   messageCount: " messages",
   unread: "Unread, ",
@@ -91,6 +95,10 @@ const de: typeof en = {
   newAbove: (n) =>
     n === 1 ? "1 neue Nachricht" : `${String(n)} neue Nachrichten`,
   loadMore: "Mehr laden",
+  couldntLoadMore: (why) =>
+    `Weitere Nachrichten konnten nicht geladen werden: ${why}`,
+  onlyPerFolder: (n, oldest) =>
+    `Aus jedem Ordner stehen hier nur die ${oldest ? "ältesten" : "neuesten"} ${n} Nachrichten.`,
   draft: "Entwurf",
   messageCount: " Nachrichten",
   unread: "Ungelesen, ",

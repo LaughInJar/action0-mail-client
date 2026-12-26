@@ -341,7 +341,19 @@ export class FakeMailProvider implements MailProvider {
       const text = foldText(searchableText(message));
       return words.every((word) => text.includes(word));
     });
-    const threadIds = [...new Set(matching.map(threadOf))];
+    // On the side of the split Inbox its newest Inbox message is on.
+    const view = this.#mailboxes.find((m) => m.id === mailboxId);
+    const onThisSide = (id: ThreadId) => {
+      if (view?.standard !== "focused" && view?.standard !== "other")
+        return true;
+      const { parentId } = view;
+      const last = this.#threadMessages(id).findLast(
+        (message) =>
+          parentId !== undefined && message.mailboxIds.includes(parentId),
+      );
+      return (last?.focus ?? "focused") === view.standard;
+    };
+    const threadIds = [...new Set(matching.map(threadOf))].filter(onThisSide);
     const isolating = this.#isolating();
     const inIsolating = isolating.has(mailboxId);
     const newest = (id: ThreadId) =>
@@ -534,7 +546,10 @@ export class FakeMailProvider implements MailProvider {
     return ids;
   }
 
-  /** Label semantics, like Gmail: add `to`, leave `from` unless it is a view. */
+  /**
+   * Label semantics, like Gmail: add `to`, leave `from` unless it is a view
+   * or Sent or Drafts (which nobody can take off).
+   */
   move(
     ids: readonly MessageId[],
     { from, to }: { readonly from: MailboxId; readonly to: MailboxId },
@@ -544,13 +559,16 @@ export class FakeMailProvider implements MailProvider {
       return this.#write(ids, signal, (message) =>
         this.#intoFolder(message, to),
       );
-    const fromIsView =
-      this.#mailboxes.find((mailbox) => mailbox.id === from)?.kind === "view";
+    const origin = this.#mailboxes.find((mailbox) => mailbox.id === from);
+    const stays =
+      origin?.kind === "view" ||
+      origin?.role === "sent" ||
+      origin?.role === "drafts";
     return this.#write(ids, signal, (message) => ({
       ...message,
       mailboxIds: [
         ...new Set([
-          ...message.mailboxIds.filter((id) => fromIsView || id !== from),
+          ...message.mailboxIds.filter((id) => stays || id !== from),
           to,
         ]),
       ],
@@ -654,7 +672,7 @@ export class FakeMailProvider implements MailProvider {
   async emptyMailbox(
     mailboxId: MailboxId,
     signal?: AbortSignal,
-  ): Promise<{ readonly deleted: number }> {
+  ): Promise<{ readonly deleted: number; readonly folders?: number }> {
     const role = this.#mailboxes.find((m) => m.id === mailboxId)?.role;
     if (role !== "trash" && role !== "junk") {
       throw new MailError("provider", "Only Trash and Spam can be emptied.", {
@@ -663,7 +681,34 @@ export class FakeMailProvider implements MailProvider {
     }
     const ids = this.#messagesIn(mailboxId).map((message) => message.id);
     await this.deleteForever(ids, signal);
-    return { deleted: ids.length };
+    if (!this.#folders || role !== "trash") return { deleted: ids.length };
+    const folders = this.#mailboxes.filter((m) => m.parentId === mailboxId);
+    return {
+      deleted: ids.length,
+      folders: folders.reduce(
+        (sum, folder) => sum + this.#dropFolder(folder.id),
+        0,
+      ),
+    };
+  }
+
+  /** Deletes a folder for good, with the folders and the mail in it; how many folders. */
+  #dropFolder(id: MailboxId): number {
+    const gone = new Set([id]);
+    // Deeper ones may come before the folder they're in.
+    for (let before = 0; before !== gone.size;) {
+      before = gone.size;
+      for (const mailbox of this.#mailboxes)
+        if (mailbox.parentId !== undefined && gone.has(mailbox.parentId))
+          gone.add(mailbox.id);
+    }
+    this.#setMailboxes(this.#mailboxes.filter((m) => !gone.has(m.id)));
+    this.#setMessages(
+      this.#messages.filter(
+        (message) => !message.mailboxIds.some((mailbox) => gone.has(mailbox)),
+      ),
+    );
+    return gone.size;
   }
 
   async saveDraft(
@@ -1126,6 +1171,10 @@ export class FakeMailProvider implements MailProvider {
       return;
     }
     if (this.#folders && trash !== undefined) {
+      if (gone.parentId === trash) {
+        this.#dropFolder(id);
+        return;
+      }
       this.#setMailboxes(
         this.#mailboxes.map((mailbox) =>
           mailbox.id === id ? { ...mailbox, parentId: trash } : mailbox,

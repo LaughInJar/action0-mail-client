@@ -55,10 +55,18 @@ const en = {
   deletedForever: (what: string) => `Deleted ${what} forever`,
   couldntDelete: "Couldn’t delete",
   emptyTitle: (where: string) => `Empty ${where}?`,
-  emptyMessage: (where: string) =>
-    `Every message in ${where} will be deleted forever. This can’t be undone.`,
+  /** `folders`: how many folders in it go too. */
+  emptyMessage: (where: string, folders: number) =>
+    `Every message in ${where}${
+      folders === 0
+        ? ""
+        : folders === 1
+          ? " and the folder in it, with everything inside,"
+          : ` and the ${String(folders)} folders in it, with everything inside,`
+    } will be deleted forever. This can’t be undone.`,
   empty: (where: string) => `Empty ${where}`,
   emptied: (where: string, what: string) => `Emptied ${where} (${what})`,
+  folders: (n: number) => (n === 1 ? "1 folder" : `${String(n)} folders`),
   couldntEmpty: (where: string) => `Couldn’t empty ${where}`,
   couldntUndo: "Couldn’t undo",
   // Buttons (with their shortcut).
@@ -138,10 +146,17 @@ const de: typeof en = {
   deletedForever: (what) => `${what} endgültig gelöscht`,
   couldntDelete: "Löschen fehlgeschlagen",
   emptyTitle: (where) => `${where} leeren?`,
-  emptyMessage: (where) =>
-    `Alle Nachrichten in ${where} werden endgültig gelöscht. Das lässt sich nicht rückgängig machen.`,
+  emptyMessage: (where, folders) =>
+    `Alle Nachrichten in ${where}${
+      folders === 0
+        ? ""
+        : folders === 1
+          ? " und der Ordner darin samt Inhalt"
+          : ` und die ${String(folders)} Ordner darin samt Inhalt`
+    } werden endgültig gelöscht. Das lässt sich nicht rückgängig machen.`,
   empty: (where) => `${where} leeren`,
   emptied: (where, what) => `${where} geleert (${what})`,
+  folders: (n) => `${String(n)} Ordner`,
   couldntEmpty: (where) => `${where} leeren fehlgeschlagen`,
   couldntUndo: "Rückgängig machen fehlgeschlagen",
   markReadButton: "Als gelesen markieren (Umschalt+I)",

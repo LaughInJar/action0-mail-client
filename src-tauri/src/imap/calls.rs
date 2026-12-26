@@ -149,11 +149,12 @@ pub async fn call(
         }
         "empty" => {
             let request: MailboxRequest = read_request(request)?;
-            let deleted = with(imap, key, request, |s, a, r| {
-                Box::pin(async move { write::empty(s, &a, &r.mailbox_id).await })
-            })
-            .await?;
-            Ok(json!({ "deleted": deleted }))
+            answer(
+                with(imap, key, request, |s, a, r| {
+                    Box::pin(async move { write::empty(s, &a, &r.mailbox_id).await })
+                })
+                .await?,
+            )
         }
         "markAllRead" => {
             let request: MailboxRequest = read_request(request)?;

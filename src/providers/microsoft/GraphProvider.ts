@@ -57,6 +57,7 @@ import {
 } from "../../core/schedule";
 import { encodeBase64 } from "../../lib/base64url";
 import { foldText } from "../../lib/text";
+import { waitFor } from "../../lib/shared";
 import { buildMessage } from "../mime/buildMessage";
 import { sendOneClickUnsubscribe } from "../oneClickUnsubscribe";
 import { SenderStore, type OwnAddress } from "../senderStore";
@@ -152,7 +153,16 @@ export const MAX_PAGE_SIZE = 1000;
 
 /** `$select` for ordering conversations: just enough to group and filter. */
 const ORDER_SELECT =
-  "id,conversationId,receivedDateTime,parentFolderId,flag,categories";
+  "id,conversationId,receivedDateTime,parentFolderId,flag,categories,inferenceClassification";
+
+/** Paging by date (see {@link DateCursor}) starts a cursor with this. */
+const DATE_CURSOR = "date:";
+
+/** Mail can show up in a change list this long after it was created. */
+const LATE_MS = 10 * 60 * 1000;
+
+/** The newest messages a change token remembers at most. */
+const MAX_RECENT = 200;
 
 /** Without a store (tests): nothing is kept. */
 const NO_SENDERS = new SenderStore(undefined, "");
@@ -168,10 +178,27 @@ export interface GraphProviderOptions {
   readonly now?: () => number;
 }
 
+/**
+ * Where a list by date goes on: at a second, leaving out the messages of
+ * that second already shown. Graph's own next links count messages
+ * (`$skip`), so whatever leaves the list meanwhile (archived, say) would
+ * make the next page start too late and skip as many.
+ */
+interface DateCursor {
+  /** Received at (ISO, whole seconds as Graph gives them). */
+  readonly at: string;
+  readonly seen: readonly string[];
+}
+
 /** What {@link GraphProvider.changesSince} keeps in its (opaque) token. */
 interface DeltaState {
-  /** Start of the last poll (ISO): messages created after it are new. */
-  readonly since: string;
+  /**
+   * When the newest message seen so far was created, by Outlook's clock
+   * (epoch ms; 0: none yet). This computer's clock may be off.
+   */
+  readonly since: number;
+  /** The messages created shortly before that and known already, with when. */
+  readonly recent: Readonly<Record<string, number>>;
   /** Delta link per tracked folder. */
   readonly folders: Readonly<Record<string, string>>;
   /** Delta link of the folder tree. */
@@ -466,33 +493,29 @@ export class GraphProvider implements MailProvider {
       );
 
     const view = isViewId(mailboxId);
-    let url: URL;
-    if (cursor) url = new URL(cursor);
-    else if (text) {
-      url = this.#http.url(messagesPath(mailboxId), {
-        $search: searchValue(text),
-        $select: SUMMARY_SELECT,
-        $expand: SNOOZE_EXPAND,
-        $top: limit,
-      });
-    } else {
-      url = this.#listUrl(mailboxId, order, SUMMARY_SELECT, limit);
-    }
-
     // Views filter what Graph returns, so a page may need a few requests.
     const items: MessageSummary[] = [];
-    let next: string | undefined = url.href;
-    for (let pages = 0; next !== undefined && pages < MAX_VIEW_PAGES; pages++) {
-      const page: GraphPage<GraphMessage> = await this.#http.get<
-        GraphPage<GraphMessage>
-      >(new URL(next), undefined, signal);
-      items.push(...(page.value ?? []).map(toMessageSummary).filter(keep));
-      next = page["@odata.nextLink"];
-      if (!view || items.length > 0) break;
+    let next =
+      cursor ??
+      (text
+        ? asCursor(
+            this.#http.url(messagesPath(mailboxId), {
+              $search: searchValue(text),
+              $select: SUMMARY_SELECT,
+              $expand: SNOOZE_EXPAND,
+              $top: limit,
+            }).href,
+          )
+        : undefined);
+    for (let pages = 0; pages < MAX_VIEW_PAGES; pages++) {
+      const page = await this.#listPage(mailboxId, order, limit, next, signal);
+      items.push(...page.messages.map(toMessageSummary).filter(keep));
+      next = page.next;
+      if (!view || items.length > 0 || next === undefined) break;
     }
     return {
       items,
-      ...(next === undefined ? {} : { nextCursor: asCursor(next) }),
+      ...(next === undefined ? {} : { nextCursor: next }),
     };
   }
 
@@ -547,14 +570,17 @@ export class GraphProvider implements MailProvider {
           ? keep(message)
           : message.mailboxIds.includes(mailboxId);
     const items: ThreadSummary[] = [];
-    let next: string | undefined =
-      cursor ?? this.#listUrl(mailboxId, "newest", SUMMARY_SELECT, limit).href;
-    for (let pages = 0; next !== undefined && pages < MAX_VIEW_PAGES; pages++) {
-      const page: GraphPage<GraphMessage> = await this.#http.get<
-        GraphPage<GraphMessage>
-      >(new URL(next), undefined, signal);
-      next = page["@odata.nextLink"];
-      const listed = (page.value ?? []).map(toMessageSummary).filter(keep);
+    let next = cursor;
+    for (let pages = 0; pages < MAX_VIEW_PAGES; pages++) {
+      const page = await this.#listPage(
+        mailboxId,
+        "newest",
+        limit,
+        next,
+        signal,
+      );
+      next = page.next;
+      const listed = page.messages.map(toMessageSummary).filter(keep);
       const onPage = new Set<string>(listed.map((message) => message.id));
       const ids = [...new Set(listed.map(conversationOf))];
       const threads = await this.#threadSummaries(ids, signal, listed);
@@ -564,11 +590,11 @@ export class GraphProvider implements MailProvider {
         // Shown on an earlier page if its newest message there is newer.
         if (thread && newest && onPage.has(newest.id)) items.push(thread);
       }
-      if (items.length > 0) break;
+      if (items.length > 0 || next === undefined) break;
     }
     return {
       items,
-      ...(next === undefined ? {} : { nextCursor: asCursor(next) }),
+      ...(next === undefined ? {} : { nextCursor: next }),
     };
   }
 
@@ -590,20 +616,26 @@ export class GraphProvider implements MailProvider {
       const { message } = await this.#fetchMessage(asMessageId(id), signal);
       messages = [message];
     }
-    const attachments = bodiesOrThrow(
-      await this.#http.batch<GraphPage<GraphAttachment>>(
+    const [attachmentPages, invitations] = await Promise.all([
+      this.#http.batch<GraphPage<GraphAttachment>>(
         messages.map((message) => ({
           method: "GET",
           path: `me/messages/${enc(message.id)}/attachments?$select=${ATTACHMENT_SELECT}`,
         })),
         signal,
       ),
-    );
+      this.#invitationsOf(messages, signal),
+    ]);
+    const attachments = bodiesOrThrow(attachmentPages);
     return {
       id,
       messages: messages
         .map((message, index) =>
-          toMessage(message, attachments[index]?.value ?? []),
+          toMessage(
+            message,
+            attachments[index]?.value ?? [],
+            invitations.get(message.id),
+          ),
         )
         .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt)),
     };
@@ -611,37 +643,46 @@ export class GraphProvider implements MailProvider {
 
   async getMessage(id: MessageId, signal?: AbortSignal): Promise<Message> {
     const { message, attachments } = await this.#fetchMessage(id, signal);
-    return toMessage(
-      message,
-      attachments,
-      await this.#invitationOf(message, signal),
-    );
+    const invitations = await this.#invitationsOf([message], signal);
+    return toMessage(message, attachments, invitations.get(message.id));
   }
 
   /**
-   * The invitation an event message (Outlook's invitations, cancellations
-   * and answers) is about: its event's UID. Other mail has none; a failed
-   * lookup just leaves it out.
+   * The invitations that event messages (Outlook's invitations,
+   * cancellations and answers) among `messages` are about, by message id:
+   * their events' UIDs. A failed lookup just leaves one out.
    */
-  async #invitationOf(
-    message: GraphMessage,
+  async #invitationsOf(
+    messages: readonly GraphMessage[],
     signal: AbortSignal | undefined,
-  ): Promise<Invitation | undefined> {
-    if (!message["@odata.type"]?.includes("eventMessage")) return undefined;
+  ): Promise<ReadonlyMap<string, Invitation>> {
+    const events = messages.filter((message) =>
+      message["@odata.type"]?.includes("eventMessage"),
+    );
+    const found = new Map<string, Invitation>();
+    if (events.length === 0) return found;
     try {
-      const event = await this.#http.get<GraphMessage>(
-        `me/messages/${enc(message.id)}/microsoft.graph.eventMessage`,
-        {
-          $select: "id,meetingMessageType",
-          $expand: "event($select=iCalUId)",
-        },
+      const results = await this.#http.batch<GraphMessage>(
+        events.map((message) => ({
+          method: "GET",
+          path: `me/messages/${enc(message.id)}/microsoft.graph.eventMessage?${new URLSearchParams(
+            {
+              $select: "id,meetingMessageType",
+              $expand: "event($select=iCalUId)",
+            },
+          ).toString()}`,
+        })),
         signal,
       );
-      return toInvitation(event);
+      for (const [index, { id }] of events.entries()) {
+        const result = results[index];
+        const invitation = result?.ok ? toInvitation(result.body) : undefined;
+        if (invitation) found.set(id, invitation);
+      }
     } catch (error) {
       if (signal?.aborted) throw error;
-      return undefined;
     }
+    return found;
   }
 
   getAttachment(
@@ -846,10 +887,11 @@ export class GraphProvider implements MailProvider {
     return {};
   }
 
+  /** Its messages, and in Deleted Items the folders too, as Outlook does. */
   async emptyMailbox(
     mailboxId: MailboxId,
     signal?: AbortSignal,
-  ): Promise<{ readonly deleted: number }> {
+  ): Promise<{ readonly deleted: number; readonly folders?: number }> {
     const wellKnown = await this.#wellKnownFolders();
     if (
       mailboxId !== wellKnown.get("deleteditems") &&
@@ -866,10 +908,54 @@ export class GraphProvider implements MailProvider {
         signal,
       );
       const ids = (page.value ?? []).map((message) => asMessageId(message.id));
-      if (ids.length === 0) return { deleted };
+      if (ids.length === 0) break;
       await this.deleteForever(ids, signal);
       deleted += ids.length;
     }
+    if (mailboxId !== wellKnown.get("deleteditems")) return { deleted };
+    const inside = await this.#foldersIn(mailboxId, signal);
+    // A folder in Deleted Items goes for good, with everything in it.
+    bodiesOrThrow(
+      await this.#http.batch(
+        inside
+          .filter((folder) => folder.parentFolderId === mailboxId)
+          .map(({ id }) => ({
+            method: "DELETE",
+            path: `me/mailFolders/${enc(id)}`,
+          })),
+        signal,
+      ),
+    );
+    return { deleted, folders: inside.length };
+  }
+
+  /** The folders inside one, at any depth. */
+  async #foldersIn(
+    parent: string,
+    signal: AbortSignal | undefined,
+  ): Promise<GraphMailFolder[]> {
+    const found: GraphMailFolder[] = [];
+    let level = [parent];
+    while (level.length > 0) {
+      const inside = (
+        await Promise.all(
+          level.map(async (id) =>
+            (
+              await this.#all<GraphMailFolder>(
+                `me/mailFolders/${enc(id)}/childFolders`,
+                { $select: "id,parentFolderId,childFolderCount", $top: 250 },
+                signal,
+              )
+            ).map((folder) => ({ ...folder, parentFolderId: id })),
+          ),
+        )
+      ).flat();
+      found.push(...inside);
+      level = inside.flatMap((folder) =>
+        (folder.childFolderCount ?? 0) > 0 ? [folder.id] : [],
+      );
+    }
+    return found;
   }
 
   async saveDraft(
@@ -1386,8 +1472,6 @@ export class GraphProvider implements MailProvider {
     const state = token === undefined ? undefined : parseState(token);
     if (state === undefined)
       return this.#startOver(signal, token !== undefined);
-    const started = new Date(this.#now()).toISOString();
-
     const links = new Map(Object.entries(state.folders));
     const present = new Set<string>();
     const removed = new Set<string>();
@@ -1465,6 +1549,7 @@ export class GraphProvider implements MailProvider {
       signal,
     );
     const changes: MailChange[] = [];
+    const created: [id: string, at: number][] = [];
     for (const [index, result] of summaries.entries()) {
       const id = touched[index] ?? "";
       if (!result.ok) {
@@ -1473,14 +1558,19 @@ export class GraphProvider implements MailProvider {
         continue;
       }
       const message = toMessageSummary(result.body);
-      const created = result.body.createdDateTime ?? "";
+      const at = Date.parse(result.body.createdDateTime ?? "") || 0;
+      created.push([id, at]);
       const isNew =
-        present.has(id) && !removed.has(id) && created >= state.since;
+        present.has(id) &&
+        !removed.has(id) &&
+        at > 0 &&
+        at >= state.since - LATE_MS &&
+        state.recent[id] === undefined;
       changes.push({ kind: isNew ? "added" : "updated", message });
     }
     return {
       token: stateToken({
-        since: started,
+        ...this.#known(state, created),
         folders: Object.fromEntries(links),
         tree,
       }),
@@ -1688,15 +1778,11 @@ export class GraphProvider implements MailProvider {
     return Promise.resolve();
   }
 
-  /** The signed-in mailbox's address and name, asked once. */
+  /** The signed-in mailbox's address and name, asked once (`signal` only ends this wait). */
   #own(signal?: AbortSignal): Promise<OwnAddress> {
-    if (this.#me) return this.#me;
+    if (this.#me) return waitFor(this.#me, signal);
     const own = this.#http
-      .get<GraphUser>(
-        "me",
-        { $select: "displayName,mail,userPrincipalName" },
-        signal,
-      )
+      .get<GraphUser>("me", { $select: "displayName,mail,userPrincipalName" })
       .then((me): OwnAddress => {
         const address = me.mail ?? me.userPrincipalName ?? "";
         const name = me.displayName?.trim();
@@ -1707,7 +1793,7 @@ export class GraphProvider implements MailProvider {
     own.catch(() => {
       if (this.#me === own) this.#me = undefined;
     });
-    return own;
+    return waitFor(own, signal);
   }
 
   #senders(): SenderStore {
@@ -1808,7 +1894,9 @@ export class GraphProvider implements MailProvider {
 
   /**
    * Conversation ids of a mailbox (or of the search matches in it), sorted
-   * by their newest message there: newest or oldest first.
+   * by their newest message there: newest or oldest first. For Focused and
+   * Other the whole Inbox is looked at, since a conversation is on the side
+   * of its newest message there, whatever the others say.
    */
   async #conversationOrder(
     mailboxId: MailboxId,
@@ -1817,28 +1905,91 @@ export class GraphProvider implements MailProvider {
     keep: (message: MessageSummary) => boolean,
     signal: AbortSignal | undefined,
   ): Promise<string[]> {
+    const focus = text ? undefined : focusOfView(mailboxId);
+    const listed = focus === undefined ? mailboxId : INBOX;
     const messages = text
       ? await this.#matches(mailboxId, text, keep, signal)
       : (
           await this.#all<GraphMessage>(
-            this.#listUrl(mailboxId, "oldest", ORDER_SELECT, MAX_PAGE_SIZE),
+            this.#listUrl(listed, "oldest", ORDER_SELECT, MAX_PAGE_SIZE),
             {},
             signal,
             MAX_OLDEST_SCAN,
           )
         )
           .map(toMessageSummary)
-          .filter(keep);
-    const newest = new Map<string, string>();
+          .filter(focus === undefined ? keep : () => true);
+    const newest = new Map<string, MessageSummary>();
     for (const message of messages) {
       const id = conversationOf(message);
       const known = newest.get(id);
-      if (known === undefined || message.receivedAt > known)
-        newest.set(id, message.receivedAt);
+      if (known === undefined || message.receivedAt > known.receivedAt)
+        newest.set(id, message);
     }
-    const sorted = [...newest].sort((a, b) => a[1].localeCompare(b[1]));
+    const sorted = [...newest]
+      .filter(([, message]) => focus === undefined || keep(message))
+      .sort(([, a], [, b]) => a.receivedAt.localeCompare(b.receivedAt));
     if (order === "newest") sorted.reverse();
     return sorted.map(([id]) => id);
+  }
+
+  /**
+   * One page of a folder's or view's messages as Graph has them, by date
+   * (see {@link DateCursor}). Any other cursor is a Graph link to follow
+   * (searches, which Graph can't list by date).
+   */
+  async #listPage(
+    mailboxId: MailboxId,
+    order: MessageOrder,
+    limit: number,
+    cursor: Cursor | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<{
+    readonly messages: readonly GraphMessage[];
+    readonly next: Cursor | undefined;
+  }> {
+    const get = (url: URL) =>
+      this.#http.get<GraphPage<GraphMessage>>(url, undefined, signal);
+    if (cursor !== undefined && !cursor.startsWith(DATE_CURSOR)) {
+      const page = await get(new URL(cursor));
+      const link = page["@odata.nextLink"];
+      return {
+        messages: page.value ?? [],
+        next: link === undefined ? undefined : asCursor(link),
+      };
+    }
+    const from = cursor === undefined ? undefined : parseDateCursor(cursor);
+    const seen = new Set(from?.seen);
+    const top = Math.min(limit + seen.size, MAX_PAGE_SIZE);
+    let page = await get(
+      this.#listUrl(mailboxId, order, SUMMARY_SELECT, top, from?.at),
+    );
+    for (;;) {
+      const messages = (page.value ?? []).filter(({ id }) => !seen.has(id));
+      const link = page["@odata.nextLink"];
+      const last = messages.at(-1);
+      if (link === undefined) return { messages, next: undefined };
+      if (last) {
+        const at = secondOf(last);
+        return {
+          messages,
+          next:
+            at === undefined
+              ? asCursor(link)
+              : dateCursor({
+                  at,
+                  seen: [
+                    ...(at === from?.at ? seen : []),
+                    ...messages.flatMap((message) =>
+                      secondOf(message) === at ? [message.id] : [],
+                    ),
+                  ],
+                }),
+        };
+      }
+      // Only messages shown before, all of the same second.
+      page = await get(new URL(link));
+    }
   }
 
   /**
@@ -1876,25 +2027,37 @@ export class GraphProvider implements MailProvider {
     };
   }
 
-  /** The listing of a folder or view by date. */
+  /** The listing of a folder or view by date, from the second `at` on. */
   #listUrl(
     mailboxId: MailboxId,
     order: MessageOrder,
     select: string,
     top: number,
+    at?: string,
   ): URL {
     const filter = viewFilterOf(mailboxId);
+    // Graph gives whole seconds, but compares fractions: newest first goes
+    // on below the next second, or mail of the same one would be left out.
+    const from =
+      at === undefined
+        ? undefined
+        : order === "oldest"
+          ? `receivedDateTime ge ${at}`
+          : `receivedDateTime lt ${isoSecond(Date.parse(at) + 1000)}`;
+    const conditions = [
+      // Graph wants the $orderby property in $filter too, and first.
+      from ??
+        (filter === undefined
+          ? undefined
+          : "receivedDateTime ge 1900-01-01T00:00:00Z"),
+      filter,
+    ].filter((condition) => condition !== undefined);
     return this.#http.url(messagesPath(mailboxId), {
       $select: select,
       $top: top,
       $expand: SNOOZE_EXPAND,
       $orderby: `receivedDateTime ${order === "oldest" ? "asc" : "desc"}`,
-      // Graph wants the $orderby property in $filter too, and first.
-      ...(filter === undefined
-        ? {}
-        : {
-            $filter: `receivedDateTime ge 1900-01-01T00:00:00Z and ${filter}`,
-          }),
+      ...(conditions.length === 0 ? {} : { $filter: conditions.join(" and ") }),
     });
   }
 
@@ -2007,7 +2170,12 @@ export class GraphProvider implements MailProvider {
         !result.ok,
     );
     if (failed) {
-      if (destinationId === "archive" && failed.error.code === "not-found")
+      // Not found is the message, or the folder: a mailbox may have none.
+      if (
+        destinationId === "archive" &&
+        failed.error.code === "not-found" &&
+        !(await this.#hasArchive(signal))
+      )
         throw new MailError("provider", "This mailbox has no Archive folder.", {
           cause: failed.error,
           reason: "noArchiveFolder",
@@ -2015,6 +2183,16 @@ export class GraphProvider implements MailProvider {
       throw failed.error;
     }
     return {};
+  }
+
+  /** Asks for the Archive folder; false only if Outlook says there's none. */
+  async #hasArchive(signal: AbortSignal | undefined): Promise<boolean> {
+    try {
+      await this.#http.get("me/mailFolders/archive", { $select: "id" }, signal);
+      return true;
+    } catch (error) {
+      return !(isMailError(error) && error.code === "not-found");
+    }
   }
 
   /**
@@ -2282,7 +2460,23 @@ export class GraphProvider implements MailProvider {
     signal: AbortSignal | undefined,
     reset: boolean,
   ): Promise<ChangeSet> {
-    const since = new Date(this.#now()).toISOString();
+    // Before the links: whatever comes in between is in the lists anyway.
+    const newest = await this.#http.get<GraphPage<GraphMessage>>(
+      "me/messages",
+      {
+        $select: "id,createdDateTime",
+        $orderby: "receivedDateTime desc",
+        $top: MAX_RECENT / 2,
+      },
+      signal,
+    );
+    const known = this.#known(
+      { since: 0, recent: {} },
+      (newest.value ?? []).map(({ id, createdDateTime }) => [
+        id,
+        Date.parse(createdDateTime ?? "") || 0,
+      ]),
+    );
     const folders: Record<string, string> = {};
     const ids = folderIdsOf(await this.listMailboxes(signal));
     await Promise.all(
@@ -2295,9 +2489,35 @@ export class GraphProvider implements MailProvider {
       signal,
     );
     return {
-      token: stateToken({ since, folders, tree }),
+      token: stateToken({ ...known, folders, tree }),
       reset,
       changes: [],
+    };
+  }
+
+  /**
+   * What a token knows of the newest mail once `seen` was seen too. Dates
+   * in the future (imported mail may have such) don't count, or nothing
+   * would ever be new again.
+   */
+  #known(
+    { since, recent }: Pick<DeltaState, "since" | "recent">,
+    seen: readonly (readonly [id: string, at: number])[],
+  ): Pick<DeltaState, "since" | "recent"> {
+    const latest = this.#now() + 24 * 60 * 60 * 1000;
+    const all = new Map([
+      ...Object.entries(recent),
+      ...seen.filter(([, at]) => at <= latest),
+    ]);
+    const newest = Math.max(since, ...all.values());
+    return {
+      since: newest,
+      recent: Object.fromEntries(
+        [...all]
+          .filter(([, at]) => at >= newest - LATE_MS)
+          .sort(([, a], [, b]) => b - a)
+          .slice(0, MAX_RECENT),
+      ),
     };
   }
 
@@ -2348,6 +2568,28 @@ export class GraphProvider implements MailProvider {
       values.push(...(page.value ?? []));
     }
   }
+}
+
+/** The Inbox, by the name Graph knows it by in every mailbox. */
+const INBOX = asMailboxId("inbox");
+
+/** An ISO time in whole seconds, as Graph writes them. */
+function isoSecond(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
+}
+
+/** The second a message was received in, if Graph said. */
+function secondOf(message: GraphMessage): string | undefined {
+  const at = Date.parse(message.receivedDateTime ?? "");
+  return Number.isNaN(at) ? undefined : isoSecond(at);
+}
+
+function dateCursor(cursor: DateCursor): Cursor {
+  return asCursor(`${DATE_CURSOR}${JSON.stringify(cursor)}`);
+}
+
+function parseDateCursor(cursor: Cursor): DateCursor {
+  return JSON.parse(cursor.slice(DATE_CURSOR.length)) as DateCursor;
 }
 
 /** The conversation a message belongs to (its own id if it has none). */
@@ -2439,9 +2681,11 @@ function parseState(token: SyncToken): DeltaState | undefined {
     return undefined; // Not one of ours: start over.
   }
   if (typeof value !== "object" || value === null) return undefined;
-  const { since, tree, folders } = value as Record<string, unknown>;
+  const { since, recent, tree, folders } = value as Record<string, unknown>;
   if (
-    typeof since !== "string" ||
+    typeof since !== "number" ||
+    typeof recent !== "object" ||
+    recent === null ||
     typeof tree !== "string" ||
     typeof folders !== "object" ||
     folders === null
@@ -2454,5 +2698,10 @@ function parseState(token: SyncToken): DeltaState | undefined {
     )
   )
     return undefined;
-  return { since, tree, folders: Object.fromEntries(entries) };
+  return {
+    since,
+    recent: recent as DeltaState["recent"],
+    tree,
+    folders: Object.fromEntries(entries),
+  };
 }

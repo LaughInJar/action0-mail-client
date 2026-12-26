@@ -125,6 +125,8 @@ export interface ImapMessage extends ImapSummary {
 export interface ImapPage<T> {
   readonly items: readonly T[];
   readonly nextCursor?: string;
+  /** The list has only this many messages of a folder (views of big folders). */
+  readonly perFolder?: number;
 }
 
 /** One change, shaped like `MailChange`. */
@@ -172,7 +174,11 @@ export interface ImapCalls {
     };
     response: object;
   };
-  /** Moves messages into a folder (MOVE, else COPY and expunge). */
+  /**
+   * Moves messages into a folder (MOVE, else COPY and expunge). Like
+   * `flags` and `delete` it leaves out messages that are gone, and rejects
+   * with `notFound` if none is left.
+   */
   readonly move: {
     request: { readonly ids: readonly string[]; readonly to: string };
     response: object;
@@ -182,10 +188,10 @@ export interface ImapCalls {
     request: { readonly ids: readonly string[] };
     response: object;
   };
-  /** Deletes every message of a folder permanently. */
+  /** Deletes every message of a folder permanently, in Trash the folders in it too. */
   readonly empty: {
     request: { readonly mailboxId: string };
-    response: { readonly deleted: number };
+    response: { readonly deleted: number; readonly folders?: number };
   };
   /** Marks a folder's or view's unread messages read; the ids it changed. */
   readonly markAllRead: {

@@ -366,6 +366,18 @@ function ConversationBody({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [firstShown]);
 
+  // One that was read here and turns unread again was marked so on purpose:
+  // from then on only messages that arrive later are marked read.
+  const wasRead = useRef<ReadonlySet<MessageId>>(new Set());
+  const leaveUnread = useRef<ReadonlySet<MessageId>>(new Set());
+  useEffect(() => {
+    if (messages.some((m) => !m.flags.seen && wasRead.current.has(m.id)))
+      leaveUnread.current = new Set(messages.map((m) => m.id));
+    wasRead.current = new Set(
+      messages.flatMap((m) => (m.flags.seen ? [m.id] : [])),
+    );
+  }, [messages]);
+
   // Unread messages count as read after the mark-as-read delay.
   const unreadIds = messages
     .filter((m) => !m.flags.seen && !isDraft(m, drafts))
@@ -377,9 +389,11 @@ function ConversationBody({
   });
   const delay = markReadDelayMs(markRead);
   useEffect(() => {
-    if (delay === null || unreadKey === "") return;
+    const due = () =>
+      latestUnread.current.filter((id) => !leaveUnread.current.has(id));
+    if (delay === null || unreadKey === "" || due().length === 0) return;
     const timer = setTimeout(() => {
-      const ids = latestUnread.current;
+      const ids = due();
       if (ids.length > 0)
         actions.setSeen(true, {
           keys: ids.map((id) => messageKey(accountId, id)),

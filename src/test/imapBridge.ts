@@ -187,6 +187,14 @@ export function fakeImapBridge(options: FakeImapOptions = {}) {
     return found;
   };
 
+  /** Those that are still there; `notFound` if none is. */
+  const present = (ids: readonly string[]): Stored[] => {
+    const found = ids.flatMap((id) => store.get(id) ?? []);
+    if (found.length === 0)
+      throw new MailServerError("notFound", "The message is gone.");
+    return found;
+  };
+
   const calls: {
     [K in keyof ImapCalls]: (
       request: ImapCalls[K]["request"],
@@ -224,8 +232,7 @@ export function fakeImapBridge(options: FakeImapOptions = {}) {
       remove = [],
       removePrefix,
     }) => {
-      for (const id of ids) {
-        const stored = get(id);
+      for (const stored of present(ids)) {
         const keywords = new Set(
           [...(stored.keywords ?? [])].filter(
             (keyword) =>
@@ -251,22 +258,30 @@ export function fakeImapBridge(options: FakeImapOptions = {}) {
       return {};
     },
     move: ({ ids, to }) => {
-      for (const id of ids) {
-        const stored = get(id);
+      for (const stored of present(ids))
         stored.message = { ...stored.message, mailboxIds: [to] };
-      }
       version++;
       return {};
     },
     delete: ({ ids }) => {
-      for (const id of ids) store.delete(id);
+      for (const { message } of present(ids)) store.delete(message.id);
       version++;
       return {};
     },
     empty: ({ mailboxId }) => {
       const gone = inFolder(mailboxId);
       for (const message of gone) store.delete(message.id);
-      return { deleted: gone.length };
+      const emptied = folders.find((f) => f.id === mailboxId);
+      if (emptied?.role !== "trash") return { deleted: gone.length };
+      const inside = folders.filter((f) => f.id.startsWith(`${mailboxId}/`));
+      for (const { id } of inside) {
+        for (const message of inFolder(id)) store.delete(message.id);
+        folders.splice(
+          folders.findIndex((f) => f.id === id),
+          1,
+        );
+      }
+      return { deleted: gone.length, folders: inside.length };
     },
     markAllRead: ({ mailboxId }) => {
       const unread = inFolder(mailboxId).filter((m) => !m.flags.seen);

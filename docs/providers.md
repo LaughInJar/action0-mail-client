@@ -279,18 +279,20 @@ Gmail only lists newest first. For **oldest first**, `#listOldest` lists every m
 
 All label changes go through `messages.batchModify` in chunks of 1000 ids; message ids never change.
 
-| Intent                  | Gmail call                                                                                                   |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `archive` / `unarchive` | Remove / add `INBOX`                                                                                         |
-| `set-flags`             | `seen` removes or adds `UNREAD`, `flagged` adds or removes `STARRED`                                         |
-| `move`                  | Add `to`; remove `from` unless it is a view (All Mail, Starred), so moving out of Starred never unstars      |
-| `set-labels`            | Add and remove the labels                                                                                    |
-| `trash` / `untrash`     | `messages.trash` / `messages.untrash` per message (Gmail has no batch variant), within the concurrency limit |
-| `report-spam`           | Add `SPAM`, remove `INBOX`                                                                                   |
-| `not-spam`              | Add `INBOX`, remove `SPAM`                                                                                   |
-| `delete-forever`        | `messages.batchDelete` in chunks of 1000 (needs the full-access scope)                                       |
+| Intent                  | Gmail call                                                                                                                                                                                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `archive` / `unarchive` | Remove / add `INBOX`                                                                                                                                                                             |
+| `set-flags`             | `seen` removes or adds `UNREAD`, `flagged` adds or removes `STARRED`                                                                                                                             |
+| `move`                  | Add `to`; remove `from` unless it is a view (All Mail, Starred), so moving out of Starred never unstars. Sent and Drafts can't be taken off a message, so out of them the UI only adds the label |
+| `set-labels`            | Add and remove the labels                                                                                                                                                                        |
+| `trash` / `untrash`     | `messages.trash` / `messages.untrash` per message (Gmail has no batch variant), within the concurrency limit                                                                                     |
+| `report-spam`           | Add `SPAM`, remove `INBOX`                                                                                                                                                                       |
+| `not-spam`              | Add `INBOX`, remove `SPAM`                                                                                                                                                                       |
+| `delete-forever`        | `messages.batchDelete` in chunks of 1000 (needs the full-access scope)                                                                                                                           |
 
 `emptyMailbox` accepts only Spam and Trash (`onlyTrashSpam`): it lists every id there and deletes them.
+
+Creating a label isn't repeated after a network error (`retry: false`): the first attempt may have worked, and the second would fail with "exists already".
 
 `markAllRead` lists the mailbox's unread messages (its list filter plus `is:unread`) and marks them read in chunks of 1000; it returns their ids, so Undo marks exactly those unread again. The Categories group and other synthetic mailboxes are refused.
 
@@ -362,13 +364,13 @@ The provider resolves Outlook's well-known folder names once, in one batch (`#we
 
 ### Lists, views and search
 
-- A folder lists `me/mailFolders/{id}/messages` ordered by `receivedDateTime`, either way; the cursor is Graph's `@odata.nextLink`.
-- A view lists `me/messages`, filtered on the server where Graph can (`flag/flagStatus eq 'flagged'`, `categories/any(…)`; Graph wants the `$orderby` property in `$filter` too, and first) and on the client by `#viewFilter`: no Deleted Items, Junk Email or internal folders, only flagged mail for Flagged, only the category's mail for a category. Because of that filter, one call for a view reads up to 5 pages until it has something to show.
+- A folder lists `me/mailFolders/{id}/messages` ordered by `receivedDateTime`, either way, a page at a time by date (`#listPage`): the cursor is `date:` with the second the last page ended in and the ids of that second already shown, and the next page asks for mail received up to then. Graph's own `@odata.nextLink` counts messages (`$skip`), so mail archived meanwhile would make the next page skip as many. A page can have a few more rows than asked for.
+- A view lists `me/messages`, filtered on the server where Graph can (`flag/flagStatus eq 'flagged'`, `categories/any(…)`; Graph wants the `$orderby` property in `$filter` too, and first) and on the client by `#viewFilter`: no Deleted Items, Junk Email or internal folders, only flagged mail for Flagged, only the category's mail for a category. Because of that filter, one call for a view reads up to 5 pages until it has something to show. Views page by date too.
 - Search uses `$search` with the quoted text, in the folder or (for views) in `me/messages`. Oldest-first search collects up to 1000 matches, sorts them by date and pages through a snapshot. Snapshot cursors are `snapshot:<key>:<offset>`; the last 5 stay in memory, and a cursor whose snapshot is gone collects again.
 
 ### Conversations
 
-A conversation is Outlook's own: the message's `conversationId` is its `ThreadId`. Graph can't list conversations, so `listThreads` (newest first) walks the mailbox's messages page by page, loads the whole conversation of each message on the page in one `$batch` (`conversationId eq '…'`, up to 100 messages each, from every folder), and shows a conversation on the page that holds its newest message in that mailbox, so it appears exactly once. Search and oldest first collect and sort the conversation ids first (at most 1000 search matches, or 20,000 messages of the mailbox) and page through a snapshot. `getThread` loads all messages of a conversation with bodies and their attachments' metadata. A message without a conversation id is a conversation of its own.
+A conversation is Outlook's own: the message's `conversationId` is its `ThreadId`. Graph can't list conversations, so `listThreads` (newest first) walks the mailbox's messages page by page, loads the whole conversation of each message on the page in one `$batch` (`conversationId eq '…'`, up to 100 messages each, from every folder), and shows a conversation on the page that holds its newest message in that mailbox, so it appears exactly once. Search and oldest first collect and sort the conversation ids first (at most 1000 search matches, or 20,000 messages of the mailbox) and page through a snapshot; Focused and Other read the whole Inbox for that, since the newest Inbox message decides the side. `getThread` loads all messages of a conversation with bodies, their attachments' metadata and their invitations (looked up in one `$batch`). A message without a conversation id is a conversation of its own.
 
 ### Changing mail
 
@@ -376,7 +378,7 @@ Moves go through `POST me/messages/{id}/move` in `$batch` requests; with immutab
 
 | Intent                             | Graph call                                                                                                                                            |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `archive`                          | Move to `archive` (no Archive folder: `noArchiveFolder`)                                                                                              |
+| `archive`                          | Move to `archive` (`noArchiveFolder` if the account has none, not when only the message is gone)                                                      |
 | `unarchive`, `untrash`, `not-spam` | Move to `inbox` (Graph doesn't say where a message was before; undo of a trash or spam moves back to the original folder through `inverseOf` instead) |
 | `set-flags`                        | `PATCH` `isRead` and `flag.flagStatus`, batched                                                                                                       |
 | `move`                             | Move to `to`; a view as target is refused (`notAFolder`)                                                                                              |
@@ -385,7 +387,7 @@ Moves go through `POST me/messages/{id}/move` in `$batch` requests; with immutab
 | `report-spam`                      | Move to `junkemail`                                                                                                                                   |
 | `delete-forever`                   | `DELETE me/messages/{id}`, batched; like Outlook's Shift+Delete, Outlook can still recover them for a while                                           |
 
-`emptyMailbox` accepts only Deleted Items and Junk Email and deletes their messages 200 at a time.
+`emptyMailbox` accepts only Deleted Items and Junk Email and deletes their messages 200 at a time; in Deleted Items the folders go for good too, with everything in them, and the result says how many (`folders`). The question before it names them (`confirmEmpty` in `src/ui/actions/`).
 
 `markAllRead` lists the unread messages (`isRead eq false`) of the folder, or of a view by its filter (Flagged, a category), then sets `isRead` on them like `setFlags`, and returns their ids for Undo. The Categories group itself is refused.
 
@@ -409,16 +411,16 @@ A Graph draft is a message: `DraftId` and the draft's `MessageId` are the same i
 
 ### Live updates
 
-`changesSince` follows every folder with Graph's delta queries. The token is the provider's own JSON (still opaque to callers): the start of the last poll, one delta link per tracked folder, and a delta link for the folder tree. Each folder's delta covers mail received in the last 30 days (`DELTA_WINDOW_DAYS`).
+`changesSince` follows every folder with Graph's delta queries. The token is the provider's own JSON (still opaque to callers): when the newest message seen so far was created (by Outlook's clock, not this computer's), the ids of messages created in the ten minutes before that, one delta link per tracked folder, and a delta link for the folder tree. Each folder's delta covers mail received in the last 30 days (`DELTA_WINDOW_DAYS`).
 
-One poll sends all delta links in one `$batch`. New or deleted folders in the tree (or a folder whose delta link is gone: 404 or 410) make the provider re-list the folders, start tracking new ones and drop vanished ones. The touched messages are re-read in a batch; a message counts as `added` if it was created after the previous poll started, and as `removed` if it can't be found any more. More than 100 changes, or a token it can't read, give a fresh token with `reset: true`.
+One poll sends all delta links in one `$batch`. New or deleted folders in the tree (or a folder whose delta link is gone: 404 or 410) make the provider re-list the folders, start tracking new ones and drop vanished ones. The touched messages are re-read in a batch; a message counts as `added` if it was created after the newest one seen so far, or up to ten minutes before it without being known yet (Outlook's lists can lag), and as `removed` if it can't be found any more. More than 100 changes, or a token it can't read, give a fresh token with `reset: true`.
 
 ### Contacts, senders and invitations
 
 - `searchContacts` searches `me/people` (people you correspond with); a 403 or 400 becomes `unavailable` (`peopleUnavailable`).
 - `listSenders` returns the account's own address (`me`, asked once) and the ones the user added, with the signatures stored in this browser (`SenderStore`); `saveSenders`, `catchAllDomains` and `updateSignature` keep theirs there too (`signatureStore` is `browser`, `editSenders` is on).
 - Drafts carry `from` (the chosen address) and `replyTo`. Outlook decides whether the account may send as that address when sending: `ErrorSendAsDenied` becomes a `sendAsDenied` error that names the address.
-- Outlook's invitations, cancellations and answers are event messages: `getMessage` reads the event's `iCalUId` and maps `meetingMessageType` to the invitation's `method` (`toInvitation`). A failed lookup just leaves the invitation out.
+- Outlook's invitations, cancellations and answers are event messages: `getMessage` and `getThread` read the event's `iCalUId` and maps `meetingMessageType` to the invitation's `method` (`toInvitation`). A failed lookup just leaves the invitation out.
 
 ## IMAP and SMTP
 

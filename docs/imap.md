@@ -51,8 +51,9 @@ An IMAP account is a folder account, like Outlook:
 
 - **Folders** come with roles from the server's special-use flags (RFC 6154), else from their names (German ones included), and unread counts. Views: Flagged (`v:flagged`), and the hidden All mail (`v:all`) that "Everywhere" searches: every folder but Trash and Junk.
 - **Ids** stay the same when mail moves: the server's `EMAILID` (RFC 8474) or Gmail's `X-GM-MSGID` where it has them; otherwise a location id from where action0 first saw the message, and the native side follows moves while it runs. After a restart such ids are fresh again, so an old link may not open a message that moved.
-- **Archive, Trash and Junk** move into the folder with that role, created the first time an account has none. Undo moves back into the Inbox (IMAP doesn't remember where mail was).
-- **Search** runs on the server: words, `from:`, `to:`, `subject:`, `is:unread`, `is:starred`, and `{from:anna from:ben}` for any of several (as in Gmail).
+- **Archive, Trash and Junk** move into the folder with that role, created the first time an account has none. Undo moves back into the Inbox (IMAP doesn't remember where mail was). Mail another program has moved or deleted meanwhile is looked for once more; if it's gone, the change fails and says so instead of pretending.
+- **Emptying Trash** deletes the folders in it for good too (deleted folders are moved there); the question before it says how many.
+- **Search** runs on the server: words, `from:`, `to:`, `subject:`, `is:unread`, `is:starred`, `{from:anna from:ben}` for any of several and `-` for none (`-newsletter`, `-from:anna`), as in Gmail.
 - **Conversations** are built from Message-ID / In-Reply-To / References (or the server's thread ids); opening one also finds your replies in Sent and messages in Archive.
 - **Sending** builds the mail with `buildMessage`, sends it over SMTP without the Bcc header, and keeps a copy with it in Sent (Gmail's SMTP keeps its own; if the server refuses the copy, the sent draft moves there instead). Drafts live in Drafts, replaced on every save.
 - **Signatures** are kept in the app; From is the account's address with the name given when adding it; address suggestions come from the calendar server's address books (CardDAV, [caldav.md](caldav.md#contacts)) and recent mail.
@@ -75,6 +76,7 @@ The app checks every account every 60 s in front and every 5 minutes in the back
 - Further From addresses are kept in the app (`SenderStore`); whether the SMTP server accepts them is up to it.
 - Moved messages on servers without `EMAILID` get new ids after a restart.
 - On servers without UIDPLUS, moved or deleted messages stay marked `\Deleted` (and hidden in action0) when another program has marked other messages in that folder, until it's expunged.
+- Lists over several folders (Flagged, searching everywhere) have the newest 2,000 messages of each folder at most (the oldest with "Oldest first"), and say so at their end.
 - One trusted certificate per account.
 - Yahoo/AOL OAuth needs a registration Yahoo approved.
 - Calendars and contacts come from the account's calendar server (CalDAV and CardDAV), set up separately: [caldav.md](caldav.md).

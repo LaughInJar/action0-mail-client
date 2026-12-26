@@ -145,6 +145,44 @@ describe("an account with folders (Outlook)", () => {
     );
   });
 
+  it("empties Deleted Items with the folders in it, and says how many", async () => {
+    const { user, services } = renderApp({
+      data,
+      hash: demoHash(FOLDER.projects),
+    });
+    const fake = provider(services);
+    await subject("Project kickoff");
+    await fake.createMailbox({ name: "2025", parentId: FOLDER.projects });
+    await fake.deleteMailbox(FOLDER.projects);
+    await services.queryClient.invalidateQueries();
+    await user.click(await treeItem("Deleted Items"));
+    // Only folders in there: it can be emptied all the same.
+    await user.click(
+      await screen.findByRole("button", { name: "Empty Deleted Items" }),
+    );
+    const question = await screen.findByRole("alertdialog", {
+      name: "Empty Deleted Items?",
+    });
+    expect(question).toHaveTextContent(
+      "Every message in Deleted Items and the 2 folders in it, with everything inside, will be deleted forever.",
+    );
+    expect(
+      within(question).getByRole("button", { name: "Cancel" }),
+    ).toHaveFocus();
+    await user.click(
+      within(question).getByRole("button", { name: "Empty Deleted Items" }),
+    );
+    expect(
+      await toastText("Emptied Deleted Items (2 folders)"),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole("treeitem", { name: /^Projects/ })).toBeNull();
+    });
+    expect((await fake.listMailboxes()).map((box) => box.name)).not.toContain(
+      "2025",
+    );
+  });
+
   it("creates folders without the hide option, also inside the Inbox", async () => {
     const { user } = renderApp({ data });
     await subject("Quarterly numbers");

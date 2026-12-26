@@ -20,6 +20,7 @@ import {
 import { useUi } from "../state/context";
 import type { CalendarSource, PlacedEvent, SourceStatus } from "./calendar";
 import { queryKeys } from "./keys";
+import { pauseReloads } from "./reloads";
 
 /** True if the event is yours to change, in a calendar that can be changed. */
 export function canChange(placed: PlacedEvent): boolean {
@@ -284,11 +285,17 @@ export interface EventEdit {
 export function useEventWrites() {
   const queryClient = useQueryClient();
   return useMemo(() => {
-    const begin = async (source: CalendarSource) => {
-      await queryClient.cancelQueries({
-        queryKey: queryKeys.calendarEvents(source.key),
-      });
-      return listsOf(queryClient, source);
+    /** The lists as they are before a change, and what resumes their reloads. */
+    interface Begun {
+      readonly lists: Lists;
+      readonly resume: () => void;
+    }
+    const begin = async (source: CalendarSource): Promise<Begun> => {
+      const resume = await pauseReloads(
+        queryClient,
+        queryKeys.calendarEvents(source.key),
+      );
+      return { lists: listsOf(queryClient, source), resume };
     };
     const rollback = (lists: Lists) => {
       for (const [key, events] of lists) queryClient.setQueryData(key, events);
@@ -300,7 +307,7 @@ export function useEventWrites() {
     /** Runs a provider call after an optimistic change; rolls back on failure. */
     const run = async <T>(
       source: CalendarSource,
-      lists: Lists,
+      { lists, resume }: Begun,
       call: () => Promise<T>,
     ): Promise<T> => {
       try {
@@ -309,6 +316,7 @@ export function useEventWrites() {
         rollback(lists);
         throw error;
       } finally {
+        resume();
         void reload(source);
       }
     };
@@ -319,10 +327,10 @@ export function useEventWrites() {
         draft: EventDraft,
         options: WriteOptions,
       ): Promise<EventEdit & { readonly event: CalendarEvent }> => {
-        const lists = await begin(source);
+        const begun = await begin(source);
         const pending = provisional(draft);
         insert(queryClient, source, pending);
-        const result = await run(source, lists, () =>
+        const result = await run(source, begun, () =>
           source.provider.createEvent(draft, options),
         );
         edit(queryClient, source, (events) =>
@@ -354,7 +362,7 @@ export function useEventWrites() {
         options: WriteOptions,
       ): Promise<EventEdit> => {
         const { source, event } = placed;
-        const lists = await begin(source);
+        const begun = await begin(source);
         edit(queryClient, source, (events) =>
           events.map((cached) =>
             affects(cached, event, scope)
@@ -362,7 +370,7 @@ export function useEventWrites() {
               : cached,
           ),
         );
-        const result = await run(source, lists, () =>
+        const result = await run(source, begun, () =>
           source.provider.updateEvent(event, changes, scope, options),
         );
         const now = changed(event, event, changes);
@@ -388,11 +396,11 @@ export function useEventWrites() {
         options: WriteOptions,
       ): Promise<EventEdit> => {
         const { source, event } = placed;
-        const lists = await begin(source);
+        const begun = await begin(source);
         edit(queryClient, source, (events) =>
           events.filter((cached) => !affects(cached, event, scope)),
         );
-        const result = await run(source, lists, () =>
+        const result = await run(source, begun, () =>
           source.provider.deleteEvent(event, scope, options),
         );
         return {
@@ -400,14 +408,14 @@ export function useEventWrites() {
             const before = await begin(source);
             // The deleted occurrences come back where they were.
             const gone = new Map(
-              lists.map(([key, events]) => [
+              begun.lists.map(([key, events]) => [
                 JSON.stringify(key),
                 (events ?? []).filter((cached) =>
                   affects(cached, event, scope),
                 ),
               ]),
             );
-            for (const [key, events] of before)
+            for (const [key, events] of before.lists)
               if (events)
                 queryClient.setQueryData(key, [
                   ...events,

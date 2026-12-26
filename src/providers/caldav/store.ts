@@ -1,3 +1,4 @@
+import { waitFor } from "../../lib/shared";
 import type { DavRequest, DavResponse } from "./bridge";
 import {
   CALDAV,
@@ -91,47 +92,49 @@ export class DavStore {
       if (sameUrl(key, url)) this.#objects.delete(key);
   }
 
-  /** Brings the objects up to date: shared while running, skipped if recent unless `force`. */
+  /**
+   * Brings the objects up to date: shared while running (`signal` only ends
+   * this wait), skipped if recent unless `force`.
+   */
   sync(signal?: AbortSignal, force = false): Promise<void> {
-    if (this.#running) return this.#running;
+    if (this.#running) return waitFor(this.#running, signal);
     if (!force && this.#now() - this.#checkedAt < FRESH_MS)
       return Promise.resolve();
-    const running = this.#sync(signal).finally(() => {
+    const running = this.#sync().finally(() => {
       this.#running = undefined;
     });
+    // Nobody may be waiting any more when it fails.
+    running.catch(() => undefined);
     this.#running = running;
-    return running;
+    return waitFor(running, signal);
   }
 
-  async #sync(signal: AbortSignal | undefined): Promise<void> {
+  async #sync(): Promise<void> {
     const changed = this.#syncable
-      ? await this.#changes(signal)
-      : await this.#compareEtags(signal);
-    await this.#fetch(changed, signal);
+      ? await this.#changes()
+      : await this.#compareEtags();
+    await this.#fetch(changed);
     this.#checkedAt = this.#now();
   }
 
   /** The change list since the last token: removed objects go, changed ones are returned. */
-  async #changes(signal: AbortSignal | undefined): Promise<string[]> {
-    const answer = await this.#send(
-      {
-        method: "REPORT",
-        url: this.url,
-        headers: XML,
-        body: syncCollection(this.#token),
-      },
-      signal,
-    );
+  async #changes(): Promise<string[]> {
+    const answer = await this.#send({
+      method: "REPORT",
+      url: this.url,
+      headers: XML,
+      body: syncCollection(this.#token),
+    });
     if (answer.status !== 207) {
       if (this.#token !== "") {
         // The token ran out (RFC 6578 valid-sync-token): start over.
         this.#token = "";
         this.#objects.clear();
-        return this.#changes(signal);
+        return this.#changes();
       }
       // No change list after all: ETags then.
       this.#syncable = false;
-      return this.#compareEtags(signal);
+      return this.#compareEtags();
     }
     const { resources, syncToken } = parseMultistatus(answer.body, answer.url);
     const fresh = this.#token === "";
@@ -157,16 +160,13 @@ export class DavStore {
   }
 
   /** Every object's ETag: gone ones are dropped, new and changed ones returned. */
-  async #compareEtags(signal: AbortSignal | undefined): Promise<string[]> {
-    const answer = await this.#send(
-      {
-        method: "PROPFIND",
-        url: this.url,
-        headers: { ...XML, Depth: "1" },
-        body: ETAGS_PROPFIND,
-      },
-      signal,
-    );
+  async #compareEtags(): Promise<string[]> {
+    const answer = await this.#send({
+      method: "PROPFIND",
+      url: this.url,
+      headers: { ...XML, Depth: "1" },
+      body: ETAGS_PROPFIND,
+    });
     if (answer.status !== 207) throw new Error(`HTTP ${String(answer.status)}`);
     const { resources } = parseMultistatus(answer.body, answer.url);
     const present: string[] = [];
@@ -186,24 +186,18 @@ export class DavStore {
   }
 
   /** Fetches objects by URL (`calendar-multiget`, in batches). */
-  async #fetch(
-    urls: readonly string[],
-    signal: AbortSignal | undefined,
-  ): Promise<void> {
+  async #fetch(urls: readonly string[]): Promise<void> {
     for (let start = 0; start < urls.length; start += MULTIGET_BATCH) {
       const batch = urls.slice(start, start + MULTIGET_BATCH);
-      const answer = await this.#send(
-        {
-          method: "REPORT",
-          url: this.url,
-          headers: { ...XML, Depth: "1" },
-          body: multiget(
-            batch.map((url) => new URL(url).pathname),
-            this.#kind,
-          ),
-        },
-        signal,
-      );
+      const answer = await this.#send({
+        method: "REPORT",
+        url: this.url,
+        headers: { ...XML, Depth: "1" },
+        body: multiget(
+          batch.map((url) => new URL(url).pathname),
+          this.#kind,
+        ),
+      });
       if (answer.status !== 207)
         throw new Error(`HTTP ${String(answer.status)}`);
       for (const resource of parseMultistatus(answer.body, answer.url)

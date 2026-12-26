@@ -17,6 +17,7 @@ import type { ComposerSession } from "../../state/uiStore";
 import { BUTTON, FIELD, LINK, PRIMARY } from "../common/formStyles";
 import { Icon } from "../common/Icon";
 import { IconButton } from "../common/IconButton";
+import { scrollToOption } from "../common/scrollToOption";
 import { openTemplateSettings } from "./templateLink";
 
 /**
@@ -186,12 +187,15 @@ export function TemplatePicker({
             setCursor(0);
           }}
           onKeyDown={(event) => {
-            if (event.key === "ArrowDown") {
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
-              setCursor((at) => Math.min(shown.length - 1, at + 1));
-            } else if (event.key === "ArrowUp") {
-              event.preventDefault();
-              setCursor((at) => Math.max(0, at - 1));
+              const delta = event.key === "ArrowDown" ? 1 : -1;
+              const next = Math.max(
+                0,
+                Math.min(shown.length - 1, cursor + delta),
+              );
+              setCursor(next);
+              scrollToOption(`${id}-${String(next)}`);
             } else if (event.key === "Enter") {
               event.preventDefault();
               const chosen = shown[cursor];

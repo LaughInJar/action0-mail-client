@@ -18,17 +18,21 @@ import type {
   ThreadSummary,
 } from "../core/model";
 import { listSpecOfKey, queryKeys } from "./keys";
+import { inOrder } from "./mailQueue";
 import {
+  belongsTo,
   isolatingMailboxes,
   patchCounts,
   patchList,
   patchMessage,
   patchThreadList,
   planChanges,
+  takeBack,
   type MessageChange,
   type MessageListData,
   type ThreadListData,
 } from "./optimistic";
+import { pauseReloads } from "./reloads";
 
 /** Variables of {@link useApplyIntent}. */
 export interface IntentVariables {
@@ -283,9 +287,103 @@ function applyChanges(
   );
 }
 
+/** What an account's changes leave to reload once none of them runs any more. */
+interface Aftermath {
+  running: number;
+  /** Reloads that were stopped for a change (see {@link pauseReloads}). */
+  resumes: (() => void)[];
+  /** A change failed: only the server knows what's what. */
+  failed: boolean;
+}
+
+const aftermaths = new WeakMap<QueryClient, Map<AccountId, Aftermath>>();
+
+function aftermathOf(
+  queryClient: QueryClient,
+  accountId: AccountId,
+): Aftermath {
+  let accounts = aftermaths.get(queryClient);
+  if (!accounts) {
+    accounts = new Map();
+    aftermaths.set(queryClient, accounts);
+  }
+  let aftermath = accounts.get(accountId);
+  if (!aftermath) {
+    aftermath = { running: 0, resumes: [], failed: false };
+    accounts.set(accountId, aftermath);
+  }
+  return aftermath;
+}
+
+/** A change of the account starts: nothing reloads over it until it's through. */
+async function changeStarts(
+  queryClient: QueryClient,
+  accountId: AccountId,
+  ...keys: readonly QueryKey[]
+): Promise<void> {
+  const aftermath = aftermathOf(queryClient, accountId);
+  aftermath.running += 1;
+  aftermath.resumes.push(
+    await pauseReloads(queryClient, queryKeys.mailboxes(accountId), ...keys),
+  );
+}
+
+/**
+ * A change of the account is through. After the last one running, the
+ * counts reload, and the lists that were stopped or, after a failure, all
+ * of them: earlier they'd miss the changes still on their way.
+ */
+async function changeEnds(
+  queryClient: QueryClient,
+  accountId: AccountId,
+  failed: boolean,
+): Promise<void> {
+  const aftermath = aftermathOf(queryClient, accountId);
+  aftermath.running -= 1;
+  aftermath.failed ||= failed;
+  if (aftermath.running > 0) return;
+  const { resumes } = aftermath;
+  const reloadAll = aftermath.failed;
+  aftermath.resumes = [];
+  aftermath.failed = false;
+  if (reloadAll)
+    for (const queryKey of [
+      listsKey(accountId),
+      threadListsKey(accountId),
+      threadsKey(accountId),
+    ])
+      void queryClient.invalidateQueries({ queryKey });
+  else for (const resume of resumes) resume();
+  await queryClient.invalidateQueries({
+    queryKey: queryKeys.mailboxes(accountId),
+  });
+}
+
+/** Undoes what a failed change did to the cache, and only that. */
+function rollBack(
+  queryClient: QueryClient,
+  accountId: AccountId,
+  changes: readonly MessageChange[],
+): void {
+  const now = cachedSummaries(
+    queryClient,
+    accountId,
+    changes.map((change) => change.id),
+  );
+  applyChanges(queryClient, accountId, takeBack(changes, now));
+}
+
+const notConnected = () =>
+  new MailError("auth-required", "This account is no longer connected.", {
+    reason: "notConnected",
+  });
+
 /**
  * Runs a {@link MailIntent} with an optimistic update: the cache changes
- * immediately and is rolled back if the provider rejects the change.
+ * immediately, and what this intent changed goes back if the provider
+ * rejects it (other changes made meanwhile stay). Intents on the same
+ * messages reach the provider in the order they were made.
+ *
  * Afterwards only the mailbox counts are refetched; lists keep their patched
  * state, so marking a message read doesn't re-download the list. Search
  * results are patched the same way, but whether a changed message still
@@ -299,59 +397,41 @@ export function useApplyIntent() {
   return useMutation({
     mutationFn: ({ accountId, intent }: IntentVariables) => {
       const handle = registry.get(accountId);
-      if (!handle) {
-        return Promise.reject(
-          new MailError(
-            "auth-required",
-            "This account is no longer connected.",
-            { reason: "notConnected" },
-          ),
-        );
-      }
-      return runIntent(handle.provider, intent);
+      return handle
+        ? inOrder(queryClient, accountId, intent.ids, () =>
+            runIntent(handle.provider, intent),
+          )
+        : Promise.reject(notConnected());
     },
     onMutate: async (variables) => {
       const { accountId } = variables;
-      // Stop in-flight refetches from overwriting the optimistic state.
-      await Promise.all([
-        queryClient.cancelQueries({ queryKey: listsKey(accountId) }),
-        queryClient.cancelQueries({ queryKey: threadListsKey(accountId) }),
-        queryClient.cancelQueries({ queryKey: queryKeys.mailboxes(accountId) }),
-      ]);
-      const snapshot = queryClient.getQueriesData({
-        queryKey: queryKeys.account(accountId),
-      });
+      await changeStarts(
+        queryClient,
+        accountId,
+        listsKey(accountId),
+        threadListsKey(accountId),
+      );
       const { changes } = previewIntent(queryClient, registry, variables);
       applyChanges(queryClient, accountId, changes);
-      return { snapshot };
+      return { changes };
     },
     onError: (_error, { accountId }, context) => {
-      for (const [key, data] of context?.snapshot ?? [])
-        queryClient.setQueryData(key, data);
-      // Other writes may have overlapped with this one; get the truth.
-      void queryClient.invalidateQueries({ queryKey: listsKey(accountId) });
-      void queryClient.invalidateQueries({
-        queryKey: threadListsKey(accountId),
-      });
+      if (context) rollBack(queryClient, accountId, context.changes);
     },
-    onSettled: (_data, _error, { accountId }) =>
-      Promise.all([
+    onSettled: (_data, error, { accountId }) => {
+      const searched = (queryKey: QueryKey) =>
         queryClient.invalidateQueries({
-          queryKey: queryKeys.mailboxes(accountId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: listsKey(accountId),
+          queryKey,
           predicate: (query) =>
             listSpecOfKey(query.queryKey)?.search !== undefined,
           refetchType: "none",
-        }),
-        queryClient.invalidateQueries({
-          queryKey: threadListsKey(accountId),
-          predicate: (query) =>
-            listSpecOfKey(query.queryKey)?.search !== undefined,
-          refetchType: "none",
-        }),
-      ]),
+        });
+      return Promise.all([
+        searched(listsKey(accountId)),
+        searched(threadListsKey(accountId)),
+        changeEnds(queryClient, accountId, error !== null),
+      ]);
+    },
   });
 }
 
@@ -373,10 +453,32 @@ export interface EmptyMailboxVariables {
   readonly mailboxId: MailboxId;
 }
 
+/** Changes one cached mailbox of an account. */
+function patchMailbox(
+  queryClient: QueryClient,
+  accountId: AccountId,
+  id: MailboxId,
+  change: (mailbox: Mailbox) => Mailbox,
+): void {
+  queryClient.setQueryData<readonly Mailbox[]>(
+    queryKeys.mailboxes(accountId),
+    (mailboxes) =>
+      mailboxes?.map((mailbox) =>
+        mailbox.id === id ? change(mailbox) : mailbox,
+      ),
+  );
+}
+
+/** Sets a mailbox's cached counts, if it has any. */
+const withCounts =
+  (counts: Mailbox["counts"]) =>
+  (mailbox: Mailbox): Mailbox =>
+    counts && mailbox.counts ? { ...mailbox, counts } : mailbox;
+
 /**
- * Permanently deletes everything in Trash or Spam. The list empties right
- * away and comes back if the provider refuses. Can't be undone, so callers
- * confirm first.
+ * Permanently deletes everything in Trash or Spam (the folders in it too).
+ * The list empties right away and comes back if the provider refuses.
+ * Can't be undone, so callers confirm first.
  */
 export function useEmptyMailbox() {
   const queryClient = useQueryClient();
@@ -385,27 +487,27 @@ export function useEmptyMailbox() {
   return useMutation({
     mutationFn: ({ accountId, mailboxId }: EmptyMailboxVariables) => {
       const handle = registry.get(accountId);
-      if (!handle) {
-        return Promise.reject(
-          new MailError(
-            "auth-required",
-            "This account is no longer connected.",
-            { reason: "notConnected" },
-          ),
-        );
-      }
-      return handle.provider.emptyMailbox(mailboxId);
+      return handle
+        ? inOrder(queryClient, accountId, "all", () =>
+            handle.provider.emptyMailbox(mailboxId),
+          )
+        : Promise.reject(notConnected());
     },
     onMutate: async ({ accountId, mailboxId }) => {
       // Every list of the mailbox, searched ones included.
-      const lists = queryKeys.messages(accountId, mailboxId);
-      const threadLists = queryKeys.threads(accountId, mailboxId);
-      await queryClient.cancelQueries({ queryKey: lists });
-      await queryClient.cancelQueries({ queryKey: threadLists });
-      const snapshot = queryClient.getQueriesData({
-        queryKey: queryKeys.account(accountId),
-      });
-      for (const queryKey of [lists, threadLists])
+      const keys = [
+        queryKeys.messages(accountId, mailboxId),
+        queryKeys.threads(accountId, mailboxId),
+      ];
+      await changeStarts(queryClient, accountId, ...keys);
+      const lists = keys.flatMap((queryKey) =>
+        queryClient.getQueriesData({ queryKey }),
+      );
+      const { counts } =
+        cachedMailboxes(queryClient, accountId).find(
+          (mailbox) => mailbox.id === mailboxId,
+        ) ?? {};
+      for (const queryKey of keys)
         queryClient.setQueriesData<MessageListData | ThreadListData>(
           { queryKey },
           (data) =>
@@ -416,32 +518,34 @@ export function useEmptyMailbox() {
                 }
               : data,
         );
-      queryClient.setQueryData<readonly Mailbox[]>(
-        queryKeys.mailboxes(accountId),
-        (mailboxes) =>
-          mailboxes?.map((mailbox) =>
-            mailbox.id === mailboxId && mailbox.counts
-              ? { ...mailbox, counts: { unread: 0, total: 0 } }
-              : mailbox,
-          ),
+      patchMailbox(
+        queryClient,
+        accountId,
+        mailboxId,
+        withCounts({ unread: 0, total: 0 }),
       );
-      return { snapshot };
+      return { lists, counts };
     },
-    onError: (_error, _variables, context) => {
-      for (const [key, data] of context?.snapshot ?? [])
+    onError: (_error, { accountId, mailboxId }, context) => {
+      if (!context) return;
+      for (const [key, data] of context.lists)
         queryClient.setQueryData(key, data);
+      patchMailbox(
+        queryClient,
+        accountId,
+        mailboxId,
+        withCounts(context.counts),
+      );
     },
-    onSettled: (_data, _error, { accountId, mailboxId }) =>
+    onSettled: (_data, error, { accountId, mailboxId }) =>
       Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.mailboxes(accountId),
-        }),
         queryClient.invalidateQueries({
           queryKey: queryKeys.messages(accountId, mailboxId),
         }),
         queryClient.invalidateQueries({
           queryKey: queryKeys.threads(accountId, mailboxId),
         }),
+        changeEnds(queryClient, accountId, error !== null),
       ]),
   });
 }
@@ -449,16 +553,49 @@ export function useEmptyMailbox() {
 /** Variables of {@link useMarkAllRead}. */
 export type MarkAllReadVariables = EmptyMailboxVariables;
 
-const markRead = (summary: MessageSummary): MessageSummary =>
-  summary.flags.seen
-    ? summary
-    : { ...summary, flags: { ...summary.flags, seen: true } };
+/** The unread messages of a mailbox its cached lists hold, marked read. */
+function unreadIn(
+  queryClient: QueryClient,
+  accountId: AccountId,
+  mailboxId: MailboxId,
+): MessageChange[] {
+  const mailboxes = cachedMailboxes(queryClient, accountId);
+  const mailbox = mailboxes.find((candidate) => candidate.id === mailboxId);
+  if (!mailbox) return [];
+  const isolating = isolatingMailboxes(mailboxes);
+  const listed = [
+    ...queryClient
+      .getQueriesData<MessageListData>({
+        queryKey: queryKeys.messages(accountId, mailboxId),
+      })
+      .flatMap(([, data]) => data?.pages.flatMap((page) => page.items) ?? []),
+    ...queryClient
+      .getQueriesData<ThreadListData>({
+        queryKey: queryKeys.threads(accountId, mailboxId),
+      })
+      .flatMap(([, data]) => data?.pages.flatMap((page) => page.items) ?? [])
+      .flatMap((thread) => thread.messages),
+  ];
+  const unread = new Map(
+    listed
+      .filter(
+        (message) =>
+          !message.flags.seen && belongsTo(mailbox, message, isolating),
+      )
+      .map((message) => [message.id, message]),
+  );
+  return [...unread].map(([id, before]) => ({
+    id,
+    before,
+    after: { ...before, flags: { ...before.flags, seen: true } },
+  }));
+}
 
 /**
- * Marks everything in a mailbox read. Its lists turn read right away and
- * its unread count drops to 0; the provider answers with the ids it
- * changed, which undo marks unread again. Rolls back if the provider
- * refuses.
+ * Marks everything in a mailbox read. Its messages turn read right away
+ * wherever they're listed and its unread count drops to 0; the provider
+ * answers with the ids it changed, which undo marks unread again. Rolls
+ * back if the provider refuses.
  */
 export function useMarkAllRead() {
   const queryClient = useQueryClient();
@@ -467,81 +604,49 @@ export function useMarkAllRead() {
   return useMutation({
     mutationFn: ({ accountId, mailboxId }: MarkAllReadVariables) => {
       const handle = registry.get(accountId);
-      if (!handle) {
-        return Promise.reject(
-          new MailError(
-            "auth-required",
-            "This account is no longer connected.",
-            { reason: "notConnected" },
-          ),
-        );
-      }
-      return handle.provider.markAllRead(mailboxId);
+      return handle
+        ? inOrder(queryClient, accountId, "all", () =>
+            handle.provider.markAllRead(mailboxId),
+          )
+        : Promise.reject(notConnected());
     },
     onMutate: async ({ accountId, mailboxId }) => {
-      const lists = queryKeys.messages(accountId, mailboxId);
-      const threadLists = queryKeys.threads(accountId, mailboxId);
-      await queryClient.cancelQueries({ queryKey: lists });
-      await queryClient.cancelQueries({ queryKey: threadLists });
-      const snapshot = queryClient.getQueriesData({
-        queryKey: queryKeys.account(accountId),
-      });
-      queryClient.setQueriesData<MessageListData>(
-        { queryKey: lists },
-        (data) =>
-          data
-            ? {
-                ...data,
-                pages: data.pages.map((page) => ({
-                  ...page,
-                  items: page.items.map(markRead),
-                })),
-              }
-            : data,
+      await changeStarts(
+        queryClient,
+        accountId,
+        listsKey(accountId),
+        threadListsKey(accountId),
       );
-      queryClient.setQueriesData<ThreadListData>(
-        { queryKey: threadLists },
-        (data) =>
-          data
-            ? {
-                ...data,
-                pages: data.pages.map((page) => ({
-                  ...page,
-                  items: page.items.map((thread) => ({
-                    ...thread,
-                    messages: thread.messages.map(markRead),
-                  })),
-                })),
-              }
-            : data,
+      const unread = cachedMailboxes(queryClient, accountId).find(
+        (mailbox) => mailbox.id === mailboxId,
+      )?.counts?.unread;
+      const changes = unreadIn(queryClient, accountId, mailboxId);
+      applyChanges(queryClient, accountId, changes);
+      // More of them may be unread than the lists have loaded.
+      patchMailbox(queryClient, accountId, mailboxId, (mailbox) =>
+        mailbox.counts
+          ? { ...mailbox, counts: { ...mailbox.counts, unread: 0 } }
+          : mailbox,
       );
-      queryClient.setQueryData<readonly Mailbox[]>(
-        queryKeys.mailboxes(accountId),
-        (mailboxes) =>
-          mailboxes?.map((mailbox) =>
-            mailbox.id === mailboxId && mailbox.counts
-              ? { ...mailbox, counts: { ...mailbox.counts, unread: 0 } }
-              : mailbox,
-          ),
-      );
-      return { snapshot };
+      return { changes, unread };
     },
-    onError: (_error, _variables, context) => {
-      for (const [key, data] of context?.snapshot ?? [])
-        queryClient.setQueryData(key, data);
+    onError: (_error, { accountId, mailboxId }, context) => {
+      if (!context) return;
+      rollBack(queryClient, accountId, context.changes);
+      const { unread } = context;
+      if (unread !== undefined)
+        patchMailbox(queryClient, accountId, mailboxId, (mailbox) =>
+          mailbox.counts
+            ? { ...mailbox, counts: { ...mailbox.counts, unread } }
+            : mailbox,
+        );
     },
     // Other lists and counts with the same messages catch up from the server.
-    onSettled: (_data, _error, { accountId }) =>
+    onSettled: (_data, error, { accountId }) =>
       Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.mailboxes(accountId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: ["acct", accountId, "messages"],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: ["acct", accountId, "threads"],
-        }),
+        queryClient.invalidateQueries({ queryKey: listsKey(accountId) }),
+        queryClient.invalidateQueries({ queryKey: threadListsKey(accountId) }),
+        changeEnds(queryClient, accountId, error !== null),
       ]),
   });
 }

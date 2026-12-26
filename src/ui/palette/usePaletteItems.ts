@@ -22,6 +22,7 @@ import {
   type Route,
 } from "../../state/router";
 import type { ThemeMode } from "../../state/theme";
+import { confirmEmpty } from "../actions/confirmEmpty";
 import { useMarkAllRead } from "../actions/useMarkAllRead";
 import { dayKey } from "../calendar/dates";
 import type { IconName } from "../common/Icon";
@@ -414,13 +415,9 @@ export function usePaletteItems(query: string): PaletteItem[] {
         icon: "trash",
         section: "actions",
         run: () => {
-          const a = t.actions;
-          store.getState().setConfirm({
-            title: a.emptyTitle(name),
-            message: a.emptyMessage(name),
-            confirmLabel: a.empty(name),
-            action: { kind: "empty", accountId, mailboxId: mailbox.id, name },
-          });
+          store
+            .getState()
+            .setConfirm(confirmEmpty(t, accountId, mailbox, boxes, name));
         },
       });
     }

@@ -136,6 +136,14 @@ function MoreMenu({
   // Focuses the first item, Esc closes, focus returns to ⋯ afterwards.
   useFocusTrap(menuRef, open, close);
 
+  // As high as there's room below ⋯; more entries scroll.
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!open || !menu) return;
+    const { top } = menu.getBoundingClientRect();
+    menu.style.setProperty("--menu-top", `${String(Math.round(top))}px`);
+  }, [open]);
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const entries = Array.from(
       menuRef.current?.querySelectorAll<HTMLElement>(
@@ -189,7 +197,7 @@ function MoreMenu({
             tabIndex={-1}
             data-own-keys=""
             onKeyDown={onKeyDown}
-            className="absolute top-full right-0 z-50 mt-1 min-w-56 rounded-lg border border-zinc-200 bg-white py-1 text-sm shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
+            className="absolute top-full right-0 z-50 mt-1 max-h-[calc(100dvh-var(--menu-top,0px)-0.5rem)] min-w-56 overflow-y-auto overscroll-contain rounded-lg border border-zinc-200 bg-white py-1 text-sm shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
           >
             {items.map((item, index) => (
               <Fragment key={item.id}>

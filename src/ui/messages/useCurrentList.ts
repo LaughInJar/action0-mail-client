@@ -171,8 +171,8 @@ export function useCurrentList() {
     [mailboxes],
   );
   const accountId = route?.accountId;
-  const threads = threadList.data;
-  const messages = messageList.data;
+  const threads = threadList.data?.items;
+  const messages = messageList.data?.items;
   const single = useMemo(
     () =>
       accountId === undefined
@@ -194,11 +194,11 @@ export function useCurrentList() {
           ]),
     [accountId, mailboxes, scope, isolating, conversations],
   );
+  const own = conversations ? threadList : messageList;
+  const perFolder = own.data?.perFolder;
   const list: ListQuery = unified
     ? merged.list
-    : conversations
-      ? threadList
-      : messageList;
+    : { ...own, ...(perFolder === undefined ? {} : { perFolder }) };
   // The Inbox (and All inboxes) show mail back from snooze first.
   const inInbox =
     !searchText &&

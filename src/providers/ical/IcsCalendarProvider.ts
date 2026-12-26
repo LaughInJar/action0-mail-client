@@ -12,6 +12,7 @@ import {
   readOnlyError,
 } from "../../core/calendar";
 import { MailError } from "../../core/errors";
+import { waitFor } from "../../lib/shared";
 import {
   expandEvents,
   loadIcal,
@@ -137,20 +138,20 @@ export class IcsCalendarProvider implements CalendarProvider {
     return Promise.reject(readOnlyError());
   }
 
-  /** The calendar file, downloaded at most once a minute. */
+  /** The calendar file, downloaded at most once a minute (for all who ask). */
   #text(signal: AbortSignal | undefined): Promise<string> {
     const now = this.#now();
     if (this.#download && now - this.#download.at < SHARE_MS)
-      return this.#download.text;
-    const text = this.#get(signal);
-    this.#download = { at: now, text };
-    text.catch(() => {
-      this.#download = undefined;
+      return waitFor(this.#download.text, signal);
+    const download = { at: now, text: this.#get() };
+    this.#download = download;
+    download.text.catch(() => {
+      if (this.#download === download) this.#download = undefined;
     });
-    return text;
+    return waitFor(download.text, signal);
   }
 
-  async #get(signal: AbortSignal | undefined): Promise<string> {
+  async #get(): Promise<string> {
     const url = icsUrl(this.#subscription.url);
     if (!url)
       throw new MailError("provider", "Not a web address.", {
@@ -163,10 +164,8 @@ export class IcsCalendarProvider implements CalendarProvider {
         credentials: "omit",
         referrerPolicy: "no-referrer",
         cache: "no-store",
-        ...(signal ? { signal } : {}),
       });
     } catch (cause) {
-      if (signal?.aborted) throw cause;
       // No answer at all: the server doesn't allow browser apps (CORS), or is unreachable.
       throw new MailError("network", `${url.host} can't be read from here.`, {
         cause,
