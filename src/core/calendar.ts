@@ -173,7 +173,23 @@ export interface WriteOptions {
    */
   readonly notify: boolean;
   readonly signal?: AbortSignal;
+  /**
+   * Called when the change went through, but mails about it didn't
+   * (providers that send them themselves: calendar servers that don't
+   * schedule). The change isn't rejected then.
+   */
+  readonly onUnsent?: (unsent: UnsentMail) => void;
 }
+
+/** Mails about a change that couldn't be sent, while the change was saved. */
+export interface UnsentMail {
+  readonly error: unknown;
+  /** Sends what's still missing; rejects if that fails again. */
+  readonly resend: () => Promise<void>;
+}
+
+/** How an answer is given. */
+export type RespondOptions = Pick<WriteOptions, "signal" | "onUnsent">;
 
 /** An existing event, read fresh for the editor. */
 export interface EditableEvent {
@@ -183,6 +199,12 @@ export interface EditableEvent {
   readonly videoCallFixed: boolean;
   /** The first occurrence of its series ("this and following" is everything). */
   readonly firstOccurrence: boolean;
+  /**
+   * How many reminders the editor can set, if it's fewer than the
+   * provider's {@link CalendarProvider.maxReminders}: it keeps others that
+   * count too (Google's by email).
+   */
+  readonly maxReminders?: number;
 }
 
 /**
@@ -258,7 +280,7 @@ export interface CalendarProvider {
   respond(
     event: CalendarEvent,
     response: Rsvp,
-    signal?: AbortSignal,
+    options?: RespondOptions,
   ): Promise<CalendarEvent>;
 
   /**
@@ -321,6 +343,17 @@ export interface CalendarProvider {
 export function readOnlyError(): MailError {
   return new MailError("unavailable", "These events can't be changed.", {
     reason: "calendarReadOnly",
+  });
+}
+
+/**
+ * No rule repeats on the days a series would move to ("every second
+ * Tuesday" of a month): changes with this in mind reject with it before
+ * anything is written.
+ */
+export function repeatFixedError(): MailError {
+  return new MailError("unavailable", "This repeat can't move by days.", {
+    reason: "repeatFixed",
   });
 }
 

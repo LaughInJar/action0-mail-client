@@ -22,6 +22,7 @@ import type {
   DateRange,
   IcsSubscription,
   Rsvp,
+  WriteOptions,
 } from "../core/calendar";
 import type { Message } from "../core/model";
 import type { AccountId } from "../core/ids";
@@ -252,6 +253,8 @@ export interface RespondVariables {
   readonly source: CalendarSource;
   readonly event: CalendarEvent;
   readonly response: Rsvp;
+  /** The answer was saved, but the organizer couldn't be told. */
+  readonly onUnsent?: WriteOptions["onUnsent"];
 }
 
 /** Sets an answer on every cached copy of the event (lists and invitation lookups). */
@@ -283,23 +286,21 @@ function patchEvent(
 export function useRespond() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ source, event, response }: RespondVariables) =>
-      source.provider.respond(event, response),
+    mutationFn: ({ source, event, response, onUnsent }: RespondVariables) =>
+      source.provider.respond(event, response, onUnsent ? { onUnsent } : {}),
     onMutate: async ({ source, event, response }) => {
       const resume = await pauseReloads(
         queryClient,
         queryKeys.calendarSource(source.key),
       );
-      const before = event.myResponse;
       patchEvent(queryClient, source, event, (cached) =>
         withAnswer(cached, response),
       );
-      return { before, resume };
+      return { resume };
     },
-    onError: (_error, { source, event }, context) => {
-      const before = context?.before;
+    onError: (_error, { source, event }) => {
       patchEvent(queryClient, source, event, (cached) =>
-        before === undefined ? cached : withAnswer(cached, before),
+        withAnswer(cached, event.myResponse),
       );
     },
     onSuccess: async (updated, { source, event }) => {
@@ -361,11 +362,13 @@ export function useAppliedReply(
   });
 }
 
+/** The event with your answer (`undefined`: none, not even an open one). */
 function withAnswer(
   event: CalendarEvent,
-  response: NonNullable<CalendarEvent["myResponse"]>,
+  response: CalendarEvent["myResponse"],
 ): CalendarEvent {
-  return { ...event, myResponse: response };
+  const { myResponse: _before, ...rest } = event;
+  return response === undefined ? rest : { ...rest, myResponse: response };
 }
 
 /** What a source can do right now. */

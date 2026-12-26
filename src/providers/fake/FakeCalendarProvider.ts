@@ -14,6 +14,7 @@ import {
   type EventTime,
   type ReminderSync,
   type Repeat,
+  type RespondOptions,
   type ResponseStatus,
   type Rsvp,
   type SeriesScope,
@@ -21,7 +22,12 @@ import {
 } from "../../core/calendar";
 import { MailError } from "../../core/errors";
 import type { EmailAddress } from "../../core/model";
-import { previousDay } from "../../core/recurrence";
+import {
+  dayAfter,
+  daysBetween,
+  moveLike,
+  previousDay,
+} from "../../core/recurrence";
 import { Emitter } from "../../lib/emitter";
 import { sleep } from "../../lib/sleep";
 
@@ -152,19 +158,6 @@ function onOtherDay(value: EventTime, from: string, to: string): EventTime {
   return { ...value, dateTime: time.toISOString() };
 }
 
-/** An event time moved by `ms` (all-day: by whole days). */
-function shifted(value: EventTime, ms: number): EventTime {
-  if ("date" in value) {
-    const day = parseLocal(value.date);
-    day.setDate(day.getDate() + Math.round(ms / DAY));
-    return { date: localDate(day) };
-  }
-  return {
-    ...value,
-    dateTime: new Date(Date.parse(value.dateTime) + ms).toISOString(),
-  };
-}
-
 const escapeHtml = (text: string) =>
   text.replace(
     /[&<>"]/g,
@@ -197,6 +190,8 @@ export class FakeCalendarProvider implements CalendarProvider {
   #created = 0;
   /** Set to make answers and changes fail (to exercise rollback). */
   failWrites = false;
+  /** Set to make mails to guests and organizers fail while changes go through. */
+  failMails = false;
   /** Every write, oldest first (for tests). */
   readonly writes: FakeCalendarWrite[] = [];
 
@@ -302,11 +297,12 @@ export class FakeCalendarProvider implements CalendarProvider {
   async respond(
     event: CalendarEvent,
     response: Rsvp,
-    signal?: AbortSignal,
+    options: RespondOptions = {},
   ): Promise<CalendarEvent> {
-    await this.#ready(signal);
+    await this.#ready(options.signal);
     this.#checkWrites();
     this.#responses.set(event.id, response);
+    this.#mail(options);
     return this.#withResponse(event, response);
   }
 
@@ -371,6 +367,7 @@ export class FakeCalendarProvider implements CalendarProvider {
     };
     this.#records.set(id, record);
     this.writes.push({ kind: "create", notify: options.notify });
+    if (options.notify) this.#mail(options);
     this.#emitter.emit();
     const event = this.#occurrence(record, dayOfTime(record.start));
     if (!event) throw new Error("A new event has its first occurrence.");
@@ -403,34 +400,20 @@ export class FakeCalendarProvider implements CalendarProvider {
       });
     } else if (!repeating || scope === "all" || first) {
       // Times move the whole series by as much as this occurrence moved.
-      const startShift =
-        changes.start === undefined
-          ? 0
-          : timeOf(changes.start) - timeOf(event.start);
-      const endShift =
-        changes.end === undefined ? 0 : timeOf(changes.end) - timeOf(event.end);
-      const allDay = changes.start !== undefined && "date" in changes.start;
-      const wasAllDay = "date" in record.start;
-      const moved =
-        allDay !== wasAllDay &&
-        changes.start !== undefined &&
-        changes.end !== undefined
-          ? {
-              start: onOtherDay(
-                changes.start,
-                dayOfTime(changes.start),
-                dayOfTime(record.start),
-              ),
-              end: onOtherDay(
-                changes.end,
-                dayOfTime(changes.start),
-                dayOfTime(record.start),
-              ),
-            }
-          : {
-              start: shifted(record.start, startShift),
-              end: shifted(record.end, endShift),
-            };
+      const moved = {
+        ...(changes.start
+          ? { start: moveLike(record.start, event.start, changes.start) }
+          : {}),
+        ...(changes.end
+          ? { end: moveLike(record.end, event.end, changes.end) }
+          : {}),
+        ...(changes.start
+          ? movedDays(
+              record,
+              daysBetween(dayOfTime(event.start), dayOfTime(changes.start)),
+            )
+          : {}),
+      };
       this.#records.set(record.id, {
         ...record,
         ...fields,
@@ -453,6 +436,9 @@ export class FakeCalendarProvider implements CalendarProvider {
         ...(own ?? {}),
         start: onOtherDay(record.start, dayOfTime(record.start), day),
         end: onOtherDay(record.end, dayOfTime(record.start), day),
+        ...(changes.start
+          ? movedDays(record, daysBetween(day, dayOfTime(changes.start)))
+          : {}),
         ...fields,
         id,
         uid: `${id}@demo.example`,
@@ -465,6 +451,7 @@ export class FakeCalendarProvider implements CalendarProvider {
       before.set(id, undefined);
     }
     this.writes.push({ kind: "update", scope, notify: options.notify });
+    if (options.notify) this.#mail(options);
     this.#emitter.emit();
     return { undo: this.#undoFor(before) };
   }
@@ -529,6 +516,19 @@ export class FakeCalendarProvider implements CalendarProvider {
       throw new MailError("unavailable", "Calendar access isn't allowed.", {
         reason: "calendarAccessNeeded",
       });
+  }
+
+  /** "Sends" mails about a change: nothing to see, unless they fail. */
+  #mail({ onUnsent }: Pick<WriteOptions, "onUnsent">) {
+    const send = () =>
+      this.failMails
+        ? Promise.reject(
+            new MailError("provider", "The demo server refused the mail.", {
+              reason: "demoRefused",
+            }),
+          )
+        : Promise.resolve();
+    send().catch((error: unknown) => onUnsent?.({ error, resend: send }));
   }
 
   #checkWrites() {
@@ -696,6 +696,39 @@ function repeatFields(
       ...(record.until ? { until: record.until } : {}),
     };
   return { repeat };
+}
+
+/** A series' weekdays and changed occurrences after it moved by `days`. */
+function movedDays(
+  record: FakeRecord,
+  days: number,
+): Partial<Pick<FakeRecord, "repeat" | "weekdays" | "until" | "exceptions">> {
+  if (days === 0 || !record.repeat) return {};
+  const exceptions = Object.fromEntries(
+    Object.entries(record.exceptions).map(([day, own]) => [
+      dayAfter(day, days),
+      own,
+    ]),
+  );
+  const { repeat } = record;
+  const named =
+    repeat.kind === "weekdays"
+      ? [1, 2, 3, 4, 5]
+      : repeat.kind === "custom"
+        ? record.weekdays
+        : undefined;
+  if (!named) return { exceptions };
+  const weekdays = named.map((day) => ((((day - 1 + days) % 7) + 7) % 7) + 1);
+  const until = repeat.kind === "custom" ? record.until : repeat.until;
+  const workdays = weekdays.length === 5 && weekdays.every((day) => day <= 5);
+  return workdays
+    ? { repeat: { kind: "weekdays", ...(until ? { until } : {}) }, exceptions }
+    : {
+        repeat: { kind: "custom" },
+        weekdays,
+        ...(until ? { until } : {}),
+        exceptions,
+      };
 }
 
 /** A series that ends the day before `day`. */

@@ -80,6 +80,8 @@ export type MailErrorReason =
   | "calendarReadOnly"
   | "eventGone"
   | "eventChanged"
+  | "repeatFixed"
+  | "calendarUnreadable"
   | "calendarLoginRefused"
   | "calendarServerMissing"
   | "noFilterServer"

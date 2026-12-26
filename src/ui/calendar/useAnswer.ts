@@ -1,10 +1,11 @@
 import { useCallback } from "react";
-import type { CalendarEvent, Rsvp } from "../../core/calendar";
+import type { CalendarEvent, Rsvp, UnsentMail } from "../../core/calendar";
 import { useRespond, type CalendarSource } from "../../data/calendar";
 import { useT } from "../../i18n/context";
 import { useUiStore } from "../../state/context";
 import { errorMessage } from "../common/errorMessage";
 import { titleOf } from "./format";
+import { showUnsentToast } from "./unsentToast";
 
 /**
  * Answers an invitation at once (optimistic) with a toast; when there was
@@ -29,7 +30,15 @@ export function useAnswer(): (
           tone: "error",
         });
       };
-      mutateAsync({ source, event, response: answer }).catch(showError);
+      const onUnsent = (unsent: UnsentMail) => {
+        showUnsentToast(store, t, unsent, {
+          message: t.calendar.answerNotSent,
+          sent: t.calendar.answerSent,
+        });
+      };
+      mutateAsync({ source, event, response: answer, onUnsent }).catch(
+        showError,
+      );
       store.getState().showToast({
         message: t.calendar.answered(answer, titleOf(event, t)),
         tone: "info",
@@ -40,6 +49,7 @@ export function useAnswer(): (
                   source,
                   event: { ...event, myResponse: answer },
                   response: before,
+                  onUnsent,
                 }).catch(showError);
               },
             }

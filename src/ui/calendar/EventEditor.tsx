@@ -20,6 +20,7 @@ import { RichTextEditor } from "../composer/RichTextEditor";
 import { parseDay } from "./dates";
 import {
   changesOf,
+  discardQuestion,
   draftOf,
   formKeyOf,
   type EditorMode,
@@ -35,6 +36,7 @@ import {
   TIMED_REMINDERS,
 } from "./reminderLabels";
 import { useEventActions } from "./useEventActions";
+import { useReopenEditor } from "./useReopenEditor";
 
 const calendarKey = ({ source, calendar }: WritableCalendar) =>
   `${source.key}|${calendar.id}`;
@@ -66,6 +68,11 @@ export function EventEditor({
     mode.kind === "edit" ? mode.placed : undefined,
   );
   const key = formKeyOf(mode);
+  // What's typed is kept, and measured against the event it started from.
+  const kept = useUi((state) =>
+    state.eventForm?.key === key ? state.eventForm : undefined,
+  );
+  const editable = kept?.base ?? loaded.data;
   const headingId = useId();
 
   const ownKey =
@@ -85,14 +92,14 @@ export function EventEditor({
             fallback.source.provider.maxReminders,
           ),
         )
-      : loaded.data
-        ? valuesOf(loaded.data.draft, ownKey)
+      : editable
+        ? valuesOf(editable.draft, ownKey)
         : undefined;
 
   let body: ReactNode;
   if (mode.kind === "new" && !fallback)
     body = <p className="p-4 text-sm">{c.noWritableCalendar}</p>;
-  else if (mode.kind === "edit" && loaded.error)
+  else if (mode.kind === "edit" && loaded.error && !editable)
     body = (
       <p role="alert" className="p-4 text-sm text-red-700 dark:text-red-400">
         {c.couldntLoadEvent(errorMessage(loaded.error, t))}
@@ -118,11 +125,11 @@ export function EventEditor({
       </div>
       {initial && form ? (
         <Form
-          key={key}
+          key={`${key}#${String(kept?.opening ?? 0)}`}
           formKey={key}
           mode={mode}
           initial={initial}
-          editable={loaded.data}
+          editable={editable}
           calendars={calendars}
           fallback={fallback}
           onClose={onClose}
@@ -163,6 +170,7 @@ function Form({
   const store = useUiStore();
   const ask = useAsk();
   const actions = useEventActions();
+  const reopen = useReopenEditor();
   const form = useUi((state) => state.eventForm);
   const spellcheck = useUi((state) => state.settings.spellcheck);
   const titleRef = useRef<HTMLInputElement>(null);
@@ -191,13 +199,21 @@ function Form({
   // ghost); a new suggested time from the route replaces the times.
   const from = mode.kind === "new" ? mode.from : "";
   const to = mode.kind === "new" ? mode.to : "";
+  const suggested = useRef(`${from}/${to}`);
   useEffect(() => {
     const current = store.getState().eventForm;
-    if (current?.key !== formKey)
-      store
-        .getState()
-        .setEventForm({ key: formKey, values: initial, dirty: false });
-    else if (mode.kind === "new")
+    const other = suggested.current !== `${from}/${to}`;
+    suggested.current = `${from}/${to}`;
+    if (current?.key !== formKey) {
+      // Another event's changes: the calendar asks about them first.
+      if (current?.dirty) return;
+      store.getState().setEventForm({
+        key: formKey,
+        values: initial,
+        dirty: false,
+        ...(editable ? { base: editable } : {}),
+      });
+    } else if (mode.kind === "new" && other)
       store.getState().setEventForm({
         ...current,
         values: {
@@ -219,7 +235,9 @@ function Form({
 
   const update = (patch: Partial<EventFormValues>) => {
     store.getState().setEventForm({
-      key: formKey,
+      ...(form?.key === formKey
+        ? form
+        : { key: formKey, ...(editable ? { base: editable } : {}) }),
       values: { ...values, ...patch },
       dirty: true,
     });
@@ -230,6 +248,8 @@ function Form({
     fallback;
   const calendar = placed?.calendar ?? chosen?.calendar;
   const source = placed?.source ?? chosen?.source;
+  const maxReminders =
+    editable?.maxReminders ?? source?.provider.maxReminders ?? 0;
   const invalid = endsBeforeStart(values);
   const videoCall = calendar?.videoCall;
   const videoFixed = editable?.videoCallFixed === true && values.videoCall;
@@ -250,7 +270,12 @@ function Form({
       if (mode.kind === "new") {
         if (!chosen) return;
         const draft = draftOf(values, chosen.calendar.id);
-        if (!(await actions.create(chosen.source, draft))) return;
+        const created = await actions.create(chosen.source, draft, {
+          reopen: (why) => {
+            void reopen({ mode, values }, why);
+          },
+        });
+        if (!created) return;
         store
           .getState()
           .updateSettings({ lastEventCalendar: calendarKey(chosen) });
@@ -267,6 +292,9 @@ function Form({
       }
       const ok = await actions.update(mode.placed, changes, {
         firstOccurrence: editable.firstOccurrence,
+        reopen: (why) => {
+          void reopen({ mode, values, base: editable }, why);
+        },
       });
       if (ok) finish();
     } finally {
@@ -276,13 +304,7 @@ function Form({
 
   const cancel = async () => {
     if (dirty) {
-      const answer = await ask({
-        title: c.discardTitle,
-        message: c.discardMessage,
-        cancelLabel: c.keepEditing,
-        options: [{ value: "discard", label: c.discard, tone: "danger" }],
-      });
-      if (answer === null) return;
+      if ((await ask(discardQuestion(t))) === null) return;
     }
     finish();
   };
@@ -404,7 +426,7 @@ function Form({
                 const allDay = event.target.checked;
                 // A timed event's default reminders don't fit all day.
                 const defaults = (calendar?.defaultReminders ?? [])
-                  .slice(0, source?.provider.maxReminders ?? 0)
+                  .slice(0, maxReminders)
                   .join();
                 update({
                   allDay,
@@ -416,7 +438,7 @@ function Form({
                       ? {
                           reminders: (calendar?.defaultReminders ?? []).slice(
                             0,
-                            source?.provider.maxReminders ?? 0,
+                            maxReminders,
                           ),
                         }
                       : {}),
@@ -570,7 +592,7 @@ function Form({
           )}
         </Row>
 
-        {(source?.provider.maxReminders ?? 0) > 0 && (
+        {maxReminders > 0 && (
           <Row icon="bell">
             {values.reminders.length === 0 && (
               <p className="py-1.5 text-zinc-500">{c.reminders.none}</p>
@@ -609,7 +631,7 @@ function Form({
                 </div>
               );
             })}
-            {values.reminders.length < (source?.provider.maxReminders ?? 0) && (
+            {values.reminders.length < maxReminders && (
               <button
                 type="button"
                 onClick={() => {

@@ -1,9 +1,20 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { IcsSubscription } from "../core/calendar";
+import { MailError } from "../core/errors";
 import type { FakeCalendarProvider } from "../providers/fake/FakeCalendarProvider";
 import { IcsCalendarProvider } from "../providers/ical/IcsCalendarProvider";
-import { demoHash, renderApp } from "../test/renderApp";
+import {
+  createDemoCalendar,
+  DEMO_INVITATION_UID,
+} from "../providers/fake/demoCalendar";
+import { demoHash, renderApp, TEST_NOW } from "../test/renderApp";
 
 vi.setConfig({ testTimeout: 15_000 });
 
@@ -86,6 +97,8 @@ describe("the calendar", () => {
     expect(
       await screen.findByRole("heading", { level: 2, name: "October 2026" }),
     ).toBeInTheDocument();
+    // Start times say which half of the day.
+    expect(await chip(/^Lunch with Sophie/)).toHaveTextContent("12:30 PM");
     await user.keyboard("a");
     await waitFor(() => {
       expect(window.location.hash).toBe("#/calendar/agenda/2026-10-22");
@@ -163,6 +176,39 @@ const ICS = [
   "END:VEVENT",
   "END:VCALENDAR",
 ].join("\r\n");
+
+describe("invitations over several days", () => {
+  it("look for clashes on all of their days", async () => {
+    const demo = createDemoCalendar(TEST_NOW);
+    renderApp({
+      hash: demoHash("inbox", "invite-design"),
+      calendar: () => ({
+        ...demo,
+        events: [
+          ...demo.events.filter(({ uid }) => uid !== DEMO_INVITATION_UID),
+          {
+            key: "retreat",
+            calendarId: demo.calendars[0]!.id,
+            title: "Retreat",
+            day: 3,
+            days: 3,
+            invited: "needsAction",
+            uid: DEMO_INVITATION_UID,
+          },
+          {
+            key: "concert",
+            calendarId: demo.calendars[0]!.id,
+            title: "Concert",
+            day: 5,
+            start: "19:00",
+            end: "21:00",
+          },
+        ],
+      }),
+    });
+    expect(await screen.findByText(/^Clashes with: .*Concert/)).toBeVisible();
+  });
+});
 
 describe("calendars by address", () => {
   const factory = (fetcher: typeof fetch) => (subscription: IcsSubscription) =>
@@ -520,5 +566,309 @@ describe("creating and editing events", () => {
     expect(
       screen.queryByRole("region", { name: "Edit event" }),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("when saving an event fails", () => {
+  const calendarOf = (services: ReturnType<typeof renderApp>["services"]) =>
+    services.registry.list()[0]?.calendar as FakeCalendarProvider;
+  const failed = "Couldn’t save the event: The demo server refused the change.";
+
+  it("offers to open the editor again, with everything that was typed", async () => {
+    const { user, services } = renderApp({ hash: WEEK });
+    await chip(/^Design review/);
+    calendarOf(services).failWrites = true;
+    await user.keyboard("c");
+    const form = await editor("New event");
+    await user.keyboard("Dentist");
+    await user.type(within(form).getByLabelText("Location"), "Ringstraße 1");
+    fireEvent.change(within(form).getByLabelText("Start time"), {
+      target: { value: "16:00" },
+    });
+    await user.click(within(form).getByRole("button", { name: "Save" }));
+    expect(await toastText(failed)).toBeInTheDocument();
+
+    // Another toast comes and goes; the failed event isn't forgotten.
+    act(() => {
+      services.uiStore.getState().showToast({ message: "Hi", tone: "info" });
+    });
+    expect(await toastText("Hi")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(await toastText(failed)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Open again" }));
+    const again = await editor("New event");
+    expect(within(again).getByDisplayValue("Dentist")).toBeInTheDocument();
+    expect(within(again).getByLabelText("Location")).toHaveValue(
+      "Ringstraße 1",
+    );
+    expect(within(again).getByLabelText("Start time")).toHaveValue("16:00");
+    expect(within(again).getByLabelText("End time")).toHaveValue("17:00");
+    // It isn't saved: leaving asks.
+    await user.click(within(again).getByRole("button", { name: "Cancel" }));
+    const ask = await screen.findByRole("alertdialog", {
+      name: "Discard changes?",
+    });
+    await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
+
+    calendarOf(services).failWrites = false;
+    await user.click(within(again).getByRole("button", { name: "Save" }));
+    expect(await toastText("Created “Dentist”")).toBeInTheDocument();
+    expect(await chip(/^Dentist, 4:00/)).toBeInTheDocument();
+  });
+
+  it("brings an edited event back, and one that's gone as a new event", async () => {
+    const { user, services } = renderApp({ hash: WEEK });
+    const calendar = calendarOf(services);
+    await user.click(await chip(/^Lunch with Sophie/));
+    await user.keyboard("e");
+    const form = await editor("Edit event");
+    const title = await within(form).findByDisplayValue("Lunch with Sophie");
+    await user.clear(title);
+    await user.type(title, "Lunch with Sophie and Tom");
+    calendar.failWrites = true;
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(await toastText(failed)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Open again" }));
+    const again = await editor("Edit event");
+    expect(
+      within(again).getByDisplayValue("Lunch with Sophie and Tom"),
+    ).toBeInTheDocument();
+
+    // Meanwhile somebody else deletes it.
+    calendar.failWrites = false;
+    const update = vi
+      .spyOn(calendar, "updateEvent")
+      .mockRejectedValue(new MailError("not-found", "Gone."));
+    await user.click(within(again).getByRole("button", { name: "Save" }));
+    await user.click(await screen.findByRole("button", { name: "Open again" }));
+    const fresh = await editor("New event");
+    expect(
+      within(fresh).getByDisplayValue("Lunch with Sophie and Tom"),
+    ).toBeInTheDocument();
+    expect(within(fresh).getByLabelText("Calendar")).toHaveDisplayValue(
+      "Personal",
+    );
+    await user.click(within(fresh).getByRole("button", { name: "Save" }));
+    expect(
+      await toastText("Created “Lunch with Sophie and Tom”"),
+    ).toBeInTheDocument();
+    expect(update).toHaveBeenCalledOnce();
+  });
+
+  it("only changes what was changed, not what somebody else did meanwhile", async () => {
+    const { user, services } = renderApp({ hash: WEEK });
+    const calendar = calendarOf(services);
+    const update = vi.spyOn(calendar, "updateEvent");
+    await user.click(await chip(/^Lunch with Sophie/));
+    await user.keyboard("e");
+    const form = await editor("Edit event");
+    const title = await within(form).findByDisplayValue("Lunch with Sophie");
+    // The event is read again while it's being edited (another window had focus).
+    const loaded = calendar.loadForEdit.bind(calendar);
+    const load = vi
+      .spyOn(calendar, "loadForEdit")
+      .mockImplementation(async (event) => {
+        const editable = await loaded(event);
+        return {
+          ...editable,
+          draft: { ...editable.draft, location: "Café Sperl" },
+        };
+      });
+    await act(() => services.queryClient.invalidateQueries());
+    expect(load).toHaveBeenCalled();
+    await user.type(title, "!");
+    await user.click(within(form).getByRole("button", { name: "Save" }));
+    expect(await toastText("Saved “Lunch with Sophie!”")).toBeInTheDocument();
+    expect(update.mock.calls[0]?.[1]).toEqual({ title: "Lunch with Sophie!" });
+  });
+
+  it("just says so when a dragged event can't be moved", async () => {
+    layOutWeek();
+    const { services } = renderApp({ hash: WEEK });
+    const lunch = await chip(/^Lunch with Sophie/);
+    calendarOf(services).failWrites = true;
+    pointer("Down", lunch, at(3, 12.75));
+    pointer("Move", window, at(3, 14.75));
+    pointer("Up", window, at(3, 14.75));
+    fireEvent.click(lunch);
+    expect(await toastText(failed)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Open again" }),
+    ).not.toBeInTheDocument();
+    expect(await chip(/^Lunch with Sophie, 12:30/)).toBeInTheDocument();
+  });
+
+  it("puts an open answer back when answering fails", async () => {
+    const { user, services } = renderApp({ hash: WEEK });
+    await user.click(await chip(/^Design review/));
+    const event = await details("Design review");
+    calendarOf(services).failWrites = true;
+    await user.click(within(going(event)).getByRole("button", { name: "Yes" }));
+    expect(await toastText(/^Couldn’t send your answer/)).toBeInTheDocument();
+    expect(
+      within(going(event)).queryByRole("button", { pressed: true }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says when the guests couldn't be told, and tries again", async () => {
+    const { user, services } = renderApp({ hash: WEEK });
+    const [standup] = await screen.findAllByRole("button", {
+      name: /^Stand-up/,
+    });
+    const calendar = calendarOf(services);
+    calendar.failMails = true;
+    await user.click(standup ?? document.body);
+    await user.keyboard("e");
+    const form = await editor("Edit event");
+    const title = await within(form).findByDisplayValue("Stand-up");
+    await user.type(title, " (short)");
+    await user.click(within(form).getByRole("button", { name: "Save" }));
+    await user.click(await screen.findByRole("button", { name: "This event" }));
+    await user.click(await screen.findByRole("button", { name: "Send" }));
+    const text =
+      "Saved, but the guests weren’t told: The demo server refused the change.";
+    expect(await toastText(text)).toBeInTheDocument();
+    // The change itself stays.
+    expect(await chip(/^Stand-up \(short\)/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Send again" }));
+    expect(await toastText(text)).toBeInTheDocument();
+    calendar.failMails = false;
+    await user.click(screen.getByRole("button", { name: "Send again" }));
+    expect(await toastText("The guests have been told")).toBeInTheDocument();
+  });
+});
+
+describe("moving between events", () => {
+  it("goes back to the calendar from an event that replaced another", async () => {
+    const { user } = renderApp({ hash: WEEK });
+    await user.click(await chip(/^Team meeting/));
+    await details("Team meeting");
+    await user.click(await chip(/^Lunch with Sophie/));
+    const lunch = await details("Lunch with Sophie");
+    await user.click(within(lunch).getByRole("button", { name: "Close" }));
+    await waitFor(() => {
+      expect(window.location.hash).toBe(WEEK);
+    });
+
+    // Also from the editor, which is on top of its event's details.
+    await user.click(await chip(/^Lunch with Sophie/));
+    await user.keyboard("e");
+    await editor("Edit event");
+    await user.click(await chip(/^Team meeting/));
+    const team = await details("Team meeting");
+    await user.click(within(team).getByRole("button", { name: "Close" }));
+    await waitFor(() => {
+      expect(window.location.hash).toBe(WEEK);
+    });
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+  });
+
+  it("asks before another event takes an edited one's place", async () => {
+    const { user } = renderApp({ hash: WEEK });
+    await user.click(await chip(/^Lunch with Sophie/));
+    await user.keyboard("e");
+    const form = await editor("Edit event");
+    await user.type(
+      await within(form).findByDisplayValue("Lunch with Sophie"),
+      "!",
+    );
+    // A new event from the menu column's button: first the question.
+    const start = async () => {
+      await user.click(
+        screen.getAllByRole("button", { name: /^New event/ })[0] ??
+          document.body,
+      );
+      return await screen.findByRole("alertdialog", {
+        name: "Discard changes?",
+      });
+    };
+    await user.click(
+      within(await start()).getByRole("button", { name: "Keep editing" }),
+    );
+    expect(
+      within(form).getByDisplayValue("Lunch with Sophie!"),
+    ).toBeInTheDocument();
+    await user.click(
+      within(await start()).getByRole("button", { name: "Discard" }),
+    );
+    const fresh = await editor("New event");
+    expect(within(fresh).getByLabelText("Title")).toHaveValue("");
+    expect(within(fresh).getByLabelText("Start time")).toHaveValue("09:00");
+  });
+
+  it("keeps the times that were typed when Back asks", async () => {
+    const { user } = renderApp({ hash: WEEK });
+    await chip(/^Design review/);
+    await user.keyboard("c");
+    const form = await editor("New event");
+    fireEvent.change(within(form).getByLabelText("Start time"), {
+      target: { value: "16:00" },
+    });
+    window.history.back();
+    const ask = await screen.findByRole("alertdialog", {
+      name: "Discard changes?",
+    });
+    await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
+    expect(
+      within(await editor("New event")).getByLabelText("Start time"),
+    ).toHaveValue("16:00");
+  });
+
+  it("moves every weekday of a dragged series along at once", async () => {
+    layOutWeek();
+    const { user, services } = renderApp({ hash: WEEK });
+    const [monday] = await screen.findAllByRole("button", {
+      name: /^Stand-up/,
+    });
+    // Monday 9:30 to Tuesday 9:30.
+    pointer("Down", monday ?? document.body, at(1, 9.55));
+    pointer("Move", window, at(2, 9.55));
+    pointer("Up", window, at(2, 9.55));
+    fireEvent.click(monday ?? document.body);
+    await user.click(await screen.findByRole("button", { name: "All events" }));
+    await user.click(await screen.findByRole("button", { name: "Don’t send" }));
+    expect(await toastText("Moved “Stand-up”")).toBeInTheDocument();
+    const days = () =>
+      screen.getAllByRole("button", { name: /^Stand-up/ }).map((element) => {
+        const column = element.closest("[class*='border-l ']");
+        return Array.from(column?.parentElement?.children ?? []).indexOf(
+          column!,
+        );
+      });
+    await waitFor(() => {
+      expect(days()).toEqual([3, 4, 5, 6, 7]);
+    });
+    await waitFor(() => {
+      expect(
+        (services.registry.list()[0]?.calendar as FakeCalendarProvider).writes,
+      ).toHaveLength(1);
+    });
+    // Still so once the calendar has reloaded.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(days()).toEqual([3, 4, 5, 6, 7]);
+  });
+
+  it("stays reachable by keyboard after leafing in the small month", async () => {
+    const { user } = renderApp({ hash: WEEK });
+    await chip(/^Design review/);
+    for (let i = 0; i < 2; i++)
+      await user.click(screen.getByRole("button", { name: "Next month" }));
+    const grid = screen.getByRole("grid", { name: "Choose a date" });
+    const reachable = within(grid)
+      .getAllByRole("button")
+      .filter((day) => day.tabIndex === 0);
+    expect(reachable.map((day) => day.getAttribute("aria-label"))).toEqual([
+      "Tuesday, December 1, 2026",
+    ]);
+    reachable[0]?.focus();
+    await user.keyboard("{ArrowRight}");
+    await waitFor(() => {
+      expect(
+        within(grid).getByRole("button", {
+          name: "Wednesday, December 2, 2026",
+        }),
+      ).toHaveFocus();
+    });
   });
 });

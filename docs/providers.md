@@ -72,16 +72,16 @@ Without a token it returns just a starting token. Each `MailChange` is `added` o
 
 `CalendarProvider` (`src/core/calendar.ts`) is the calendars of one source: an account, or an iCal subscription. The same rules apply (no caching, `MailError` on failure), with one exception: `requestAccess()` opens UI (a consent popup) and must be called from a click.
 
-| Member                                                     | Meaning                                                                              |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `canRespond`, `canEdit`                                    | Invitations can be answered; events can be created, changed and deleted              |
-| `guestNotices`                                             | `ask` (guests hear about changes only when `WriteOptions.notify` is set) or `always` |
-| `maxReminders`                                             | How many reminders an event can have (0: none can be set)                            |
-| `reminderSync?`                                            | The provider keeps reminders and their snoozes itself: `list`, `dismiss`, `snooze`   |
-| `access`, `requestAccess`, `subscribe`                     | Calendar access (`granted` or `missing`), asking for it, and change notifications    |
-| `listCalendars`, `listEvents`                              | Calendars, and occurrences in a `DateRange` with repeating events expanded           |
-| `respond`, `findInvitation`                                | Answering an invitation; the event an invitation mail is about (by UID)              |
-| `loadForEdit`, `createEvent`, `updateEvent`, `deleteEvent` | Editing; every write resolves to an `EventChange` with an `undo`                     |
+| Member                                                     | Meaning                                                                                                                                                         |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `canRespond`, `canEdit`                                    | Invitations can be answered; events can be created, changed and deleted                                                                                         |
+| `guestNotices`                                             | `ask` (guests hear about changes only when `WriteOptions.notify` is set) or `always`                                                                            |
+| `maxReminders`                                             | How many reminders an event can have (0: none can be set)                                                                                                       |
+| `reminderSync?`                                            | The provider keeps reminders and their snoozes itself: `list`, `dismiss`, `snooze`                                                                              |
+| `access`, `requestAccess`, `subscribe`                     | Calendar access (`granted` or `missing`), asking for it, and change notifications                                                                               |
+| `listCalendars`, `listEvents`                              | Calendars, and occurrences in a `DateRange` with repeating events expanded                                                                                      |
+| `respond`, `findInvitation`                                | Answering an invitation; the event an invitation mail is about (by UID)                                                                                         |
+| `loadForEdit`, `createEvent`, `updateEvent`, `deleteEvent` | Editing; every write resolves to an `EventChange` with an `undo`; `WriteOptions.onUnsent` hears about mails that couldn't be sent although the change was saved |
 
 The calendar model itself is described in [Calendar model](domain-model.md#calendar-model).
 
@@ -507,8 +507,8 @@ The CalDAV provider has its own document: [caldav.md](caldav.md).
 
 - **Calendars:** `calendarList` entries the user can at least read. A calendar is shown by default if it is the primary one or selected in Google Calendar, read-only for the `reader` role, and offers Google Meet if its conference properties allow it.
 - **Events:** `events.list` with `singleEvents=true`, so Google expands repeating events; cancelled ones are left out. Event ids are unique per calendar only, so the adapter's `EventId` is `<encoded calendar id>/<event id>`. Descriptions are HTML, the meeting link comes from the conference data or `hangoutLink`.
-- **Reminders:** only on-screen (`popup`) ones count. An event that uses the calendar's defaults gets the defaults from the event list's answer. Writing reminders keeps the event's email reminders.
-- **Writes** carry `sendUpdates=all` or `none` (from `WriteOptions.notify`) and `conferenceDataVersion=1`. New events get an id chosen by the client, so a repeated request can't create two (a 409 means an earlier attempt worked). Series are changed through their master event with RRULE lines (`src/core/recurrence.ts`); "this and following" ends the old series and inserts a new one, counting earlier occurrences (`instances`) when the rule has a `COUNT`.
+- **Reminders:** only on-screen (`popup`) ones count. An event that uses the calendar's defaults gets the defaults from the event list's answer. Writing reminders keeps the event's email reminders (its own, or the calendar's default ones); they count towards Google's limit of five, so `loadForEdit` gives the event's own `maxReminders`.
+- **Writes** carry `sendUpdates=all` or `none` (from `WriteOptions.notify`) and `conferenceDataVersion=1`. New events get an id chosen by the client, so a repeated request can't create two (a 409 means an earlier attempt worked). Series are changed through their master event with RRULE lines (`src/core/recurrence.ts`); "this and following" inserts a new series and then ends the old one, counting earlier occurrences (`instances`) when the rule has a `COUNT`; if the second step fails, the new series is deleted again (`splitSeries`). Google merges a `PATCH` into what it has, so switching between all-day and timed clears the other kind of time with `null`.
 - **Undo:** changes patch the old values back. A deleted event is restored by setting its status back to `confirmed` (Google keeps deleted events as cancelled for a while), or recreated as a copy if that fails.
 - **Answers:** `respond` sets your attendee status with `sendUpdates=all`. `findInvitation` searches the primary calendar by `iCalUID`.
 
@@ -518,8 +518,8 @@ The CalDAV provider has its own document: [caldav.md](caldav.md).
 
 - **Time zones:** events are read with `Prefer: outlook.timezone="UTC"` and converted to instants; all-day events become dates. Graph names zones the Windows way, so `zones.ts` translates: `ianaZone` maps Graph's `originalStartTimeZone` to IANA, `windowsZone` maps an IANA zone to the Windows name Graph accepts (zones CLDR doesn't list get the Windows zone with the same offsets all year, else "UTC"), and `usableZone` falls back to the browser's zone. The table comes from CLDR's `windowsZones.xml` (`windowsZones.ts`, Unicode License) and is loaded on first use (`loadZones`), outside the main bundle. Writes send the wall-clock time and the Windows zone name.
 - **Calendars:** `me/calendars`; every calendar is shown by default, read-only when `canEdit` is false, and offers Teams when `teamsForBusiness` is allowed. New events default to a 15-minute reminder.
-- **Events:** `calendarView` per calendar, which expands series. Cancelled events are left out.
-- **Recurrence:** Graph's `patternedRecurrence` has its own converters (`src/providers/microsoft/recurrence.ts`: `repeatOfGraph`, `graphRecurrence`, `retimeGraph`, `splitGraph`), used the same way as the RRULE ones.
+- **Events:** `calendarView` per calendar, which expands series. Cancelled events are left out; `showAs` tells tentative ones.
+- **Recurrence:** Graph's `patternedRecurrence` has its own converters (`src/providers/microsoft/recurrence.ts`: `repeatOfGraph`, `graphRecurrence`, `retimeGraph`, `splitGraph`), used the same way as the RRULE ones; `plannedBefore` counts what a numbered series had planned before a day, deleted occurrences included.
 - **Writes:** new events carry a `transactionId`, so Graph ignores a repeated request. Teams meetings (`isOnlineMeeting`) can't be taken off again (`videoCallFixed`), and Outlook's join text in their description stays out of the editor (`splitMeetingText`). Graph always notifies guests. Deleted events can't be brought back, so undo creates a copy (an occurrence comes back as an event of its own).
 - **Reminders:** one per event (`isReminderOn`, `reminderMinutesBeforeStart`). `reminderSync` lists due reminders from `reminderView` and dismisses and snoozes through `dismissReminder` and `snoozeReminder`, so the state is shared with Outlook on every device.
 - **Answers:** `respond` posts `accept`, `tentativelyAccept` or `decline` with `sendResponse: true`. `findInvitation` searches `me/events` by `iCalUId`.
@@ -612,7 +612,7 @@ Its data can turn on `editSenders` (addresses managed in action0, as for IMAP an
 
 ### `FakeCalendarProvider`
 
-`FakeCalendarProvider` (`src/providers/fake/FakeCalendarProvider.ts`) builds events from templates placed relative to "now" (weekdays of a repeating event, or a day offset from this week's Monday). It supports answers, editing with series scopes and undo. Options: `access` (start as `missing` to test "Allow calendar"), `guestNotices` (`ask` like Google or `always` like Microsoft), `syncedReminders` (one reminder per event with an Outlook-like `reminderSync`; otherwise up to 5). Tests can set `failWrites` and read every write from `writes`.
+`FakeCalendarProvider` (`src/providers/fake/FakeCalendarProvider.ts`) builds events from templates placed relative to "now" (weekdays of a repeating event, or a day offset from this week's Monday). It supports answers, editing with series scopes and undo. Options: `access` (start as `missing` to test "Allow calendar"), `guestNotices` (`ask` like Google or `always` like Microsoft), `syncedReminders` (one reminder per event with an Outlook-like `reminderSync`; otherwise up to 5). Tests can set `failWrites` (changes fail) and `failMails` (changes go through, their mails don't: `onUnsent`), and read every write from `writes`.
 
 ### `FakeContactsProvider`
 

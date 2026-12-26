@@ -141,6 +141,12 @@ export function isoWeek(date: Date): number {
   return Math.floor(days / 7) + 1;
 }
 
+/** Minutes since midnight on the local clock. */
+export function clockMinutes(time: number): number {
+  const local = new Date(time);
+  return local.getHours() * 60 + local.getMinutes();
+}
+
 /** Start and end of an event in epoch ms. */
 export function spanOf(event: CalendarEvent): {
   readonly start: number;

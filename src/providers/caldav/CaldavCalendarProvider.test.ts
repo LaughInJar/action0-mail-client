@@ -3,6 +3,7 @@ import {
   asCalendarId,
   type CalendarEvent,
   type EventDraft,
+  type UnsentMail,
 } from "../../core/calendar";
 import { isMailError } from "../../core/errors";
 import type { CalendarMail } from "../../core/provider";
@@ -36,7 +37,12 @@ const texts: ItipTexts = {
 
 async function setup(
   options: FakeDavOptions = {},
-  extra: { mailer?: boolean; now?: () => number } = {},
+  extra: {
+    mailer?: boolean;
+    now?: () => number;
+    /** Sending fails while this says so. */
+    mailFails?: () => boolean;
+  } = {},
 ) {
   const server = fakeDavServer({ connected: [KEY], ...options });
   const servers = createCalendarServers(server.bridge);
@@ -54,6 +60,8 @@ async function setup(
       extra.mailer === false || address.toLowerCase() !== "me@example.com"
         ? undefined
         : (mail) => {
+            if (extra.mailFails?.())
+              return Promise.reject(new Error("The mail server said no."));
             mails.push(mail);
             return Promise.resolve();
           },
@@ -420,6 +428,297 @@ describe("CaldavCalendarProvider", () => {
     expect(mails).toHaveLength(1);
     expect(mails[0]?.calendar.ics).toContain("PARTSTAT=ACCEPTED");
     expect(mails[0]?.calendar.ics).not.toContain("X-ACTION0");
+  });
+
+  describe("series", () => {
+    const events = async (provider: CaldavCalendarProvider) =>
+      (await provider.listEvents([PERSONAL], OCTOBER)).map((event) => [
+        event.title,
+        "dateTime" in event.start && event.start.dateTime,
+        "dateTime" in event.end && event.end.dateTime,
+      ]);
+
+    it("keep the length of events given as a duration", async () => {
+      const { provider, server } = await setup({
+        objects: {
+          personal: {
+            "team.ics": weekly
+              .replace("UID:standup", "UID:team")
+              .replace("DTEND:20261005T073000Z", "DURATION:PT30M"),
+          },
+        },
+      });
+      await provider.listCalendars();
+      const third = (await provider.listEvents([PERSONAL], OCTOBER))[2]!;
+      // The third one an hour later and a quarter of an hour longer.
+      await provider.updateEvent(
+        third,
+        {
+          start: { dateTime: "2026-10-19T08:00:00.000Z", timeZone: "UTC" },
+          end: { dateTime: "2026-10-19T08:45:00.000Z", timeZone: "UTC" },
+        },
+        "all",
+        { notify: false },
+      );
+      expect((await events(provider)).slice(0, 2)).toEqual([
+        ["Standup", "2026-10-05T08:00:00.000Z", "2026-10-05T08:45:00.000Z"],
+        ["Standup", "2026-10-12T08:00:00.000Z", "2026-10-12T08:45:00.000Z"],
+      ]);
+      expect(server.text("personal", "team.ics")).not.toContain("DURATION");
+    });
+
+    it("count deleted occurrences when they're split", async () => {
+      const { provider, server } = await setup({
+        objects: { personal: { "standup.ics": weekly } },
+      });
+      await provider.listCalendars();
+      const [, second] = await provider.listEvents([PERSONAL], OCTOBER);
+      await provider.deleteEvent(second!, "this", { notify: false });
+      const [, third] = await provider.listEvents([PERSONAL], OCTOBER);
+      await provider.updateEvent(third!, { title: "Daily" }, "following", {
+        notify: false,
+      });
+      // Four planned, two of them (one deleted) before the split.
+      const [file] = Object.keys(server.files("personal")).filter(
+        (name) => name !== "standup.ics",
+      );
+      expect(server.text("personal", file!)).toContain("COUNT=2");
+      expect((await events(provider)).map(([title]) => title)).toEqual([
+        "Standup",
+        "Daily",
+        "Daily",
+      ]);
+    });
+
+    it("lose nothing when the second step of a split fails", async () => {
+      const { provider, server } = await setup({
+        objects: { personal: { "standup.ics": weekly } },
+      });
+      await provider.listCalendars();
+      const [, , third] = await provider.listEvents([PERSONAL], OCTOBER);
+      server.intercept((request) =>
+        request.method === "PUT" && request.url.endsWith("standup.ics")
+          ? { status: 507, headers: {}, body: "" }
+          : undefined,
+      );
+      await expect(
+        provider.updateEvent(third!, { title: "Daily" }, "following", {
+          notify: false,
+        }),
+      ).rejects.toMatchObject({ status: 507 });
+      expect(server.files("personal")).toEqual({ "standup.ics": weekly });
+      expect((await events(provider)).map(([title]) => title)).toEqual(
+        Array(4).fill("Standup"),
+      );
+    });
+
+    it("say when their repeat can't move to another day", async () => {
+      const monthly = icsEvent({
+        uid: "board",
+        start: "20261013T070000Z",
+        end: "20261013T080000Z",
+        summary: "Board",
+        extra: ["RRULE:FREQ=MONTHLY;BYDAY=2TU"],
+      });
+      const { provider, server } = await setup({
+        objects: { personal: { "board.ics": monthly } },
+      });
+      await provider.listCalendars();
+      const [board] = await provider.listEvents([PERSONAL], OCTOBER);
+      await expect(
+        provider.updateEvent(
+          board!,
+          {
+            start: { dateTime: "2026-10-14T07:00:00.000Z", timeZone: "UTC" },
+            end: { dateTime: "2026-10-14T08:00:00.000Z", timeZone: "UTC" },
+          },
+          "all",
+          { notify: false },
+        ),
+      ).rejects.toMatchObject({ reason: "repeatFixed" });
+      expect(server.files("personal")).toEqual({ "board.ics": monthly });
+    });
+  });
+
+  describe("mails to guests", () => {
+    const ANNA = "anna@example.org";
+    const team = icsEvent({
+      uid: "team",
+      start: "20261005T070000Z",
+      end: "20261005T073000Z",
+      summary: "Team",
+      extra: [
+        "RRULE:FREQ=WEEKLY;COUNT=4",
+        "SEQUENCE:2",
+        "ORGANIZER:mailto:me@example.com",
+        `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${ANNA}`,
+      ],
+    });
+    const start = async (mailFails?: () => boolean) => {
+      const made = await setup(
+        { objects: { personal: { "team.ics": team } } },
+        mailFails ? { mailFails } : {},
+      );
+      await made.provider.listCalendars();
+      const events = await made.provider.listEvents([PERSONAL], OCTOBER);
+      return { ...made, events };
+    };
+    const sequenceOf = (text: string | undefined) =>
+      Math.max(
+        ...[...(text ?? "").matchAll(/SEQUENCE:(\d+)/g)].map((m) =>
+          Number(m[1]),
+        ),
+      );
+
+    it("about one occurrence describe that one only", async () => {
+      const { provider, mails, events } = await start();
+      const third = events[2]!;
+      await provider.updateEvent(third, { location: "Room 7" }, "this", {
+        notify: true,
+      });
+      expect(mails).toHaveLength(1);
+      expect(mails[0]).toMatchObject({ subject: "Updated: Team" });
+      expect(mails[0]?.text).toContain("October 19, 2026");
+      const changed = mails[0]?.calendar.ics ?? "";
+      expect(changed.match(/BEGIN:VEVENT/g)).toHaveLength(1);
+      expect(changed).toContain("RECURRENCE-ID:20261019T070000Z");
+      expect(changed).toContain("Room 7");
+      expect(changed).not.toContain("RRULE");
+
+      const fourth = events[3]!;
+      await provider.deleteEvent(fourth, "this", { notify: true });
+      expect(mails).toHaveLength(2);
+      expect(mails[1]).toMatchObject({ subject: "Cancelled: Team" });
+      expect(mails[1]?.text).toContain("October 26, 2026");
+      const cancelled = mails[1]?.calendar.ics ?? "";
+      expect(cancelled.match(/BEGIN:VEVENT/g)).toHaveLength(1);
+      expect(cancelled).toContain("RECURRENCE-ID:20261026T070000Z");
+      expect(cancelled).toContain("DTSTART:20261026T070000Z");
+      expect(cancelled).toContain("STATUS:CANCELLED");
+    });
+
+    it("say it's an update where they know the event, and raise its version", async () => {
+      const { provider, mails, events, server } = await start();
+      const change = await provider.deleteEvent(events[2]!, "following", {
+        notify: true,
+      });
+      expect(mails.map((mail) => mail.subject)).toEqual(["Updated: Team"]);
+      expect(sequenceOf(mails[0]?.calendar.ics)).toBe(3);
+
+      await change.undo({ notify: true });
+      expect(mails[1]).toMatchObject({ subject: "Updated: Team" });
+      // Guests' programs ignore a version that isn't newer.
+      expect(sequenceOf(mails[1]?.calendar.ics)).toBe(4);
+      expect(server.text("personal", "team.ics")).toContain("COUNT=4");
+
+      // A new guest is invited, the ones there before get an update.
+      await provider.updateEvent(
+        events[0]!,
+        { guests: [{ address: ANNA }, { address: "ben@example.net" }] },
+        "all",
+        { notify: true },
+      );
+      expect(
+        mails.slice(2).map((mail) => [mail.subject, mail.to[0]?.address]),
+      ).toEqual([
+        ["Updated: Team", ANNA],
+        ["Invitation: Team", "ben@example.net"],
+      ]);
+    });
+
+    it("that can't be sent leave the change alone, and can be sent again", async () => {
+      let fails = true;
+      const { provider, mails, events, server } = await start(() => fails);
+      const unsent: UnsentMail[] = [];
+      const options = {
+        notify: true,
+        onUnsent: (missing: UnsentMail) => {
+          unsent.push(missing);
+        },
+      };
+      const change = await provider.updateEvent(
+        events[0]!,
+        { title: "Team sync" },
+        "all",
+        options,
+      );
+      expect(server.text("personal", "team.ics")).toContain("Team sync");
+      expect(unsent).toHaveLength(1);
+      await expect(unsent[0]!.resend()).rejects.toThrow("said no");
+      fails = false;
+      await unsent[0]!.resend();
+      expect(mails.map((mail) => mail.subject)).toEqual(["Updated: Team sync"]);
+
+      // Undoing, deleting and creating don't depend on it either.
+      fails = true;
+      await change.undo(options);
+      expect(server.text("personal", "team.ics")).toContain("SUMMARY:Team\r");
+      await provider.deleteEvent(events[0]!, "all", options);
+      expect(server.files("personal")).toEqual({});
+      await provider.createEvent(
+        { ...draft, guests: [{ address: ANNA }] },
+        options,
+      );
+      expect(Object.keys(server.files("personal"))).toHaveLength(1);
+      expect(unsent).toHaveLength(4);
+    });
+  });
+
+  it("shows and answers an invitation to one occurrence of someone else's series", async () => {
+    let fails = true;
+    const { provider, server, mails } = await setup(
+      {},
+      { mailFails: () => fails },
+    );
+    await provider.listCalendars();
+    const invitation = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "METHOD:REQUEST",
+      "BEGIN:VEVENT",
+      "UID:board-1",
+      "RECURRENCE-ID:20261013T070000Z",
+      "DTSTAMP:20261001T000000Z",
+      "DTSTART:20261014T100000Z",
+      "DTEND:20261014T110000Z",
+      "SUMMARY:Board",
+      "ORGANIZER;CN=Anna:mailto:anna@example.org",
+      "ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@example.com",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+    const found = await provider.findInvitation(
+      "board-1",
+      undefined,
+      invitation,
+    );
+    expect(found).toMatchObject({
+      title: "Board",
+      start: { dateTime: "2026-10-14T10:00:00.000Z" },
+      recurring: false,
+      myResponse: "needsAction",
+    });
+    const unsent: UnsentMail[] = [];
+    const answered = await provider.respond(
+      { ...found!, calendarId: PERSONAL },
+      "accepted",
+      { onUnsent: (missing) => unsent.push(missing) },
+    );
+    // Saved, although the organizer couldn't be told yet.
+    expect(answered.myResponse).toBe("accepted");
+    expect(server.text("personal", "board-1.ics")).toContain(
+      "PARTSTAT=ACCEPTED",
+    );
+    expect(unsent).toHaveLength(1);
+    fails = false;
+    await unsent[0]!.resend();
+    expect(mails[0]?.calendar.ics).toContain("RECURRENCE-ID:20261013T070000Z");
+
+    const [listed] = await provider.listEvents([PERSONAL], OCTOBER);
+    expect(listed).toMatchObject({ title: "Board", myResponse: "accepted" });
+    expect(await provider.respond(listed!, "declined")).toMatchObject({
+      myResponse: "declined",
+    });
   });
 
   describe("guests' answer mails", () => {

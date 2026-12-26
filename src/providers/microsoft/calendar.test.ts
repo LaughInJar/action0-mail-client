@@ -6,6 +6,7 @@ import type { MicrosoftAuthSession } from "../../auth/microsoft/MicrosoftAuthSes
 import { StaticAuthSession } from "../../auth/staticSession";
 import { asCalendarId, asEventId } from "../../core/calendar";
 import {
+  EVENT_SELECT,
   GraphCalendarProvider,
   toCalendarEvent,
   type GraphEvent,
@@ -291,9 +292,6 @@ describe("GraphCalendarProvider changes", () => {
       return body ?? {};
     };
     server.use(
-      http.get(url("me/events/:id/instances"), () =>
-        HttpResponse.json({ value: [{ id: "O1" }] }),
-      ),
       http.get(url("me/events/:id"), ({ params }) => {
         const found = store.get(String(params.id));
         return found
@@ -506,7 +504,8 @@ describe("GraphCalendarProvider changes", () => {
       "following",
       { notify: true },
     );
-    expect(calls[0]).toMatchObject({
+    // The new series comes first, so nothing is lost if the second step fails.
+    expect(calls[1]).toMatchObject({
       method: "PATCH",
       path: "me/events/S",
       body: {
@@ -519,10 +518,10 @@ describe("GraphCalendarProvider changes", () => {
         },
       },
     });
-    expect(calls[0]?.body?.recurrence).not.toHaveProperty(
+    expect(calls[1]?.body?.recurrence).not.toHaveProperty(
       "range.numberOfOccurrences",
     );
-    expect(calls[1]).toMatchObject({
+    expect(calls[0]).toMatchObject({
       method: "POST",
       body: {
         subject: "New jour fixe",
@@ -543,14 +542,96 @@ describe("GraphCalendarProvider changes", () => {
 
     await change.undo({ notify: true });
     expect(calls[2]).toMatchObject({
-      method: "DELETE",
-      path: "me/events/new-1",
-    });
-    expect(calls[3]).toMatchObject({
       method: "PATCH",
       path: "me/events/S",
       body: { recurrence: master.recurrence },
     });
+    expect(calls[3]).toMatchObject({
+      method: "DELETE",
+      path: "me/events/new-1",
+    });
+  });
+
+  it("takes the new series back if the old one can't be shortened", async () => {
+    const { calls } = serve([master, second]);
+    server.use(
+      http.patch(url("me/events/S"), () =>
+        HttpResponse.json(
+          { error: { code: "ErrorAccessDenied" } },
+          { status: 403 },
+        ),
+      ),
+    );
+    await expect(
+      setup().provider.updateEvent(
+        toCalendarEvent("cal", second),
+        { title: "New jour fixe" },
+        "following",
+        { notify: true },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "POST me/calendars/cal/events",
+      "DELETE me/events/new-1",
+    ]);
+  });
+
+  it("moves every weekday of a series along, and refuses where that's impossible", async () => {
+    const weekly = {
+      ...master,
+      recurrence: {
+        pattern: {
+          type: "weekly",
+          interval: 1,
+          daysOfWeek: ["monday", "thursday"],
+          firstDayOfWeek: "monday",
+        },
+        range: { type: "noEnd", startDate: "2026-10-22" },
+      },
+    };
+    const { calls } = serve([weekly, second]);
+    const { provider } = setup();
+    const friday = {
+      start: {
+        dateTime: "2026-10-30T09:00:00.000Z",
+        timeZone: "Europe/Berlin",
+      },
+      end: { dateTime: "2026-10-30T10:00:00.000Z", timeZone: "Europe/Berlin" },
+    };
+    await provider.updateEvent(toCalendarEvent("cal", second), friday, "all", {
+      notify: true,
+    });
+    expect(calls[0]?.body).toMatchObject({
+      // By the clock: 10:00 before and after daylight saving ends.
+      start: { dateTime: "2026-10-23T10:00:00" },
+      end: { dateTime: "2026-10-23T11:00:00" },
+      recurrence: {
+        pattern: { daysOfWeek: ["tuesday", "friday"] },
+        range: { startDate: "2026-10-23" },
+      },
+    });
+
+    const { calls: none } = serve([
+      {
+        ...master,
+        recurrence: {
+          pattern: {
+            type: "relativeMonthly",
+            interval: 1,
+            daysOfWeek: ["thursday"],
+            index: "fourth",
+          },
+          range: { type: "noEnd", startDate: "2026-10-22" },
+        },
+      },
+      second,
+    ]);
+    await expect(
+      provider.updateEvent(toCalendarEvent("cal", second), friday, "all", {
+        notify: true,
+      }),
+    ).rejects.toMatchObject({ reason: "repeatFixed" });
+    expect(none).toEqual([]);
   });
 
   it("deletes an occurrence, and brings it back as an event of its own", async () => {
@@ -575,6 +656,15 @@ describe("GraphCalendarProvider changes", () => {
         recurrence: null,
       },
     });
+  });
+});
+
+describe("Outlook's events in lists", () => {
+  it("ask whether they're tentative", () => {
+    expect(EVENT_SELECT.split(",")).toContain("showAs");
+    expect(
+      toCalendarEvent("cal", { ...event, showAs: "tentative" }).status,
+    ).toBe("tentative");
   });
 });
 

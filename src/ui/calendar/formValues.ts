@@ -8,7 +8,9 @@ import {
 import type { EmailAddress } from "../../core/model";
 import type { PlacedEvent } from "../../data/calendar";
 import { localZone } from "../../core/timeZones";
+import type { I18n } from "../../i18n/context";
 import type { EventFormValues } from "../../state/eventForm";
+import type { Question } from "../common/useAsk";
 import { addDays, dayKey, parseDay } from "./dates";
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -83,6 +85,33 @@ export function newValues(
     repeat: "none",
     until: "",
     reminders: allDay ? [] : reminders,
+  };
+}
+
+/** The form's times as {@link newValues} takes them. */
+export function timesOf(values: EventFormValues): {
+  readonly from: string;
+  readonly to: string;
+} {
+  return values.allDay
+    ? {
+        from: values.startDate,
+        to: dayKey(addDays(parseDay(values.endDate), 1)),
+      }
+    : {
+        from: `${values.startDate}T${values.startTime}`,
+        to: `${values.endDate}T${values.endTime}`,
+      };
+}
+
+/** Asked before unsaved changes to an event are thrown away. */
+export function discardQuestion(t: I18n): Question {
+  const c = t.calendar;
+  return {
+    title: c.discardTitle,
+    message: c.discardMessage,
+    cancelLabel: c.keepEditing,
+    options: [{ value: "discard", label: c.discard, tone: "danger" }],
   };
 }
 

@@ -39,6 +39,9 @@ export function MiniMonth({
   const full = new Intl.DateTimeFormat(t.locale, { dateStyle: "full" });
   const today = new Date();
 
+  // Leafed on to another month: Tab gets to its first day.
+  const current = days.some((day) => sameDay(day, focus)) ? focus : shown;
+
   const move = (day: Date) => {
     setFocus(day);
     if (
@@ -62,9 +65,9 @@ export function MiniMonth({
       ArrowDown: 7,
     };
     const step = steps[event.key];
-    if (step !== undefined) move(addDays(focus, step));
-    else if (event.key === "PageUp") move(addMonths(focus, -1));
-    else if (event.key === "PageDown") move(addMonths(focus, 1));
+    if (step !== undefined) move(addDays(current, step));
+    else if (event.key === "PageUp") move(addMonths(current, -1));
+    else if (event.key === "PageDown") move(addMonths(current, 1));
     else return;
     event.preventDefault();
     event.stopPropagation();
@@ -120,7 +123,7 @@ export function MiniMonth({
                   <button
                     type="button"
                     data-mini-day={day.getTime()}
-                    tabIndex={sameDay(day, focus) ? 0 : -1}
+                    tabIndex={sameDay(day, current) ? 0 : -1}
                     aria-label={full.format(day)}
                     aria-current={sameDay(day, today) ? "date" : undefined}
                     onClick={() => {

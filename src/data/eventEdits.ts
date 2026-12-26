@@ -17,6 +17,7 @@ import {
   type SeriesScope,
   type WriteOptions,
 } from "../core/calendar";
+import { moveLike } from "../core/recurrence";
 import { useUi } from "../state/context";
 import type { CalendarSource, PlacedEvent, SourceStatus } from "./calendar";
 import { queryKeys } from "./keys";
@@ -115,23 +116,6 @@ function listOf(
   };
 }
 
-/** Moves an event time by `ms` (all-day ones by whole days). */
-function shiftTime(time: EventTime, ms: number): EventTime {
-  if ("date" in time) {
-    const days = Math.round(ms / (24 * 60 * 60 * 1000));
-    const [y = 1970, m = 1, d = 1] = time.date.split("-").map(Number);
-    const day = new Date(y, m - 1, d + days);
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return {
-      date: `${String(day.getFullYear())}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`,
-    };
-  }
-  return {
-    ...time,
-    dateTime: new Date(Date.parse(time.dateTime) + ms).toISOString(),
-  };
-}
-
 /** Whether a cached occurrence is touched by a change of `event` with `scope`. */
 function affects(
   cached: CalendarEvent,
@@ -151,13 +135,8 @@ function changed(
   changes: EventChanges,
 ): CalendarEvent {
   const same = cached.id === event.id;
-  const startShift = changes.start
-    ? timeOf(changes.start) - timeOf(event.start)
-    : 0;
-  const endShift = changes.end ? timeOf(changes.end) - timeOf(event.end) : 0;
-  const kindChanged =
-    changes.start !== undefined &&
-    "date" in changes.start !== "date" in cached.start;
+  const moved = (time: EventTime, from: EventTime, to?: EventTime) =>
+    !to ? time : same ? to : moveLike(time, from, to);
   const { location, description, ...rest } = cached;
   const place =
     changes.location === undefined ? location : changes.location || undefined;
@@ -170,14 +149,8 @@ function changed(
   return {
     ...rest,
     ...(changes.title !== undefined ? { title: changes.title } : {}),
-    start:
-      same || kindChanged
-        ? (changes.start ?? cached.start)
-        : shiftTime(cached.start, startShift),
-    end:
-      same || kindChanged
-        ? (changes.end ?? cached.end)
-        : shiftTime(cached.end, endShift),
+    start: moved(cached.start, event.start, changes.start),
+    end: moved(cached.end, event.end, changes.end),
     ...(place ? { location: place } : {}),
     ...(text ? { description: text } : {}),
     ...(changes.reminders !== undefined

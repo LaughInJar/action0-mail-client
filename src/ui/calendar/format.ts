@@ -48,14 +48,32 @@ function lastDay(event: CalendarEvent): Date {
   return addDays(end, -1);
 }
 
-/** Short time of an event in a list: "09:30–10:00", "All day", or "Ends 11:00". */
-export function shortTime(event: CalendarEvent, t: I18n, day?: Date): string {
-  if (isAllDay(event)) return t.calendar.allDay;
+/** It covers all of `day` (all-day events, days in the middle of longer ones). */
+function coversDay(event: CalendarEvent, day: Date | undefined): boolean {
+  if (isAllDay(event)) return true;
   const { start, end } = spanOf(event);
-  // Days in the middle of a multi-day event.
-  if (day && start < day.getTime() && end > addDays(day, 1).getTime())
-    return t.calendar.allDay;
+  return (
+    day !== undefined &&
+    start < day.getTime() &&
+    end > addDays(day, 1).getTime()
+  );
+}
+
+/** Short time of an event in a list: "09:30–10:00" or "All day". */
+export function shortTime(event: CalendarEvent, t: I18n, day?: Date): string {
+  if (coversDay(event, day)) return t.calendar.allDay;
+  const { start, end } = spanOf(event);
   return clockRange(start, end, t.locale);
+}
+
+/** When it starts, where there's no room for {@link shortTime}: "09:30". */
+export function startTime(event: CalendarEvent, t: I18n, day?: Date): string {
+  if (coversDay(event, day)) return t.calendar.allDay;
+  const format = (hour: "numeric" | "2-digit") =>
+    new Intl.DateTimeFormat(t.locale, { hour, minute: "2-digit" });
+  // "09:30" like in ranges, but "9:30 AM" where there's one.
+  const { hour12 } = format("numeric").resolvedOptions();
+  return format(hour12 ? "numeric" : "2-digit").format(spanOf(event).start);
 }
 
 /** When an event takes place, in full: "Thursday, 22 October 2026, 11:00–12:00". */

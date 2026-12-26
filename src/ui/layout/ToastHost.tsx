@@ -13,7 +13,7 @@ export function ToastHost({ onUndo }: { onUndo: () => void }) {
   const dismissToast = useUi((state) => state.dismissToast);
 
   useEffect(() => {
-    if (!toast) return;
+    if (!toast || toast.sticky) return;
     const timer = setTimeout(() => {
       dismissToast(toast.id);
     }, TOAST_DURATION_MS);

@@ -82,6 +82,10 @@ const enReasons: Reasons = {
   eventGone: () => "This event no longer exists.",
   eventChanged: () =>
     "This event was changed somewhere else meanwhile. The calendar shows it as it is now; try again.",
+  repeatFixed: () =>
+    "The way this event repeats can’t move to another day. Change only this event, or only the time.",
+  calendarUnreadable: () =>
+    "The server’s answer couldn’t be read. What you see is as it was last loaded.",
   calendarServerMissing: () =>
     "This account's calendar server isn't set up yet.",
   calendarLoginRefused: (p) =>
@@ -193,6 +197,10 @@ const deReasons: Reasons = {
   eventGone: () => "Diesen Termin gibt es nicht mehr.",
   eventChanged: () =>
     "Dieser Termin wurde inzwischen woanders geändert. Der Kalender zeigt ihn jetzt so, wie er ist; versuch es noch einmal.",
+  repeatFixed: () =>
+    "Diese Wiederholung lässt sich nicht auf einen anderen Tag verschieben. Ändere nur diesen Termin oder nur die Uhrzeit.",
+  calendarUnreadable: () =>
+    "Die Antwort des Servers war nicht lesbar. Du siehst den zuletzt geladenen Stand.",
   calendarServerMissing: () =>
     "Der Kalenderserver dieses Kontos ist noch nicht eingerichtet.",
   calendarLoginRefused: (p) =>

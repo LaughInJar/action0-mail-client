@@ -17,6 +17,7 @@ import {
   zoneComponent,
   type Ical,
   type IcalComponent,
+  type IcalTime,
 } from "./icalendar";
 
 const calendarId = asCalendarId("cal");
@@ -181,6 +182,7 @@ describe("writing events", () => {
 
     // The series a day later: the change and the gap move along.
     const savedMaster = masterOf(saved)!;
+    const before = savedMaster.getFirstPropertyValue("dtstart") as IcalTime;
     changeEvent(context, savedMaster, {
       start: {
         dateTime: "2026-10-20T07:00:00.000Z",
@@ -188,7 +190,13 @@ describe("writing events", () => {
       },
       end: { dateTime: "2026-10-20T07:30:00.000Z", timeZone: "Europe/Vienna" },
     });
-    shiftSeries(ICAL, saved, savedMaster, 86_400_000);
+    shiftSeries(
+      ICAL,
+      saved,
+      savedMaster,
+      before,
+      savedMaster.getFirstPropertyValue("dtstart") as IcalTime,
+    );
     const moved = events(
       ICAL,
       (await roundTrip(saved)).root,
@@ -205,6 +213,108 @@ describe("writing events", () => {
       ["Late standup", "2026-10-26T09:00:00.000Z"],
     ]);
     expect(serialize(saved)).toContain("RRULE:FREQ=WEEKLY;BYDAY=TU");
+  });
+
+  it("moves every left-out and extra date of a series, by the clock", async () => {
+    const ICAL = await loadIcal();
+    const context = { ICAL, me, now: NOW };
+    const root = ICAL.Component.fromString(
+      [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "BEGIN:VEVENT",
+        "UID:lines",
+        "DTSTART;TZID=Europe/Vienna:20261019T100000",
+        "DURATION:PT1H",
+        "RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR",
+        // Before and after the clocks change, in one property.
+        "EXDATE;TZID=Europe/Vienna:20261021T100000,20261028T100000",
+        "EXDATE:20261030T090000Z",
+        "RDATE;TZID=Europe/Vienna:20261025T100000",
+        "SUMMARY:Team",
+        "END:VEVENT",
+        "BEGIN:VEVENT",
+        "UID:lines",
+        "RECURRENCE-ID;TZID=Europe/Vienna:20261023T100000",
+        "DTSTART;TZID=Europe/Vienna:20261023T100000",
+        "DTEND;TZID=Europe/Vienna:20261023T110000",
+        "SUMMARY:Team with cake",
+        "END:VEVENT",
+        "END:VCALENDAR",
+      ].join("\r\n"),
+    );
+    registerZones(ICAL, root);
+    const master = masterOf(root)!;
+    const before = master.getFirstPropertyValue("dtstart") as IcalTime;
+    // A day and an hour later.
+    changeEvent(context, master, {
+      start: {
+        dateTime: "2026-10-20T09:00:00.000Z",
+        timeZone: "Europe/Vienna",
+      },
+      end: { dateTime: "2026-10-20T10:00:00.000Z", timeZone: "Europe/Vienna" },
+    });
+    shiftSeries(
+      ICAL,
+      root,
+      master,
+      before,
+      master.getFirstPropertyValue("dtstart") as IcalTime,
+    );
+    const text = unfolded(root);
+    expect(text).toContain("RRULE:FREQ=WEEKLY;BYDAY=TU,TH,SA");
+    expect(text).toContain(
+      "EXDATE;TZID=Europe/Vienna:20261022T110000,20261029T110000",
+    );
+    expect(text).toContain("EXDATE:20261031T100000Z");
+    const shown = events(
+      ICAL,
+      (await roundTrip(root)).root,
+      "2026-10-19T00:00:00Z",
+      "2026-11-04T00:00:00Z",
+    );
+    expect(
+      shown
+        .map(
+          (event) =>
+            `${"dateTime" in event.start ? event.start.dateTime.slice(0, 16) : ""} ${event.title}`,
+        )
+        .sort(),
+    ).toEqual([
+      "2026-10-20T09:00 Team",
+      // It was only renamed: it moves like the others.
+      "2026-10-24T09:00 Team with cake",
+      "2026-10-26T10:00 Team",
+      "2026-10-27T10:00 Team",
+      "2026-11-03T10:00 Team",
+    ]);
+  });
+
+  it("shows occurrences whose series isn't there", async () => {
+    const ICAL = await loadIcal();
+    const root = ICAL.Component.fromString(
+      [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "BEGIN:VEVENT",
+        "UID:board",
+        "RECURRENCE-ID:20261020T070000Z",
+        "DTSTART:20261021T080000Z",
+        "DTEND:20261021T090000Z",
+        "SUMMARY:Board",
+        "END:VEVENT",
+        "END:VCALENDAR",
+      ].join("\r\n"),
+    );
+    expect(
+      events(ICAL, root, "2026-10-19T00:00:00Z", "2026-10-26T00:00:00Z"),
+    ).toMatchObject([
+      {
+        title: "Board",
+        start: { dateTime: "2026-10-21T08:00:00.000Z" },
+        recurring: false,
+      },
+    ]);
   });
 
   it("keeps guests' answers when guests change, and drops the organizer with the last guest", async () => {

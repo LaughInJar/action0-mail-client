@@ -406,23 +406,23 @@ Timed events carry an ISO instant with offset plus the IANA zone they were plann
 
 ### Editing and series scopes
 
-The editor works on an `EventDraft` (every field of a new or existing event); `EventChanges` are the fields that change (the calendar can't). `loadForEdit` returns an `EditableEvent`: the draft with its series' rule, whether the video call can't be taken off again (`videoCallFixed`, Teams), and whether this is the series' first occurrence.
+The editor works on an `EventDraft` (every field of a new or existing event); `EventChanges` are the fields that change (the calendar can't). `loadForEdit` returns an `EditableEvent`: the draft with its series' rule, whether the video call can't be taken off again (`videoCallFixed`, Teams), whether this is the series' first occurrence, and how many reminders this event can have if that differs from the provider's (`maxReminders`).
 
 `Repeat` holds the rules action0 creates: `daily`, `weekdays`, `weekly` (on the start's weekday), `monthly` (on its day of the month) and `yearly`, each ending never or `until` a day. Any other rule is `{ kind: "custom" }`: it is shown as "Custom" and left as it is. `src/core/recurrence.ts` converts between `Repeat` and RFC 5545 `RRULE` lines (as Google keeps them); Graph's own recurrence format has its counterpart in `src/providers/microsoft/recurrence.ts`.
 
 Changes to a repeating event take a `SeriesScope`:
 
-| Scope       | What changes                                                                                                                                                                                                |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `this`      | Only this occurrence (a repeat change is dropped: an occurrence can't repeat on its own)                                                                                                                    |
-| `all`       | The series. Time changes move the series by the same amount (`moveLike`), and a weekly day or monthly date that named the old day follows to the new one (`retimeRule`)                                     |
-| `following` | The series is split (`splitRule`): the old one ends just before this occurrence, and a new one starts there with the changes and what's left of a `COUNT`. On the first occurrence it is the same as `all`. |
+| Scope       | What changes                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `this`      | Only this occurrence (a repeat change is dropped: an occurrence can't repeat on its own)                                                                                                                                                                                                                                                                                                                        |
+| `all`       | The series. Time changes move it by as many days and as much on the clock, in the series' zone (`moveLike`), so daylight saving makes no difference. Every weekday of a rule moves along (Mon, Wed, Fri become Tue, Thu, Sat), as do dates, left-out and extra ones, and the end (`retimeRule`). Rules that can't move by days (the second Tuesday) are refused before anything is written (`repeatFixedError`) |
+| `following` | The series is split (`splitRule`): a new one starts at this occurrence with the changes and what's left of a `COUNT`, then the old one is ended just before it (`splitSeries`: in this order, and taken back if the second step fails, so nothing is lost). On the first occurrence it is the same as `all`.                                                                                                    |
 
 Deleting with `following` ends the series before the occurrence (from the first occurrence on, it deletes the series). Every write takes `WriteOptions` (`notify`: tell the guests; ignored where `guestNotices` is `always`) and resolves to an `EventChange` whose `undo(options)` takes the change back.
 
 ### Time zones
 
-`src/core/timeZones.ts` computes wall-clock times with nothing but `Intl`: `localZone()` is the browser's IANA zone, `wallTime(instant, zone)` what a clock in a zone shows, and `instantAt(date, time, zone)` the instant a clock shows a time (times skipped by a DST change resolve to the later side). New events use the browser's zone; edited ones keep theirs. Microsoft Graph names zones the Windows way, so its adapter translates (`src/providers/microsoft/zones.ts`).
+`src/core/timeZones.ts` computes wall-clock times with nothing but `Intl`: `localZone()` is the browser's IANA zone, `wallTime(instant, zone)` what a clock in a zone shows, and `instantAt(date, time, zone)` the instant a clock shows a time (times skipped by a DST change resolve to the later side, times that come twice to the first). New events use the browser's zone; edited ones keep theirs. Microsoft Graph names zones the Windows way, so its adapter translates (`src/providers/microsoft/zones.ts`).
 
 ### Reminders
 
@@ -431,7 +431,7 @@ An event's `reminders` are minutes before its start, on-screen ones only, as the
 - `reminderTimes` turns an event's reminders into due times; `reminderKey` names each one `<source>|<eventId>|<minutes>`, or `<source>|<eventId>` for a provider's own reminder.
 - `dueReminders` returns what is due now, oldest first, leaving out cancelled and declined events, events that are over, and dismissed or still snoozed reminders. Sources whose provider keeps reminders itself (`reminderSync`: Outlook) use the provider's list of due times instead of the events' minutes.
 - A `ReminderMark` records a dismiss or snooze and when the event ends; `liveMarks` forgets marks of events that are over. Marks are kept in the UI store (`src/state/uiStore.ts`), which persists to localStorage; with `reminderSync` they also go to the provider (`src/data/reminders.ts`).
-- `upcomingRange(now)` is the range the reminder check loads: from yesterday to nine days ahead, in whole local days.
+- `upcomingRange(now)` is the range the reminder check loads: from yesterday to 30 days ahead, in whole local days (Google allows reminders up to four weeks before).
 
 ### Invitations and answers
 

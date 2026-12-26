@@ -70,13 +70,20 @@ function asUtc(date: string, time: string): number {
   return Date.UTC(year, month - 1, day, hours, minutes, seconds);
 }
 
+const DAY = 24 * 60 * 60 * 1000;
+
 /**
  * The instant a clock in `zone` shows `date` and `time` ("HH:MM" or
- * "HH:MM:SS"). Times skipped by a DST change resolve to the later side.
+ * "HH:MM:SS"). Times skipped by a DST change resolve to the later side,
+ * ones that come twice to the first (RFC 5545, 3.3.5).
  */
 export function instantAt(date: string, time: string, zone: string): number {
   const guess = asUtc(date, time);
-  const first = guess - offsetAt(guess, zone);
-  const second = guess - offsetAt(first, zone);
-  return Math.max(first, second);
+  // With the offsets before and after a change that may be near.
+  const before = guess - offsetAt(guess - DAY, zone);
+  const after = guess - offsetAt(guess + DAY, zone);
+  const real = [before, after].filter(
+    (instant) => offsetAt(instant, zone) === guess - instant,
+  );
+  return real.length > 0 ? Math.min(...real) : Math.max(before, after);
 }

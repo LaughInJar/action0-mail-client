@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   addDays,
   firstDayOfWeek,
@@ -51,6 +51,60 @@ describe("layoutDay", () => {
     );
     expect(placed?.top).toBeCloseTo(22 / 24);
     expect(placed?.height).toBeCloseTo(2 / 24);
+  });
+
+  it("puts short events that follow each other closely side by side", () => {
+    const placed = layoutDay(
+      day,
+      [
+        { start: at("09:00"), end: at("09:05") },
+        { start: at("09:05"), end: at("09:10") },
+        { start: at("09:15"), end: at("09:20") },
+      ],
+      (item) => item,
+    );
+    expect(placed.map(({ lane, lanes }) => [lane, lanes])).toEqual([
+      [0, 2],
+      [1, 2],
+      [0, 2],
+    ]);
+  });
+});
+
+describe("layoutDay on days when the clocks change", () => {
+  beforeAll(() => {
+    vi.stubEnv("TZ", "Europe/Vienna");
+  });
+  afterAll(() => {
+    vi.unstubAllEnvs();
+  });
+  const place = (date: string, from: string, to: string) => {
+    const [placed] = layoutDay(
+      parseDay(date),
+      [{ start: Date.parse(from), end: Date.parse(to) }],
+      (item) => item,
+    );
+    return [(placed?.top ?? 0) * 24, (placed?.height ?? 0) * 24].map(
+      (hours) => Math.round(hours * 100) / 100,
+    );
+  };
+
+  it("puts events where the hour lines are", () => {
+    // 23 hours long: 2:00 is skipped.
+    expect(
+      place("2026-03-29", "2026-03-29T10:00+02:00", "2026-03-29T11:00+02:00"),
+    ).toEqual([10, 1]);
+    expect(
+      place("2026-03-29", "2026-03-29T22:00+02:00", "2026-03-30T00:00+02:00"),
+    ).toEqual([22, 2]);
+    // 25 hours long: 2:00 comes twice.
+    expect(
+      place("2026-10-25", "2026-10-25T10:00+01:00", "2026-10-25T11:00+01:00"),
+    ).toEqual([10, 1]);
+    // From the first 2:30 to the second one: still to be seen.
+    expect(
+      place("2026-10-25", "2026-10-25T02:30+02:00", "2026-10-25T02:30+01:00"),
+    ).toEqual([2.5, 0.25]);
   });
 });
 
