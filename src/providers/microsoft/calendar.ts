@@ -3,6 +3,7 @@ import { CALENDAR_SCOPES } from "../../auth/microsoft/msal";
 import {
   asCalendarId,
   asEventId,
+  repeatFixedError,
   type Attendee,
   type Calendar,
   type CalendarAccess,
@@ -17,6 +18,7 @@ import {
   type EventChanges,
   type EventDraft,
   type EventTime,
+  type RespondOptions,
   type ResponseStatus,
   type Rsvp,
   type SeriesScope,
@@ -24,11 +26,12 @@ import {
 } from "../../core/calendar";
 import { isMailError, MailError } from "../../core/errors";
 import type { EmailAddress } from "../../core/model";
-import { dayOf, moveLike } from "../../core/recurrence";
+import { dayOf, moveLike, splitSeries } from "../../core/recurrence";
 import { localZone, wallTime } from "../../core/timeZones";
 import type { GraphHttp } from "./http";
 import {
   graphRecurrence,
+  plannedBefore,
   repeatOfGraph,
   retimeGraph,
   splitGraph,
@@ -92,7 +95,7 @@ interface GraphCalendar {
 
 /** `$select` of events. */
 export const EVENT_SELECT =
-  "id,subject,start,end,originalStartTimeZone,isAllDay,isCancelled,isOrganizer,type,seriesMasterId,location,body,onlineMeeting,onlineMeetingUrl,organizer,attendees,responseStatus,iCalUId,webLink,isReminderOn,reminderMinutesBeforeStart";
+  "id,subject,start,end,originalStartTimeZone,isAllDay,isCancelled,isOrganizer,showAs,type,seriesMasterId,location,body,onlineMeeting,onlineMeetingUrl,organizer,attendees,responseStatus,iCalUId,webLink,isReminderOn,reminderMinutesBeforeStart";
 
 /** `$select` of an event about to be edited. */
 const EDIT_SELECT = `${EVENT_SELECT},isOnlineMeeting,recurrence,originalStart`;
@@ -172,6 +175,12 @@ export function toCalendarEvent(
   const meetingUrl =
     event.onlineMeeting?.joinUrl ?? event.onlineMeetingUrl ?? undefined;
   const content = event.body?.content?.trim();
+  const zone = event.originalStartTimeZone
+    ? {
+        timeZone:
+          ianaZone(event.originalStartTimeZone) ?? event.originalStartTimeZone,
+      }
+    : {};
   return {
     id: asEventId(event.id),
     calendarId: asCalendarId(calendarId),
@@ -179,19 +188,10 @@ export function toCalendarEvent(
     // All-day events are dates; in UTC their midnight keeps the date.
     start: allDay
       ? { date: (event.start?.dateTime ?? "").slice(0, 10) }
-      : {
-          dateTime: utc(event.start?.dateTime),
-          ...(event.originalStartTimeZone
-            ? {
-                timeZone:
-                  ianaZone(event.originalStartTimeZone) ??
-                  event.originalStartTimeZone,
-              }
-            : {}),
-        },
+      : { dateTime: utc(event.start?.dateTime), ...zone },
     end: allDay
       ? { date: (event.end?.dateTime ?? "").slice(0, 10) }
-      : { dateTime: utc(event.end?.dateTime) },
+      : { dateTime: utc(event.end?.dateTime), ...zone },
     ...(event.location?.displayName
       ? { location: event.location.displayName }
       : {}),
@@ -483,7 +483,7 @@ export class GraphCalendarProvider implements CalendarProvider {
   async respond(
     event: CalendarEvent,
     answer: Rsvp,
-    signal?: AbortSignal,
+    { signal }: RespondOptions = {},
   ): Promise<CalendarEvent> {
     await this.#http.post(
       `me/events/${enc(event.id)}/${ANSWER_ACTIONS[answer]}`,
@@ -635,16 +635,17 @@ export class GraphCalendarProvider implements CalendarProvider {
       plannedDay(current) === master.recurrence?.range?.startDate
     ) {
       const series = toCalendarEvent(event.calendarId, master);
+      const own = toCalendarEvent(event.calendarId, current);
       return this.#change(
         event.calendarId,
         master,
         {
           ...changes,
           ...(changes.start
-            ? { start: moveLike(series.start, event.start, changes.start) }
+            ? { start: moveLike(series.start, own.start, changes.start) }
             : {}),
           ...(changes.end
-            ? { end: moveLike(series.end, event.end, changes.end) }
+            ? { end: moveLike(series.end, own.end, changes.end) }
             : {}),
         },
         options,
@@ -771,12 +772,11 @@ export class GraphCalendarProvider implements CalendarProvider {
     else if (current.recurrence && changes.start !== undefined) {
       const from = dayOf(mapped.start);
       const to = dayOf(changes.start);
-      if (from !== to)
-        set(
-          "recurrence",
-          retimeGraph(current.recurrence, from, to),
-          current.recurrence,
-        );
+      if (from !== to) {
+        const moved = retimeGraph(current.recurrence, from, to);
+        if (!moved) throw repeatFixedError();
+        set("recurrence", moved, current.recurrence);
+      }
     }
     await this.#patch(current.id, body, options);
     return {
@@ -798,7 +798,7 @@ export class GraphCalendarProvider implements CalendarProvider {
     const day = plannedDay(occurrence);
     const before =
       recurrence.range?.type === "numbered"
-        ? await this.#countBefore(master, occurrence, options.signal)
+        ? plannedBefore(recurrence, day)
         : 0;
     const { old, rest } = splitGraph(recurrence, day, before);
     const mapped = toCalendarEvent(event.calendarId, occurrence);
@@ -810,12 +810,19 @@ export class GraphCalendarProvider implements CalendarProvider {
     const meeting = master.isOnlineMeeting
       ? splitMeetingText(master.body?.content ?? "").meeting
       : "";
-    const next =
-      changes.repeat === undefined || changes.repeat?.kind === "custom"
-        ? retimeGraph(rest, day, dayOf(start))
-        : changes.repeat
-          ? graphRecurrence(changes.repeat, dayOf(start), zone)
-          : null;
+    let next: GraphRecurrence | null;
+    if (changes.repeat === undefined || changes.repeat?.kind === "custom") {
+      // From the planned day; one changed on its own keeps the pattern where
+      // it can't move ("the second Tuesday").
+      const moved =
+        retimeGraph(rest, day, dayOf(start)) ??
+        retimeGraph(rest, dayOf(mapped.start), dayOf(start));
+      if (!moved) throw repeatFixedError();
+      next = moved;
+    } else
+      next = changes.repeat
+        ? graphRecurrence(changes.repeat, dayOf(start), zone)
+        : null;
     const body = {
       transactionId: crypto.randomUUID(),
       subject: changes.title ?? master.subject ?? "",
@@ -847,44 +854,17 @@ export class GraphCalendarProvider implements CalendarProvider {
         ? { isOnlineMeeting: true, onlineMeetingProvider: "teamsForBusiness" }
         : {}),
     };
-    await this.#patch(master.id, { recurrence: old }, options);
-    const created = await this.#create(event.calendarId, body, options);
+    const created = await splitSeries({
+      create: () => this.#create(event.calendarId, body, options),
+      shorten: () => this.#patch(master.id, { recurrence: old }, options),
+      remove: ({ id }) => this.#http.delete(`me/events/${enc(id)}`),
+    });
     return {
       undo: async (undo) => {
-        await this.#http.delete(`me/events/${enc(created.id)}`, undo.signal);
         await this.#patch(master.id, { recurrence }, undo);
+        await this.#http.delete(`me/events/${enc(created.id)}`, undo.signal);
       },
     };
-  }
-
-  /** How many occurrences of a series came before one of them. */
-  async #countBefore(
-    master: GraphEvent,
-    occurrence: GraphEvent,
-    signal: AbortSignal | undefined,
-  ): Promise<number> {
-    const from = master.recurrence?.range?.startDate ?? "1970-01-01";
-    let count = 0;
-    let next: URL | undefined = this.#http.url(
-      `me/events/${enc(master.id)}/instances`,
-      {
-        startDateTime: `${from}T00:00:00Z`,
-        endDateTime: new Date(
-          Date.parse(utcInstant(occurrence.originalStart ?? "")) - 1000,
-        ).toISOString(),
-        $select: "id",
-        $top: 250,
-      },
-    );
-    while (next) {
-      const page: GraphPage<{ id: string }> = await this.#http.get<
-        GraphPage<{ id: string }>
-      >(next, undefined, signal);
-      count += page.value?.length ?? 0;
-      const link = page["@odata.nextLink"];
-      next = link ? new URL(link) : undefined;
-    }
-    return count;
   }
 
   #event(id: string, signal: AbortSignal | undefined): Promise<GraphEvent> {

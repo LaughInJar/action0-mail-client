@@ -6,7 +6,7 @@ import { addDays, dayKey, sameDay, spanOf } from "./dates";
 import { EventChip } from "./EventChip";
 import { clockRange, eventKey, findEvent, titleOf } from "./format";
 import { localStamp } from "./formValues";
-import { layoutBars, layoutDay } from "./layout";
+import { clockSpan, layoutBars, layoutDay } from "./layout";
 import {
   movedByDays,
   movedInGrid,
@@ -371,7 +371,7 @@ export function WeekView({
                 {shown && (
                   <div
                     className="pointer-events-none absolute inset-x-0 z-20 px-px"
-                    style={blockStyle(shown, dayStart, dayEnd)}
+                    style={blockStyle(shown, date)}
                   >
                     <GhostBlock
                       title={shown.title}
@@ -396,18 +396,15 @@ export function WeekView({
   );
 }
 
-/** Top and height of a span within a day column. */
+/** Top and height of a span within a day's column. */
 function blockStyle(
   span: { start: number; end: number },
-  dayStart: number,
-  dayEnd: number,
+  day: Date,
 ): CSSProperties {
-  const length = dayEnd - dayStart;
-  const start = Math.max(span.start, dayStart);
-  const end = Math.min(span.end, dayEnd);
+  const { from, to } = clockSpan(day, span);
   return {
-    top: `${String(((start - dayStart) / length) * 100)}%`,
-    height: `${String(Math.max((end - start) / length, 1 / 96) * 100)}%`,
+    top: `${String((from / 1440) * 100)}%`,
+    height: `${String(((to - from) / 1440) * 100)}%`,
   };
 }
 

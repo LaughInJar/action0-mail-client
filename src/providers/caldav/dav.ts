@@ -2,6 +2,7 @@
  * WebDAV and CalDAV (RFC 4918, 4791, 6578) as far as action0 needs them:
  * request bodies, and the `multistatus` answers parsed with DOMParser.
  */
+import { MailError } from "../../core/errors";
 
 export const DAV = "DAV:";
 export const CALDAV = "urn:ietf:params:xml:ns:caldav";
@@ -102,14 +103,23 @@ export function propKey(namespace: string, name: string): string {
   return `{${namespace}}${name}`;
 }
 
-/** A multistatus answer's resources, and its new sync token if any. */
+/**
+ * A multistatus answer's resources, and its new sync token if any. Throws
+ * `calendarUnreadable` for anything else (an answer cut off, characters
+ * XML doesn't allow): that's no empty list.
+ */
 export function parseMultistatus(
   xml: string,
   base: string,
 ): { readonly resources: DavResource[]; readonly syncToken?: string } {
   const doc = new DOMParser().parseFromString(xml, "application/xml");
-  if (doc.getElementsByTagName("parsererror").length > 0)
-    return { resources: [] };
+  if (
+    doc.getElementsByTagName("parsererror").length > 0 ||
+    doc.documentElement.localName !== "multistatus"
+  )
+    throw new MailError("provider", "The server's answer isn't readable.", {
+      reason: "calendarUnreadable",
+    });
   const resources: DavResource[] = [];
   for (const response of childrenNamed(doc.documentElement, DAV, "response")) {
     const href = textOf(childNamed(response, DAV, "href"));
@@ -193,17 +203,19 @@ export function resolve(href: string, base: string): string {
   }
 }
 
-/** The same resource, however its path is written (`%40` or `@`, trailing slash). */
+/** A URL in one form, however its path is written (`%40` or `@`, trailing slash). */
+export function urlKey(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${decodeURIComponent(parsed.pathname).replace(/\/$/, "")}`;
+  } catch {
+    return url;
+  }
+}
+
+/** The same resource (see {@link urlKey}). */
 export function sameUrl(a: string, b: string): boolean {
-  const normal = (url: string) => {
-    try {
-      const parsed = new URL(url);
-      return `${parsed.origin}${decodeURIComponent(parsed.pathname).replace(/\/$/, "")}`;
-    } catch {
-      return url;
-    }
-  };
-  return normal(a) === normal(b);
+  return urlKey(a) === urlKey(b);
 }
 
 function childrenNamed(

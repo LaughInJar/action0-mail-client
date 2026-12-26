@@ -113,10 +113,13 @@ export function liveMarks(
   );
 }
 
+/** How far ahead events are looked at for reminders: Google allows four weeks before. */
+const DAYS_AHEAD = 30;
+
 /**
  * Events to look at for reminders: from yesterday (events still on) to
- * nine days ahead (reminders up to a week before), in whole local days so
- * the range only changes once a day.
+ * {@link DAYS_AHEAD}, in whole local days so the range only changes once a
+ * day.
  */
 export function upcomingRange(now: number): DateRange {
   const today = new Date(now);
@@ -124,7 +127,7 @@ export function upcomingRange(now: number): DateRange {
   const from = new Date(today);
   from.setDate(today.getDate() - 1);
   const to = new Date(today);
-  to.setDate(today.getDate() + 9);
+  to.setDate(today.getDate() + DAYS_AHEAD);
   return { from: from.toISOString(), to: to.toISOString() };
 }
 

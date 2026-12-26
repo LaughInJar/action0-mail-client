@@ -1,5 +1,10 @@
 import type { Repeat } from "../../core/calendar";
-import { previousDay } from "../../core/recurrence";
+import {
+  dayAfter,
+  daysBetween,
+  previousDay,
+  weekdayOf,
+} from "../../core/recurrence";
 
 /** Graph's `patternedRecurrence` (the parts action0 reads and writes). */
 export interface GraphRecurrence {
@@ -35,8 +40,16 @@ const WORKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday"];
 /** Weekday name and day/month numbers of a "YYYY-MM-DD" day. */
 function partsOf(day: string) {
   const [year = 1970, month = 1, date = 1] = day.split("-").map(Number);
-  const weekday = new Date(Date.UTC(year, month - 1, date)).getUTCDay();
-  return { weekday: DAY_NAMES[weekday] ?? "monday", month, date };
+  const weekday = DAY_NAMES[weekdayOf(day)] ?? "monday";
+  return { weekday, year, month, date };
+}
+
+/** The day name `days` after one ("monday" → "tuesday"). */
+function dayNameAfter(name: string, days: number): string {
+  const at = DAY_NAMES.indexOf(
+    name.toLowerCase() as (typeof DAY_NAMES)[number],
+  );
+  return DAY_NAMES[(((at + days) % 7) + 7) % 7] ?? name;
 }
 
 /** The {@link Repeat} of a Graph recurrence (`custom` for what action0 doesn't create). */
@@ -114,29 +127,135 @@ export function graphRecurrence(
 
 /**
  * A series' recurrence after its first day moved from `fromDay` to `toDay`:
- * the range starts there, and a weekly day, monthly date or yearly date
- * that named the old day names the new one.
+ * the range starts there, all days of a weekly pattern move as much, and a
+ * monthly or yearly date that named the old day names the new one.
+ * Undefined if no pattern does that ("the second Tuesday").
  */
 export function retimeGraph(
   recurrence: GraphRecurrence,
   fromDay: string,
   toDay: string,
-): GraphRecurrence {
+): GraphRecurrence | undefined {
+  const pattern = recurrence.pattern ?? {};
+  const range = { ...recurrence.range, startDate: toDay };
+  const by = daysBetween(fromDay, toDay);
+  if (by === 0) return { ...recurrence, range };
   const from = partsOf(fromDay);
   const to = partsOf(toDay);
+  switch (pattern.type) {
+    case "relativeMonthly":
+    case "relativeYearly":
+      return undefined;
+    case "weekly": {
+      const days = pattern.daysOfWeek ?? [];
+      return {
+        pattern: {
+          ...pattern,
+          daysOfWeek: days.map((name) => dayNameAfter(name, by)),
+          // "Every two weeks" counts weeks: they start later as well.
+          ...(days.length > 1 && (pattern.interval ?? 1) !== 1
+            ? {
+                firstDayOfWeek: dayNameAfter(
+                  pattern.firstDayOfWeek ?? "sunday",
+                  by,
+                ),
+              }
+            : {}),
+        },
+        range,
+      };
+    }
+    case "absoluteMonthly":
+    case "absoluteYearly":
+      if (pattern.dayOfMonth !== from.date) return undefined;
+      return {
+        pattern: {
+          ...pattern,
+          dayOfMonth: to.date,
+          ...(pattern.type === "absoluteYearly" ? { month: to.month } : {}),
+        },
+        range,
+      };
+    case "daily":
+    case undefined:
+    default:
+      return { ...recurrence, range };
+  }
+}
+
+const INDEXES = ["first", "second", "third", "fourth"];
+
+/**
+ * How many occurrences a series plans before `day`, deleted ones included
+ * (a numbered range counts them too, but Graph doesn't list them).
+ */
+export function plannedBefore(
+  recurrence: GraphRecurrence,
+  day: string,
+): number {
   const pattern = recurrence.pattern ?? {};
-  const days = pattern.daysOfWeek;
-  return {
-    pattern: {
-      ...pattern,
-      ...(days?.length === 1 && days[0]?.toLowerCase() === from.weekday
-        ? { daysOfWeek: [to.weekday] }
-        : {}),
-      ...(pattern.dayOfMonth === from.date ? { dayOfMonth: to.date } : {}),
-      ...(pattern.month === from.month ? { month: to.month } : {}),
-    },
-    range: { ...recurrence.range, startDate: toDay },
+  const start = recurrence.range?.startDate ?? day;
+  const interval = Math.max(1, pattern.interval ?? 1);
+  const first = partsOf(start);
+  const names = (pattern.daysOfWeek ?? []).map((name) => name.toLowerCase());
+  // The first day of the week the series starts in.
+  const weekStart = DAY_NAMES.indexOf(
+    (
+      pattern.firstDayOfWeek ?? "sunday"
+    ).toLowerCase() as (typeof DAY_NAMES)[number],
+  );
+  const week = dayAfter(start, -((weekdayOf(start) - weekStart + 7) % 7));
+  /** The date is `dayOfMonth`, or the last one of a shorter month. */
+  const onDate = ({ year, month, date }: ReturnType<typeof partsOf>) => {
+    const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    return date === Math.min(pattern.dayOfMonth ?? first.date, last);
   };
+  /** The day is the n-th (or last) one of the named weekdays in its month. */
+  const onIndex = (at: string) => {
+    const { year, month, date } = partsOf(at);
+    const length = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const named = Array.from({ length }, (_, i) =>
+      dayAfter(at, i + 1 - date),
+    ).filter((other) => names.includes(partsOf(other).weekday));
+    const index = INDEXES.indexOf(pattern.index ?? "first");
+    return at === (index === -1 ? named.at(-1) : named[index]);
+  };
+  const planned = (at: string): boolean => {
+    const own = partsOf(at);
+    const months = (own.year - first.year) * 12 + own.month - first.month;
+    switch (pattern.type) {
+      case "daily":
+        return daysBetween(start, at) % interval === 0;
+      case "weekly":
+        return (
+          names.includes(own.weekday) &&
+          Math.floor(daysBetween(week, at) / 7) % interval === 0
+        );
+      case "absoluteMonthly":
+        return months % interval === 0 && onDate(own);
+      case "relativeMonthly":
+        return months % interval === 0 && onIndex(at);
+      case "absoluteYearly":
+        return (
+          own.month === pattern.month &&
+          (own.year - first.year) % interval === 0 &&
+          onDate(own)
+        );
+      case "relativeYearly":
+        return (
+          own.month === pattern.month &&
+          (own.year - first.year) % interval === 0 &&
+          onIndex(at)
+        );
+      case undefined:
+      default:
+        return false;
+    }
+  };
+  let count = 0;
+  const days = daysBetween(start, day);
+  for (let i = 0; i < days; i++) if (planned(dayAfter(start, i))) count++;
+  return count;
 }
 
 /**

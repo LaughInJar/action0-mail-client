@@ -377,3 +377,11 @@ _Approved decisions go here, newest last, one line each with a short rationale._
   - Emptying Deleted Items (Outlook) or the Trash of mail server accounts also deletes the folders in it for good; the question says how many (Cancel stays the default).
   - A next page that fails to load is asked for once, with "Try again" at the end of the list. Outlook lists page by date, so mail archived meanwhile doesn't make the next page skip some.
   - IMAP: a change to mail another program has moved or deleted says so instead of seeming to work; lists over several folders say at their end that they hold 2,000 messages of each folder at most.
+- **Calendar fixes decisions:**
+  - An event that couldn't be saved isn't lost: the error toast stays (other toasts show meanwhile, then it's back) and offers "Open again", which brings the editor back with everything typed; an event deleted meanwhile comes back as a new one. Dragging keeps the plain error toast. Saving writes only what the user changed since the editor opened. Starting another event while one has unsaved changes asks first.
+  - Guests' mails (CalDAV without scheduling) that can't be sent don't undo the change: a lasting toast says the guests weren't told, with "Send again" and Undo; the same for your own answers.
+  - Dragging a series by days with "All events" moves every weekday along (Mon, Wed, Fri → Tue, Thu, Sat), "every weekday" too (Tue–Sat). Rules that can't move by days (the second Tuesday, the last day) say so and nothing changes. Series move by the clock in their own zone, with their left-out and extra dates.
+  - "This and following" creates the new series before it ends the old one and takes it back if that fails; undo restores the old one first: something may be there twice for a moment, never missing.
+  - Reminders are looked for 30 days ahead. Google's email reminders are kept and count towards its limit of five.
+  - Calendars and address books on CalDAV servers keep what they know when the server is busy or its answer can't be read. Invitations to one date of someone else's series show and can be answered; mails about one date describe only that date, and updates say "Updated".
+  - Opening another event replaces the open one in the history, so × always goes back to the calendar.

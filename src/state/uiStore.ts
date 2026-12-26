@@ -45,6 +45,11 @@ export interface Toast {
   readonly action?: { readonly label: string; readonly run: () => void };
   /** A link the toast offers, opened in a new tab. */
   readonly link?: { readonly label: string; readonly href: string };
+  /**
+   * Stays until it's answered or closed: something would be lost otherwise.
+   * Other toasts show meanwhile, then it comes back.
+   */
+  readonly sticky?: boolean;
 }
 
 /** What undoes a mail action in one account. */
@@ -341,6 +346,8 @@ export interface UiState extends selection.SelectionState {
   } | null;
   /** The current toast. Session only. */
   readonly toast: Toast | null;
+  /** Sticky toasts another one covers; they come back after it, newest first. */
+  readonly waitingToasts: readonly Toast[];
   readonly dragging: DragState | null;
   readonly picker: PickerState | null;
   readonly confirm: ConfirmState | null;
@@ -424,7 +431,7 @@ export interface UiActions {
   readonly setPaletteOpen: (open: boolean) => void;
   readonly setSendLaterFor: (entry: ScheduledEntry | null) => void;
   readonly setSnoozeMenu: (menu: UiState["snoozeMenu"]) => void;
-  /** Shows a toast, replacing the current one. */
+  /** Shows a toast, in place of the current one (a sticky one comes back afterwards). */
   readonly showToast: (toast: Omit<Toast, "id" | "createdAt">) => void;
   /** Hides the toast with this id (if it is still the current one). */
   readonly dismissToast: (id: number) => void;
@@ -584,6 +591,7 @@ export function createUiStore(storage: Storage | undefined): UiStore {
     persist(
       (set, get) => {
         let sequence = 0;
+        let toastId = 0;
         /** A session with defaults for what `init` leaves out (a new key unless given). */
         const newSession = ({
           dirty = false,
@@ -627,6 +635,7 @@ export function createUiStore(storage: Storage | undefined): UiStore {
           sendLaterFor: null,
           snoozeMenu: null,
           toast: null,
+          waitingToasts: [],
           dragging: null,
           picker: null,
           confirm: null,
@@ -754,15 +763,21 @@ export function createUiStore(storage: Storage | undefined): UiStore {
           },
           showToast: (toast) => {
             set((s) => ({
-              toast: {
-                ...toast,
-                id: (s.toast?.id ?? 0) + 1,
-                createdAt: Date.now(),
-              },
+              toast: { ...toast, id: ++toastId, createdAt: Date.now() },
+              waitingToasts: s.toast?.sticky
+                ? [...s.waitingToasts, s.toast]
+                : s.waitingToasts,
             }));
           },
           dismissToast: (id) => {
-            set((s) => (s.toast?.id === id ? { toast: null } : {}));
+            set((s) =>
+              s.toast?.id === id
+                ? {
+                    toast: s.waitingToasts.at(-1) ?? null,
+                    waitingToasts: s.waitingToasts.slice(0, -1),
+                  }
+                : {},
+            );
           },
           setDragging: (dragging) => {
             set({ dragging });

@@ -101,11 +101,11 @@ describe("due reminders", () => {
     ).toEqual({ live: { dismissed: true, ends: NOW + 1 } });
   });
 
-  it("look from yesterday to nine days ahead, in whole days", () => {
+  it("look from yesterday to a month ahead (reminders up to four weeks before), in whole days", () => {
     const range = upcomingRange(NOW);
     const days =
       (Date.parse(range.to) - Date.parse(range.from)) / (24 * 60 * MIN);
-    expect(Math.round(days)).toBe(10);
+    expect(Math.round(days)).toBe(31);
     expect(Date.parse(range.from)).toBeLessThan(NOW - 24 * 60 * MIN + 1);
     expect(upcomingRange(NOW + 60 * MIN)).toEqual(range);
   });

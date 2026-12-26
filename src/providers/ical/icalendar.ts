@@ -6,16 +6,17 @@
  * first use.
  */
 import type IcalModule from "ical.js";
-import type {
-  Attendee,
-  CalendarEvent,
-  CalendarId,
-  EventChanges,
-  EventDraft,
-  EventId,
-  EventTime,
-  ResponseStatus,
-  Rsvp,
+import {
+  repeatFixedError,
+  type Attendee,
+  type CalendarEvent,
+  type CalendarId,
+  type EventChanges,
+  type EventDraft,
+  type EventId,
+  type EventTime,
+  type ResponseStatus,
+  type Rsvp,
 } from "../../core/calendar";
 import type { EmailAddress } from "../../core/model";
 import { repeatOf, retimeRule, ruleOf } from "../../core/recurrence";
@@ -26,6 +27,8 @@ export type IcalComponent = InstanceType<Ical["Component"]>;
 export type IcalTime = InstanceType<Ical["Time"]>;
 export type IcalEvent = InstanceType<Ical["Event"]>;
 type IcalProperty = InstanceType<Ical["Property"]>;
+type IcalPeriod = InstanceType<Ical["Period"]>;
+type IcalRecur = InstanceType<Ical["Recur"]>;
 
 /** Occurrences of one series shown at most in one range. */
 const MAX_OCCURRENCES = 5000;
@@ -128,7 +131,8 @@ export interface Occurrence {
 /**
  * The occurrences of the VEVENTs in `root` (a VCALENDAR) that overlap
  * `from`–`to` (epoch ms), repeating events expanded and changed
- * occurrences taken from their own VEVENT. Cancelled ones are left out.
+ * occurrences taken from their own VEVENT, also where the series isn't
+ * there (then they count as single events). Cancelled ones are left out.
  */
 export function expandEvents(
   ICAL: Ical,
@@ -138,9 +142,11 @@ export function expandEvents(
 ): Occurrence[] {
   const found: Occurrence[] = [];
   const vevents = root.getAllSubcomponents("vevent");
+  const series = new Set<unknown>();
   for (const component of vevents) {
     if (component.hasProperty("recurrence-id")) continue;
     const uid = component.getFirstPropertyValue("uid");
+    series.add(uid);
     // Changed occurrences belong to the series with the same UID.
     const event = new ICAL.Event(component, {
       exceptions: vevents.filter(
@@ -183,17 +189,19 @@ export function expandEvents(
       if (overlapping(occurrence, from, to)) found.push(occurrence);
     }
   }
-  // Changed occurrences that moved into the range from outside it.
+  // Changed occurrences that moved into the range from outside it, and ones
+  // without their series (you're only invited to these).
   for (const component of vevents) {
     if (!component.hasProperty("recurrence-id")) continue;
     const exception = new ICAL.Event(component);
     const planned = exception.recurrenceId.toJSDate().getTime();
-    if (planned >= from - MAX_EVENT_MS && planned < to) continue;
+    const alone = !series.has(component.getFirstPropertyValue("uid"));
+    if (!alone && planned >= from - MAX_EVENT_MS && planned < to) continue;
     const occurrence = {
       item: exception,
       start: exception.startDate,
       end: exception.endDate,
-      recurring: true,
+      recurring: !alone,
       recurrenceId: exception.recurrenceId,
     };
     if (overlapping(occurrence, from, to)) found.push(occurrence);
@@ -461,12 +469,17 @@ export function changeEvent(
   if (changes.start !== undefined) {
     const before = vevent.getFirstPropertyValue("dtstart") as IcalTime | null;
     const lines = ruleLines(vevent);
-    if (before && lines.length > 0 && changes.repeat === undefined)
-      setRuleLines(
-        ICAL,
-        vevent,
-        retimeRule(lines, eventTime(before), changes.start),
-      );
+    if (before && lines.length > 0 && changes.repeat === undefined) {
+      const moved = retimeRule(lines, eventTime(before), changes.start);
+      if (!moved) throw repeatFixedError();
+      setRuleLines(ICAL, vevent, moved);
+    }
+    // Only the start changes: an end given as a length stays where it was.
+    if (changes.end === undefined && !vevent.hasProperty("dtend")) {
+      const end = endOf(ICAL, vevent);
+      vevent.removeAllProperties("duration");
+      setTime(ICAL, vevent, "dtend", end);
+    }
     setTime(ICAL, vevent, "dtstart", changes.start);
     significant = true;
   }
@@ -509,6 +522,11 @@ export function changeEvent(
   vevent.updatePropertyWithValue("dtstamp", stamp);
   vevent.updatePropertyWithValue("last-modified", stamp);
   if (significant) bumpSequence(vevent);
+}
+
+/** When a VEVENT ends: its `DTEND`, or worked out from its `DURATION`. */
+export function endOf(ICAL: Ical, vevent: IcalComponent): EventTime {
+  return eventTime(new ICAL.Event(vevent).endDate);
 }
 
 /** Raises a VEVENT's `SEQUENCE` (a new version guests should get). */
@@ -757,36 +775,176 @@ export function overridesFrom(
 }
 
 /**
- * Moves a whole series' changed occurrences and left-out dates by as much
- * as its start moved (`shift` ms; whole days for all-day series), so they
- * stay attached to the same occurrences.
+ * An object with nothing but the VEVENT of one occurrence, for mails about
+ * it: its own changed one, or one made from its series.
+ */
+export function onlyOccurrence(
+  context: WriteContext,
+  root: IcalComponent,
+  occurrence: Occurrence,
+): IcalComponent {
+  const { ICAL } = context;
+  const copy = ICAL.Component.fromString(root.toString());
+  const master = masterOf(copy);
+  const { recurrenceId, start, end } = occurrence;
+  if (!master || !recurrenceId) return copy;
+  const own = overrideFor(context, copy, master, recurrenceId, start, end);
+  for (const vevent of copy.getAllSubcomponents("vevent"))
+    if (vevent !== own) copy.removeSubcomponent(vevent);
+  return copy;
+}
+
+/** How many occurrences a series' rule plans before `at`, left-out ones included (`COUNT` counts them too). */
+export function plannedBefore(master: IcalComponent, at: IcalTime): number {
+  const rule = master.getFirstPropertyValue("rrule") as IcalRecur | null;
+  const start = master.getFirstPropertyValue("dtstart") as IcalTime | null;
+  if (!rule || !start) return 0;
+  const end = at.toJSDate().getTime();
+  const iterator = rule.iterator(start);
+  let count = 0;
+  while (count < MAX_STEPS) {
+    const next = absent(iterator.next());
+    if (!next || next.toJSDate().getTime() >= end) break;
+    count++;
+  }
+  return count;
+}
+
+/** Keeps only the extra dates (`RDATE`) of a series that `keep` wants. */
+export function keepExtraDates(
+  ICAL: Ical,
+  vevent: IcalComponent,
+  keep: (at: number) => boolean,
+): void {
+  for (const property of vevent.getAllProperties("rdate")) {
+    const values = property.getValues() as (IcalTime | IcalPeriod)[];
+    const left = values.filter((value) =>
+      keep(
+        (value instanceof ICAL.Period ? value.start : value)
+          .toJSDate()
+          .getTime(),
+      ),
+    );
+    if (left.length === 0) vevent.removeProperty(property);
+    else if (left.length < values.length) property.setValues(left);
+  }
+}
+
+/**
+ * Moves times of a series as its start moved from `before` to `after`: as
+ * many days and as much on the clock where the series is planned.
+ */
+function mover(
+  ICAL: Ical,
+  before: IcalTime,
+  after: IcalTime,
+): (value: IcalTime) => IcalTime {
+  const DAY = 86_400_000;
+  const dayMs = (time: IcalTime) =>
+    Date.UTC(time.year, time.month - 1, time.day);
+  const clock = (time: IcalTime) =>
+    time.hour * 3600 + time.minute * 60 + time.second;
+  const zone = absent(before.zone);
+  const inZone = (time: IcalTime) =>
+    zone && !time.isDate && absent(time.zone)?.tzid !== zone.tzid
+      ? time.convertToZone(zone)
+      : time.clone();
+  const target = before.isDate ? after : inZone(after);
+  const days = Math.round((dayMs(target) - dayMs(before)) / DAY);
+  if (before.isDate !== after.isDate)
+    return (value) => {
+      const { year, month, day } = inZone(value);
+      const moved = ICAL.Time.fromData({ year, month, day, isDate: true });
+      moved.adjust(days, 0, 0, 0);
+      if (after.isDate) return moved;
+      const timed = after.clone();
+      timed.year = moved.year;
+      timed.month = moved.month;
+      timed.day = moved.day;
+      return timed;
+    };
+  const seconds = before.isDate ? 0 : clock(target) - clock(before);
+  return (value) => {
+    const moved = inZone(value);
+    moved.adjust(days, 0, 0, moved.isDate ? 0 : seconds);
+    const own = absent(value.zone);
+    return own && !moved.isDate && own.tzid !== zone?.tzid
+      ? moved.convertToZone(own)
+      : moved;
+  };
+}
+
+/** Moves every value of these properties, multi-value ones included. */
+function moveDates(
+  ICAL: Ical,
+  component: IcalComponent,
+  names: readonly string[],
+  move: (value: IcalTime) => IcalTime,
+) {
+  for (const name of names)
+    for (const property of component.getAllProperties(name)) {
+      const moved = (property.getValues() as (IcalTime | IcalPeriod)[]).map(
+        (value) =>
+          value instanceof ICAL.Period
+            ? new ICAL.Period({
+                start: move(value.start),
+                duration: value.getDuration(),
+              })
+            : move(value),
+      );
+      const [first] = moved;
+      if (!first) continue;
+      if (property.isMultiValue) property.setValues(moved);
+      else property.setValue(first);
+      if (!(first instanceof ICAL.Period)) setZoneParameter(property, first);
+    }
+}
+
+/**
+ * After a series' start moved from `before` to `after`: its left-out and
+ * extra dates and its changed occurrences move as much, so they stay
+ * attached to the same occurrences. Changed ones that still are when they
+ * were planned move themselves, too.
  */
 export function shiftSeries(
   ICAL: Ical,
   root: IcalComponent,
   master: IcalComponent,
-  shift: number,
+  before: IcalTime,
+  after: IcalTime,
 ): void {
-  if (shift === 0) return;
-  const move = (component: IcalComponent, name: string) => {
-    for (const property of component.getAllProperties(name)) {
-      const value = property.getFirstValue() as IcalTime;
-      const moved = value.clone();
-      if (moved.isDate) moved.adjust(Math.round(shift / 86_400_000), 0, 0, 0);
-      else moved.addDuration(ICAL.Duration.fromSeconds(shift / 1000));
-      property.setValue(moved);
-      setZoneParameter(property, moved);
-    }
-  };
-  move(master, "exdate");
+  if (before.isDate === after.isDate && before.compare(after) === 0) return;
+  const move = mover(ICAL, before, after);
+  moveDates(ICAL, master, ["exdate", "rdate"], move);
   const uid = master.getFirstPropertyValue("uid");
-  for (const vevent of root.getAllSubcomponents("vevent"))
-    if (
-      vevent !== master &&
-      vevent.getFirstPropertyValue("uid") === uid &&
-      vevent.hasProperty("recurrence-id")
-    )
-      move(vevent, "recurrence-id");
+  for (const vevent of root.getAllSubcomponents("vevent")) {
+    if (vevent === master || vevent.getFirstPropertyValue("uid") !== uid)
+      continue;
+    const planned = vevent.getFirstPropertyValue(
+      "recurrence-id",
+    ) as IcalTime | null;
+    if (!planned) continue;
+    const start = vevent.getFirstPropertyValue("dtstart") as IcalTime | null;
+    const asPlanned = start?.compare(planned) === 0;
+    moveDates(
+      ICAL,
+      vevent,
+      asPlanned && before.isDate === after.isDate
+        ? ["recurrence-id", "dtstart", "dtend"]
+        : ["recurrence-id"],
+      move,
+    );
+  }
+}
+
+/** Moves a series' extra dates (`RDATE`) as its start moved from `before` to `after`. */
+export function shiftExtraDates(
+  ICAL: Ical,
+  vevent: IcalComponent,
+  before: IcalTime,
+  after: IcalTime,
+): void {
+  moveDates(ICAL, vevent, ["rdate"], mover(ICAL, before, after));
 }
 
 /**

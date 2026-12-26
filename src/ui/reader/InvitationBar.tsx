@@ -199,6 +199,9 @@ function useAnswerTarget(
   );
 }
 
+/** Days looked through for clashes. */
+const MAX_CLASH_DAYS = 62;
+
 /** What else is planned at the event's time (in any ticked calendar). */
 function Clashes({
   eventId,
@@ -212,11 +215,16 @@ function Clashes({
   end: number;
 }) {
   const t = useT();
-  // The local day of the event.
+  // The local days of the event (at most two months of a very long one).
   const day = parseDay(dayKey(new Date(start)));
+  const last = parseDay(dayKey(new Date(Math.max(start, end - 1))));
+  const to = Math.min(
+    addDays(last, 1).getTime(),
+    addDays(day, MAX_CLASH_DAYS).getTime(),
+  );
   const { events, pending } = useCalendarData({
     from: day.toISOString(),
-    to: addDays(day, 1).toISOString(),
+    to: new Date(to).toISOString(),
   });
   if (pending && events.length === 0) return null;
   const clashes = events.filter(({ event }) => {

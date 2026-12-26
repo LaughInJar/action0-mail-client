@@ -2,7 +2,7 @@ import type { CalendarServerInfo } from "../../accounts/calendarServer";
 import {
   asCalendarId,
   asEventId,
-  timeOf,
+  repeatFixedError,
   type Calendar,
   type CalendarAccess,
   type CalendarEvent,
@@ -13,34 +13,49 @@ import {
   type EventChange,
   type EventChanges,
   type EventDraft,
+  type RespondOptions,
   type Rsvp,
   type SeriesScope,
   type WriteOptions,
 } from "../../core/calendar";
 import { MailError } from "../../core/errors";
 import type { EmailAddress } from "../../core/model";
-import { moveLike, splitRule, retimeRule, ruleOf } from "../../core/recurrence";
+import type { CalendarMail } from "../../core/provider";
+import {
+  dayOf,
+  moveLike,
+  retimeRule,
+  ruleOf,
+  splitRule,
+  splitSeries,
+} from "../../core/recurrence";
 import {
   absent,
   addZones,
   answer,
+  bumpSequence,
   changeEvent,
   draftOf,
+  endOf,
   eventTime,
   excludeOccurrence,
   expandEvents,
   findOverride,
+  keepExtraDates,
   loadIcal,
   masterOf,
   newEventObject,
+  onlyOccurrence,
   overrideFor,
   overridesFrom,
+  plannedBefore,
   readEvent,
   registerZones,
   ruleLines,
   serialize,
   setRuleLines,
   setTime,
+  shiftExtraDates,
   shiftSeries,
   type Ical,
   type IcalComponent,
@@ -258,8 +273,9 @@ export class CaldavCalendarProvider implements CalendarProvider {
   async respond(
     event: CalendarEvent,
     response: Rsvp,
-    signal?: AbortSignal,
+    options: RespondOptions = {},
   ): Promise<CalendarEvent> {
+    const { signal } = options;
     const ICAL = await loadIcal();
     const me = this.#addresses();
     if (event.inCalendar === false) {
@@ -277,7 +293,7 @@ export class CaldavCalendarProvider implements CalendarProvider {
       const collection = await this.#collection(event.calendarId, signal);
       const url = `${collection.url}${encodeURIComponent(event.uid ?? crypto.randomUUID())}.ics`;
       await this.#put(collection, url, root, undefined, signal);
-      await this.#reply(ICAL, root, response);
+      await this.#deliver(this.#reply(ICAL, root, response), options);
       return this.#firstEvent(ICAL, collection, url, root);
     }
     const located = await this.#locate(ICAL, event, signal);
@@ -291,7 +307,7 @@ export class CaldavCalendarProvider implements CalendarProvider {
       signal,
     );
     if (!this.#serverSends(located.root))
-      await this.#reply(ICAL, located.root, response);
+      await this.#deliver(this.#reply(ICAL, located.root, response), options);
     const again = await this.#locate(ICAL, event, signal);
     return this.#event(again.collection, again.url, again.occurrence);
   }
@@ -398,13 +414,18 @@ export class CaldavCalendarProvider implements CalendarProvider {
       undefined,
       options.signal,
     );
-    await this.#invite(ICAL, root, [], options);
+    if (options.notify)
+      await this.#deliver(this.#invite(ICAL, root, []), options);
     return {
       event: this.#firstEvent(ICAL, collection, url, root),
       undo: async (undo) => {
         etag = await this.#latestEtag(collection, url, etag, undo.signal);
         await this.#delete(collection, url, etag, undo.signal);
-        await this.#cancel(ICAL, root, guestsOf(root, this.#addresses()), undo);
+        if (undo.notify)
+          await this.#deliver(
+            this.#cancel(ICAL, root, guestsOf(root, this.#addresses())),
+            undo,
+          );
       },
     };
   }
@@ -421,16 +442,19 @@ export class CaldavCalendarProvider implements CalendarProvider {
     const { collection, url, root, master, occurrence } = located;
     if (collection.readOnly) throw readOnly();
     const me = this.#addresses();
-    const guestsBefore = guestsOf(root, me);
     const series = ruleLines(master).length > 0;
     const planned = occurrence.recurrenceId;
     const masterStart = master.getFirstPropertyValue("dtstart") as IcalTime;
     const first =
       planned === undefined ||
       planned.toJSDate().getTime() === masterStart.toJSDate().getTime();
+    /** Mails about one occurrence say nothing about the others. */
+    let about = (): IcalComponent => root;
+    let guestsBefore = guestsOf(root, me);
     let created: { url: string; root: IcalComponent } | undefined;
     if (!series || planned === undefined) {
-      changeEvent(context, master, changes);
+      // One of a series whose others aren't here has a VEVENT of its own.
+      changeEvent(context, occurrence.item.component, changes);
     } else if (scope === "this") {
       // An occurrence can't repeat on its own.
       const { repeat: _repeat, ...own } = changes;
@@ -442,18 +466,20 @@ export class CaldavCalendarProvider implements CalendarProvider {
         occurrence.start,
         occurrence.end,
       );
+      about = () => onlyOccurrence(context, root, occurrence);
+      guestsBefore = guestsOf(about(), me);
       changeEvent(context, override, own);
     } else if (scope === "all" || first) {
       const start = changes.start
-        ? moveLike(eventTime(masterStart), event.start, changes.start)
+        ? moveLike(
+            eventTime(masterStart),
+            eventTime(occurrence.start),
+            changes.start,
+          )
         : undefined;
-      const masterEnd = master.getFirstPropertyValue(
-        "dtend",
-      ) as IcalTime | null;
-      const end =
-        changes.end && masterEnd
-          ? moveLike(eventTime(masterEnd), event.end, changes.end)
-          : changes.end;
+      const end = changes.end
+        ? moveLike(endOf(ICAL, master), eventTime(occurrence.end), changes.end)
+        : undefined;
       changeEvent(context, master, {
         ...changes,
         ...(start ? { start } : {}),
@@ -464,7 +490,8 @@ export class CaldavCalendarProvider implements CalendarProvider {
           ICAL,
           root,
           master,
-          timeOf(start) - timeOf(eventTime(masterStart)),
+          masterStart,
+          master.getFirstPropertyValue("dtstart") as IcalTime,
         );
     } else {
       created = this.#split(
@@ -478,52 +505,51 @@ export class CaldavCalendarProvider implements CalendarProvider {
       );
     }
     addZones(ICAL, root);
-    const etag = await this.#put(
-      collection,
-      url,
-      root,
-      located.etag,
-      options.signal,
-    );
-    let createdEtag: string | undefined;
-    if (created)
-      createdEtag = await this.#put(
+    let etag: string | undefined;
+    const save = async () => {
+      etag = await this.#put(
         collection,
-        created.url,
-        created.root,
-        undefined,
+        url,
+        root,
+        located.etag,
         options.signal,
       );
-    await this.#invite(ICAL, root, guestsBefore, options);
-    if (created) await this.#invite(ICAL, created.root, [], options);
-    const before = located.text;
+    };
+    if (created) {
+      const { url: newUrl, root: newRoot } = created;
+      await splitSeries({
+        create: () =>
+          this.#put(collection, newUrl, newRoot, undefined, options.signal),
+        shorten: save,
+        remove: (newEtag) =>
+          this.#delete(collection, newUrl, newEtag, undefined),
+      });
+    } else await save();
+    if (options.notify)
+      await this.#deliver(
+        [
+          ...this.#invite(ICAL, about(), guestsBefore),
+          ...(created ? this.#invite(ICAL, created.root, []) : []),
+        ],
+        options,
+      );
+    const restore = this.#restore(ICAL, located, root, etag);
     return {
       undo: async (undo) => {
+        const mails = await restore(undo);
         if (created) {
           const latest = await this.#latestEtag(
             collection,
             created.url,
-            createdEtag,
+            undefined,
             undo.signal,
           );
           await this.#delete(collection, created.url, latest, undo.signal);
-          await this.#cancel(
-            ICAL,
-            created.root,
-            guestsOf(created.root, me),
-            undo,
+          mails.push(
+            ...this.#cancel(ICAL, created.root, guestsOf(created.root, me)),
           );
         }
-        const previous = parse(ICAL, before);
-        if (!previous) return;
-        const latest = await this.#latestEtag(
-          collection,
-          url,
-          etag,
-          undo.signal,
-        );
-        await this.#put(collection, url, previous, latest, undo.signal);
-        await this.#invite(ICAL, previous, guestsOf(root, me), undo);
+        if (undo.notify) await this.#deliver(mails, undo);
       },
     };
   }
@@ -542,26 +568,38 @@ export class CaldavCalendarProvider implements CalendarProvider {
     const guests = guestsOf(root, me);
     const planned = occurrence.recurrenceId;
     const masterStart = master.getFirstPropertyValue("dtstart") as IcalTime;
+    // One of several of a series whose others aren't here.
+    const alone =
+      planned !== undefined &&
+      ruleLines(master).length === 0 &&
+      root.getAllSubcomponents("vevent").length > 1;
     const whole =
-      ruleLines(master).length === 0 ||
+      (ruleLines(master).length === 0 && !alone) ||
       planned === undefined ||
-      scope === "all" ||
-      (scope === "following" &&
-        planned.toJSDate().getTime() === masterStart.toJSDate().getTime());
+      (!alone &&
+        (scope === "all" ||
+          (scope === "following" &&
+            planned.toJSDate().getTime() ===
+              masterStart.toJSDate().getTime())));
     if (whole) {
       await this.#delete(collection, url, located.etag, options.signal);
-      await this.#cancel(ICAL, root, guests, options);
+      if (options.notify)
+        await this.#deliver(this.#cancel(ICAL, root, guests), options);
       return {
         undo: async (undo) => {
           const previous = parse(ICAL, text);
           if (!previous) return;
+          if (guests.length > 0) this.#renew(context, previous, root);
           await this.#put(collection, url, previous, undefined, undo.signal);
-          await this.#invite(ICAL, previous, [], undo);
+          if (undo.notify)
+            await this.#deliver(this.#invite(ICAL, previous, []), undo);
         },
       };
     }
-    if (scope === "this") {
-      excludeOccurrence(context, root, master, planned);
+    /** Saves the object without what was deleted, tells the guests, and undoes that. */
+    const save = async (
+      mails: () => readonly Outgoing[],
+    ): Promise<EventChange> => {
       const etag = await this.#put(
         collection,
         url,
@@ -569,8 +607,20 @@ export class CaldavCalendarProvider implements CalendarProvider {
         located.etag,
         options.signal,
       );
-      await this.#cancel(ICAL, root, guests, options, [planned]);
-      return this.#restore(ICAL, collection, url, text, etag);
+      if (options.notify) await this.#deliver(mails(), options);
+      const restore = this.#restore(ICAL, located, root, etag);
+      return {
+        undo: async (undo) => {
+          const again = await restore(undo);
+          if (undo.notify) await this.#deliver(again, undo);
+        },
+      };
+    };
+    if (alone || scope === "this") {
+      const about = onlyOccurrence(context, root, occurrence);
+      if (alone) root.removeSubcomponent(occurrence.item.component);
+      else excludeOccurrence(context, root, master, planned);
+      return save(() => this.#cancel(ICAL, about, guestsOf(about, me)));
     }
     // "This and following": the series ends before this occurrence.
     const lines = ruleLines(master);
@@ -582,16 +632,11 @@ export class CaldavCalendarProvider implements CalendarProvider {
       planned.toJSDate().getTime(),
     ))
       root.removeSubcomponent(override);
+    const end = planned.toJSDate().getTime();
+    keepExtraDates(ICAL, master, (at) => at < end);
     changeEvent(context, master, {});
-    const etag = await this.#put(
-      collection,
-      url,
-      root,
-      located.etag,
-      options.signal,
-    );
-    await this.#invite(ICAL, root, [], options);
-    return this.#restore(ICAL, collection, url, text, etag);
+    bumpSequence(master);
+    return save(() => this.#invite(ICAL, root, guests));
   }
 
   // ------------------------------------------------------------ internals
@@ -819,28 +864,47 @@ export class CaldavCalendarProvider implements CalendarProvider {
     return collection.store.get(url)?.etag;
   }
 
-  /** Undo for a change to one object: its previous text goes back. */
+  /**
+   * Undo for a change to one object (`changed`): its previous text goes
+   * back. Resolves to the mails that tell its guests.
+   */
   #restore(
     ICAL: Ical,
-    collection: Collection,
-    url: string,
-    before: string,
+    { collection, url, text }: Located,
+    changed: IcalComponent,
     etag: string | undefined,
-  ): EventChange {
-    return {
-      undo: async (undo) => {
-        const previous = parse(ICAL, before);
-        if (!previous) return;
-        const latest = await this.#latestEtag(
-          collection,
-          url,
-          etag,
-          undo.signal,
-        );
-        await this.#put(collection, url, previous, latest, undo.signal);
-        await this.#invite(ICAL, previous, [], undo);
-      },
+  ): (undo: WriteOptions) => Promise<Outgoing[]> {
+    return async (undo) => {
+      const previous = parse(ICAL, text);
+      if (!previous) return [];
+      const me = this.#addresses();
+      const guests = guestsOf(changed, me);
+      if (guests.length > 0 || guestsOf(previous, me).length > 0)
+        this.#renew(this.#context(ICAL), previous, changed);
+      const latest = await this.#latestEtag(collection, url, etag, undo.signal);
+      await this.#put(collection, url, previous, latest, undo.signal);
+      return this.#invite(ICAL, previous, guests);
     };
+  }
+
+  /**
+   * Makes `previous`, which goes back over `changed`, the newer version:
+   * the guests' programs ignore one with a lower `SEQUENCE`.
+   */
+  #renew(
+    context: WriteContext,
+    previous: IcalComponent,
+    changed: IcalComponent,
+  ) {
+    const sequences = [previous, changed]
+      .flatMap((root) => root.getAllSubcomponents("vevent"))
+      .map((vevent) => Number(vevent.getFirstPropertyValue("sequence") ?? 0))
+      .filter(Number.isFinite);
+    for (const vevent of previous.getAllSubcomponents("vevent")) {
+      changeEvent(context, vevent, {});
+      vevent.updatePropertyWithValue("sequence", Math.max(0, ...sequences));
+      bumpSequence(vevent);
+    }
   }
 
   /**
@@ -859,26 +923,19 @@ export class CaldavCalendarProvider implements CalendarProvider {
   ): { url: string; root: IcalComponent } {
     const planned = occurrence.recurrenceId ?? occurrence.start;
     const lines = ruleLines(master);
-    const counted = lines.some((line) => /COUNT=/i.test(line));
-    const masterStart = master.getFirstPropertyValue("dtstart") as IcalTime;
-    const before = counted
-      ? expandEvents(
-          ICAL,
-          root,
-          masterStart.toJSDate().getTime(),
-          planned.toJSDate().getTime(),
-        ).length
-      : 0;
-    const { old, rest } = splitRule(lines, eventTime(planned), before);
+    const { old, rest } = splitRule(
+      lines,
+      eventTime(planned),
+      plannedBefore(master, planned),
+    );
+    const at = planned.toJSDate().getTime();
     const fresh = ICAL.Component.fromString(master.toString());
     setRuleLines(ICAL, master, old);
-    for (const override of overridesFrom(
-      root,
-      master,
-      planned.toJSDate().getTime(),
-    ))
+    for (const override of overridesFrom(root, master, at))
       root.removeSubcomponent(override);
+    keepExtraDates(ICAL, master, (date) => date < at);
     changeEvent(context, master, {});
+    bumpSequence(master);
 
     const uid = crypto.randomUUID();
     fresh.updatePropertyWithValue("uid", uid);
@@ -886,16 +943,24 @@ export class CaldavCalendarProvider implements CalendarProvider {
     fresh.updatePropertyWithValue("sequence", 0);
     const start = changes.start ?? eventTime(occurrence.start);
     const end = changes.end ?? eventTime(occurrence.end);
-    setRuleLines(
+    // One that was moved on its own only counts where it was planned once
+    // the day changes: the rule names that day.
+    const own = eventTime(occurrence.start);
+    const from = dayOf(start) === dayOf(own) ? own : eventTime(planned);
+    let repeats: string[] | undefined = [];
+    if (changes.repeat === undefined || changes.repeat?.kind === "custom")
+      repeats = retimeRule(rest, from, start);
+    else if (changes.repeat) repeats = [ruleOf(changes.repeat, start)];
+    if (!repeats) throw repeatFixedError();
+    setRuleLines(ICAL, fresh, repeats);
+    setTime(ICAL, fresh, "dtstart", start);
+    keepExtraDates(ICAL, fresh, (date) => date >= at);
+    shiftExtraDates(
       ICAL,
       fresh,
-      changes.repeat === undefined || changes.repeat?.kind === "custom"
-        ? retimeRule(rest, eventTime(occurrence.start), start)
-        : changes.repeat
-          ? [ruleOf(changes.repeat, start)]
-          : [],
+      planned,
+      fresh.getFirstPropertyValue("dtstart") as IcalTime,
     );
-    setTime(ICAL, fresh, "dtstart", start);
     fresh.removeAllProperties("duration");
     setTime(ICAL, fresh, "dtend", end);
     const { start: _start, end: _end, repeat: _repeat, ...fields } = changes;
@@ -909,78 +974,76 @@ export class CaldavCalendarProvider implements CalendarProvider {
   }
 
   /**
-   * Tells the guests about a new or changed object (when this provider
-   * sends the mails and the user said so); guests no longer invited hear
-   * it's cancelled.
+   * The mails that tell the guests about a new or changed object, if this
+   * provider sends them (`guestsBefore`: who was invited until now); guests
+   * no longer invited hear it's cancelled.
    */
-  async #invite(
+  #invite(
     ICAL: Ical,
     root: IcalComponent,
     guestsBefore: readonly EmailAddress[],
-    options: WriteOptions,
-  ): Promise<void> {
-    if (this.#serverSends(root) || !options.notify) return;
+  ): Outgoing[] {
+    if (this.#serverSends(root)) return [];
     const me = this.#me();
     // Without guests the event has no organizer any more: it was the user.
     const organizer =
       organizerOf(root) ?? (guestsBefore.length > 0 ? me : undefined);
-    if (!me || !organizer) return;
-    if (!this.#addresses().has(organizer.address.toLowerCase())) return;
-    const mailer = this.#options.mailerFor(organizer.address);
-    if (!mailer) return;
+    if (!me || !organizer) return [];
+    if (!this.#addresses().has(organizer.address.toLowerCase())) return [];
+    const send = this.#options.mailerFor(organizer.address);
+    if (!send) return [];
     const texts = this.#options.texts();
     const guests = guestsOf(root, this.#addresses());
-    if (guests.length > 0)
-      await mailer(
-        requestMail(
-          ICAL,
-          root,
-          organizer,
-          guests,
-          texts,
-          guestsBefore.length > 0,
-        ),
-      );
-    const removed = guestsBefore.filter(
-      (before) =>
-        !guests.some(
-          (guest) =>
-            guest.address.toLowerCase() === before.address.toLowerCase(),
-        ),
+    const known = new Set(
+      guestsBefore.map((guest) => guest.address.toLowerCase()),
     );
-    if (removed.length > 0)
-      await mailer(cancelMail(ICAL, root, organizer, removed, texts));
+    const listed = (list: readonly EmailAddress[], address: EmailAddress) =>
+      list.some(
+        (guest) =>
+          guest.address.toLowerCase() === address.address.toLowerCase(),
+      );
+    const removed = guestsBefore.filter((before) => !listed(guests, before));
+    const added = guests.filter(
+      (guest) => !known.has(guest.address.toLowerCase()),
+    );
+    const staying = guests.filter((guest) => !added.includes(guest));
+    return [
+      ...(staying.length > 0
+        ? [requestMail(ICAL, root, organizer, staying, texts, true)]
+        : []),
+      // For new guests it's an invitation, not an update.
+      ...(added.length > 0
+        ? [requestMail(ICAL, root, organizer, added, texts, false)]
+        : []),
+      ...(removed.length > 0
+        ? [cancelMail(ICAL, root, organizer, removed, texts)]
+        : []),
+    ].map((mail) => ({ send, mail }));
   }
 
-  /** Tells these guests the object (or some occurrences) is cancelled. */
-  async #cancel(
+  /**
+   * The mail that tells these guests the object (deleted by now) is
+   * cancelled, if this provider sends it: as its newest version.
+   */
+  #cancel(
     ICAL: Ical,
     root: IcalComponent,
     guests: readonly EmailAddress[],
-    options: WriteOptions,
-    recurrenceIds: readonly IcalTime[] = [],
-  ): Promise<void> {
-    if (guests.length === 0 || this.#serverSends(root) || !options.notify)
-      return;
+  ): Outgoing[] {
+    if (guests.length === 0 || this.#serverSends(root)) return [];
     const organizer = organizerOf(root);
     if (!organizer || !this.#addresses().has(organizer.address.toLowerCase()))
-      return;
-    const mailer = this.#options.mailerFor(organizer.address);
-    if (!mailer) return;
-    await mailer(
-      cancelMail(
-        ICAL,
-        root,
-        organizer,
-        guests,
-        this.#options.texts(),
-        recurrenceIds,
-      ),
-    );
+      return [];
+    const send = this.#options.mailerFor(organizer.address);
+    if (!send) return [];
+    for (const vevent of root.getAllSubcomponents("vevent"))
+      bumpSequence(vevent);
+    const texts = this.#options.texts();
+    return [{ send, mail: cancelMail(ICAL, root, organizer, guests, texts) }];
   }
 
-  /** Sends the user's answer to the organizer, from the address they're invited at. */
-  async #reply(ICAL: Ical, root: IcalComponent, response: Rsvp) {
+  /** The user's answer to the organizer, from the address they're invited at. */
+  #reply(ICAL: Ical, root: IcalComponent, response: Rsvp): Outgoing[] {
     const mail = replyMail(
       ICAL,
       root,
@@ -989,10 +1052,45 @@ export class CaldavCalendarProvider implements CalendarProvider {
       this.#options.texts(),
       this.#me()?.name,
     );
-    if (!mail) return;
-    const mailer = this.#options.mailerFor(mail.from.address);
-    if (mailer) await mailer(mail);
+    if (!mail) return [];
+    const send = this.#options.mailerFor(mail.from.address);
+    return send ? [{ send, mail }] : [];
   }
+
+  /**
+   * Sends the mails about a change that's saved already: one that fails
+   * doesn't undo it, but is reported (`onUnsent`) and can be sent again.
+   */
+  async #deliver(
+    mails: readonly Outgoing[],
+    { onUnsent }: Pick<WriteOptions, "onUnsent">,
+  ): Promise<void> {
+    let left = mails;
+    const send = async () => {
+      const failed: Outgoing[] = [];
+      let error: unknown;
+      for (const outgoing of left)
+        try {
+          await outgoing.send(outgoing.mail);
+        } catch (cause) {
+          error ??= cause;
+          failed.push(outgoing);
+        }
+      left = failed;
+      if (failed.length > 0) throw error;
+    };
+    try {
+      await send();
+    } catch (error) {
+      onUnsent?.({ error, resend: send });
+    }
+  }
+}
+
+/** A calendar mail, and what sends it. */
+interface Outgoing {
+  readonly send: CalendarMailer;
+  readonly mail: CalendarMail;
 }
 
 /** Parses an object; undefined if it isn't iCalendar. */

@@ -9,7 +9,7 @@ import {
   wantsAppMenu,
 } from "../common/menuPosition";
 import { useLongPress } from "../messages/useLongPress";
-import { eventColor, eventKey, shortTime, titleOf } from "./format";
+import { eventColor, eventKey, shortTime, startTime, titleOf } from "./format";
 import { useOpenEventMenu } from "./useEventMenu";
 
 /**
@@ -104,7 +104,7 @@ export function EventChip({
       )}
       {!compact && !isAllDay(event) && !fill && (
         <span className="shrink-0 text-zinc-500 tabular-nums dark:text-zinc-400">
-          {time.split(/[–-]/)[0]?.trim()}
+          {startTime(event, t, day)}
         </span>
       )}
       <span className="min-w-0 truncate font-medium">{title}</span>
@@ -112,7 +112,7 @@ export function EventChip({
         <span
           className={`truncate opacity-80 ${short ? "hidden shrink-0 @min-[7rem]:inline" : "text-[0.65rem]"}`}
         >
-          {short ? time.split(/[–-]/)[0]?.trim() : time}
+          {short ? startTime(event, t, day) : time}
         </span>
       )}
       {resizable && (

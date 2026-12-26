@@ -106,6 +106,149 @@ describe("repeat rules", () => {
     ]);
   });
 
+  describe("moved by whole days", () => {
+    const vienna = (dateTime: string): EventTime => ({
+      dateTime,
+      timeZone: "Europe/Vienna",
+    });
+    const monday = vienna("2026-10-19T08:00:00.000Z");
+    const tuesday = vienna("2026-10-20T08:00:00.000Z");
+
+    it("takes every weekday along, and back", () => {
+      const moved = retimeRule(
+        ["RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR"],
+        monday,
+        tuesday,
+      );
+      expect(moved).toEqual(["RRULE:FREQ=WEEKLY;BYDAY=TU,TH,SA"]);
+      expect(retimeRule(moved ?? [], tuesday, monday)).toEqual([
+        "RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR",
+      ]);
+      expect(
+        retimeRule(["RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"], monday, tuesday),
+      ).toEqual(["RRULE:FREQ=WEEKLY;BYDAY=TU,WE,TH,FR,SA"]);
+    });
+
+    it("moves the week's start with several days every other week", () => {
+      expect(
+        retimeRule(
+          ["RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,SU"],
+          monday,
+          tuesday,
+        ),
+      ).toEqual(["RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,MO;WKST=TU"]);
+    });
+
+    it("knows the rules that can't move by a day, but by time", () => {
+      for (const rule of [
+        "RRULE:FREQ=MONTHLY;BYDAY=2TU",
+        "RRULE:FREQ=MONTHLY;BYDAY=TU;BYSETPOS=2",
+        "RRULE:FREQ=MONTHLY;BYMONTHDAY=-1",
+        "RRULE:FREQ=MONTHLY;BYMONTHDAY=1,28",
+        "RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10",
+      ]) {
+        expect(retimeRule([rule], monday, tuesday)).toBeUndefined();
+        expect(
+          retimeRule([rule], monday, vienna("2026-10-19T09:00:00.000Z")),
+        ).toEqual([rule]);
+      }
+      expect(
+        retimeRule(["RRULE:FREQ=MONTHLY;BYMONTHDAY=1,15"], monday, tuesday),
+      ).toEqual(["RRULE:FREQ=MONTHLY;BYMONTHDAY=2,16"]);
+      // Over the end of a month and a year.
+      expect(
+        retimeRule(
+          ["RRULE:FREQ=YEARLY;BYMONTH=12;BYMONTHDAY=31"],
+          { date: "2026-12-31" },
+          { date: "2027-01-01" },
+        ),
+      ).toEqual(["RRULE:FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=1"]);
+    });
+
+    it("keeps the last occurrence, and a last day the user chose", () => {
+      const later = vienna("2026-10-19T09:30:00.000Z");
+      // Until the very time of the last occurrence (in winter time).
+      expect(
+        retimeRule(["RRULE:FREQ=WEEKLY;UNTIL=20261228T090000Z"], monday, later),
+      ).toEqual(["RRULE:FREQ=WEEKLY;UNTIL=20261228T103000Z"]);
+      expect(
+        retimeRule(["RRULE:FREQ=WEEKLY;UNTIL=20261231T225959Z"], monday, later),
+      ).toEqual(["RRULE:FREQ=WEEKLY;UNTIL=20261231T225959Z"]);
+      // All-day events end on a day, timed ones at a time.
+      expect(
+        retimeRule(["RRULE:FREQ=WEEKLY;UNTIL=20261231T225959Z"], monday, {
+          date: "2026-10-19",
+        }),
+      ).toEqual(["RRULE:FREQ=WEEKLY;UNTIL=20261231"]);
+      expect(
+        retimeRule(
+          ["RRULE:FREQ=WEEKLY;UNTIL=20261231"],
+          { date: "2026-10-19" },
+          monday,
+        ),
+      ).toEqual(["RRULE:FREQ=WEEKLY;UNTIL=20261231T225959Z"]);
+    });
+
+    it("takes left-out and extra dates along", () => {
+      expect(
+        retimeRule(
+          [
+            "RRULE:FREQ=WEEKLY;BYDAY=MO",
+            "EXDATE;TZID=Europe/Vienna:20261026T100000,20261102T100000",
+            "RDATE:20261021T080000Z",
+          ],
+          monday,
+          vienna("2026-10-20T09:00:00.000Z"),
+        ),
+      ).toEqual([
+        "RRULE:FREQ=WEEKLY;BYDAY=TU",
+        "EXDATE:20261027T100000Z,20261103T100000Z",
+        "RDATE:20261022T090000Z",
+      ]);
+      expect(
+        retimeRule(
+          ["EXDATE;VALUE=DATE:20261026"],
+          { date: "2026-10-19" },
+          { date: "2026-10-18" },
+        ),
+      ).toEqual(["EXDATE;VALUE=DATE:20261025"]);
+    });
+  });
+
+  it("moves by the clock, whatever daylight saving does in between", () => {
+    const vienna = (dateTime: string): EventTime => ({
+      dateTime,
+      timeZone: "Europe/Vienna",
+    });
+    // A series since February (winter time), dragged in October (summer time).
+    const start = vienna("2026-02-05T09:00:00.000Z");
+    const from = vienna("2026-10-22T08:00:00.000Z");
+    // By a week, across the change on 25 October: still 10:00.
+    expect(moveLike(start, from, vienna("2026-10-29T09:00:00.000Z"))).toEqual(
+      vienna("2026-02-12T09:00:00.000Z"),
+    );
+    // An hour later: 11:00 in February too.
+    expect(moveLike(start, from, vienna("2026-10-22T09:00:00.000Z"))).toEqual(
+      vienna("2026-02-05T10:00:00.000Z"),
+    );
+    // Before midnight: the day before.
+    expect(moveLike(start, from, vienna("2026-10-21T21:30:00.000Z"))).toEqual(
+      vienna("2026-02-04T22:30:00.000Z"),
+    );
+    // All-day to timed keeps the clock time in the other half of the year.
+    expect(
+      moveLike({ date: "2026-02-05" }, { date: "2026-10-22" }, from),
+    ).toEqual(vienna("2026-02-05T09:00:00.000Z"));
+    // An evening event that turns all-day stays on its day.
+    expect(
+      moveLike(
+        vienna("2026-02-05T18:00:00.000Z"),
+        vienna("2026-10-22T17:00:00.000Z"),
+        { date: "2026-10-22" },
+      ),
+    ).toEqual({ date: "2026-02-05" });
+  });
+
   it("moves a series' start like one of its occurrences moved", () => {
     const occurrence: EventTime = {
       dateTime: "2026-11-05T09:00:00.000Z",

@@ -480,15 +480,16 @@ describe("GoogleCalendarProvider changes", () => {
       "following",
       { notify: false },
     );
-    expect(calls[0]).toMatchObject({
+    // The new series comes first, so nothing is lost if the second step fails.
+    expect(calls[1]).toMatchObject({
       method: "PATCH",
       id: "ser",
       body: {
         recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=TH;UNTIL=20261029T085959Z"],
       },
     });
-    expect(calls[1]?.method).toBe("POST");
-    expect(calls[1]?.body).toMatchObject({
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.body).toMatchObject({
       summary: "New jour fixe",
       start: {
         dateTime: "2026-10-29T09:00:00.000Z",
@@ -500,13 +501,133 @@ describe("GoogleCalendarProvider changes", () => {
 
     await change.undo({ notify: false });
     expect(calls[2]).toMatchObject({
-      method: "DELETE",
-      id: calls[1]?.body?.id,
-    });
-    expect(calls[3]).toMatchObject({
       method: "PATCH",
       id: "ser",
       body: { recurrence: master.recurrence },
+    });
+    expect(calls[3]).toMatchObject({
+      method: "DELETE",
+      id: calls[0]?.body?.id,
+    });
+  });
+
+  it("takes the new series back if the old one can't be shortened", async () => {
+    const { calls, store } = serve([master, third]);
+    server.use(
+      http.patch(path("events/ser"), () =>
+        HttpResponse.json(
+          { error: { code: 403, message: "Forbidden" } },
+          { status: 403 },
+        ),
+      ),
+    );
+    await expect(
+      setup().provider.updateEvent(
+        toCalendarEvent(CAL, third),
+        { title: "New jour fixe" },
+        "following",
+        { notify: false },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(calls.map((call) => call.method)).toEqual(["POST", "DELETE"]);
+    expect(calls[1]?.id).toBe(calls[0]?.body?.id);
+    expect(store.get("ser")).toEqual(master);
+  });
+
+  it("moves every weekday of a series along, by the clock", async () => {
+    const start = {
+      dateTime: "2026-10-19T10:00:00+02:00",
+      timeZone: "Europe/Vienna",
+    };
+    const end = {
+      dateTime: "2026-10-19T11:00:00+02:00",
+      timeZone: "Europe/Vienna",
+    };
+    const series = {
+      ...master,
+      start,
+      end,
+      recurrence: [
+        "RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR",
+        "EXDATE;TZID=Europe/Vienna:20261102T100000",
+      ],
+    };
+    // Friday 30 October, in winter time.
+    const friday = {
+      ...third,
+      start: {
+        dateTime: "2026-10-30T10:00:00+01:00",
+        timeZone: "Europe/Vienna",
+      },
+      end: {
+        dateTime: "2026-10-30T11:00:00+01:00",
+        timeZone: "Europe/Vienna",
+      },
+    };
+    const { calls } = serve([series, friday]);
+    await setup().provider.updateEvent(
+      toCalendarEvent(CAL, friday),
+      {
+        start: {
+          dateTime: "2026-10-31T09:00:00.000Z",
+          timeZone: "Europe/Vienna",
+        },
+        end: {
+          dateTime: "2026-10-31T10:00:00.000Z",
+          timeZone: "Europe/Vienna",
+        },
+      },
+      "all",
+      { notify: false },
+    );
+    expect(calls[0]?.body).toMatchObject({
+      start: { dateTime: "2026-10-20T08:00:00.000Z" },
+      end: { dateTime: "2026-10-20T09:00:00.000Z" },
+      recurrence: [
+        "RRULE:FREQ=WEEKLY;BYDAY=TU,TH,SA",
+        "EXDATE:20261103T090000Z",
+      ],
+    });
+  });
+
+  it("says when a repeat can't move to another day, before writing anything", async () => {
+    const { calls } = serve([
+      { ...master, recurrence: ["RRULE:FREQ=MONTHLY;BYDAY=4TH"] },
+      third,
+    ]);
+    const { provider } = setup();
+    const friday = {
+      start: {
+        dateTime: "2026-10-30T09:00:00.000Z",
+        timeZone: "Europe/Vienna",
+      },
+    };
+    for (const scope of ["all", "following"] as const)
+      await expect(
+        provider.updateEvent(toCalendarEvent(CAL, third), friday, scope, {
+          notify: false,
+        }),
+      ).rejects.toMatchObject({ reason: "repeatFixed" });
+    expect(calls).toEqual([]);
+  });
+
+  it("clears the other kind of time when an event turns all-day, and back", async () => {
+    const plain: GoogleEvent = { ...single, id: "one" };
+    const { calls } = serve([plain]);
+    const change = await setup().provider.updateEvent(
+      toCalendarEvent(CAL, plain),
+      { start: { date: "2026-10-22" }, end: { date: "2026-10-23" } },
+      "all",
+      { notify: false },
+    );
+    expect(calls[0]?.body).toEqual({
+      start: { date: "2026-10-22", dateTime: null, timeZone: null },
+      end: { date: "2026-10-23", dateTime: null, timeZone: null },
+    });
+    await change.undo({ notify: false });
+    expect(calls[1]?.body).toEqual({
+      start: { ...plain.start, date: null },
+      end: { ...plain.end, date: null },
     });
   });
 
@@ -599,6 +720,8 @@ describe("GoogleCalendarProvider changes", () => {
       },
       videoCallFixed: false,
       firstOccurrence: false,
+      // Google allows five; the one by email counts.
+      maxReminders: 4,
     });
   });
 });
@@ -681,6 +804,48 @@ describe("Google reminders", () => {
           { method: "popup", minutes: 10 },
           { method: "popup", minutes: 60 },
           { method: "email", minutes: 1440 },
+        ],
+      },
+    });
+  });
+
+  it("keeps the calendar's email reminder when an event gets its own", async () => {
+    let body: Record<string, unknown> | undefined;
+    const CAL = "me@example.com";
+    const usesDefaults = {
+      ...designReview,
+      organizer: { email: CAL, self: true },
+      reminders: { useDefault: true },
+    };
+    const own = url(`calendars/${encodeURIComponent(CAL)}/events/ev1`);
+    server.use(
+      http.get(own, () => HttpResponse.json(usesDefaults)),
+      http.get(url("users/me/calendarList/:id"), () =>
+        HttpResponse.json({
+          id: CAL,
+          defaultReminders: [
+            { method: "popup", minutes: 10 },
+            { method: "email", minutes: 60 },
+          ],
+        }),
+      ),
+      http.patch(own, async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json(usesDefaults);
+      }),
+    );
+    await setup().provider.updateEvent(
+      toCalendarEvent(CAL, usesDefaults),
+      { reminders: [30] },
+      "all",
+      { notify: false },
+    );
+    expect(body).toEqual({
+      reminders: {
+        useDefault: false,
+        overrides: [
+          { method: "popup", minutes: 30 },
+          { method: "email", minutes: 60 },
         ],
       },
     });

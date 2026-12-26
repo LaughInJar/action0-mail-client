@@ -3,6 +3,7 @@ import type {
   EventChanges,
   EventDraft,
   SeriesScope,
+  UnsentMail,
 } from "../../core/calendar";
 import type { CalendarSource, PlacedEvent } from "../../data/calendar";
 import {
@@ -15,6 +16,15 @@ import { useUiStore } from "../../state/context";
 import { errorMessage } from "../common/errorMessage";
 import { useAsk } from "../common/useAsk";
 import { titleOf } from "./format";
+import { showUnsentToast } from "./unsentToast";
+
+interface ReopenOption {
+  /**
+   * Brings the editor back as it was. If saving fails, the toast offers
+   * this and stays, so nothing that was typed is lost.
+   */
+  readonly reopen?: (why: unknown) => void;
+}
 
 /** Creating, changing and deleting events, with the questions they need. */
 export interface EventActions {
@@ -22,6 +32,7 @@ export interface EventActions {
   readonly create: (
     source: CalendarSource,
     draft: EventDraft,
+    options?: ReopenOption,
   ) => Promise<boolean>;
   /**
    * Changes an event (asking which occurrences, and whether guests hear
@@ -35,7 +46,7 @@ export interface EventActions {
       readonly firstOccurrence?: boolean;
       /** The toast says "Moved" (dragging) rather than "Saved". */
       readonly moved?: boolean;
-    },
+    } & ReopenOption,
   ) => Promise<boolean>;
   /** Deletes an event (asking as {@link update} does); false if cancelled. */
   readonly remove: (
@@ -59,10 +70,38 @@ export function useEventActions(): EventActions {
 
   return useMemo((): EventActions => {
     const c = t.calendar;
-    const showError = (prefix: string, error: unknown) => {
+    const showError = (
+      prefix: string,
+      error: unknown,
+      reopen?: ReopenOption["reopen"],
+    ) => {
       store.getState().showToast({
         message: `${prefix}: ${errorMessage(error, t)}`,
         tone: "error",
+        ...(reopen
+          ? {
+              sticky: true,
+              action: {
+                label: c.reopen,
+                run: () => {
+                  reopen(error);
+                },
+              },
+            }
+          : {}),
+      });
+    };
+
+    /** The change is saved, but the guests don't know: offers to try again. */
+    const showUnsent = (
+      done: "saved" | "deleted" | "undone",
+      unsent: UnsentMail,
+      revert?: () => void,
+    ) => {
+      showUnsentToast(store, t, unsent, {
+        message: (why) => c.guestsNotTold(done, why),
+        sent: c.guestsTold,
+        ...(revert ? { revert } : {}),
       });
     };
 
@@ -136,7 +175,12 @@ export function useEventActions(): EventActions {
           const notify = await askNotify(source, guests, kind);
           if (notify === null) return;
           try {
-            await edit.undo({ notify });
+            await edit.undo({
+              notify,
+              onUnsent: (unsent) => {
+                showUnsent("undone", unsent);
+              },
+            });
           } catch (error) {
             showError(t.actions.couldntUndo, error);
           }
@@ -144,18 +188,24 @@ export function useEventActions(): EventActions {
       };
 
     return {
-      create: async (source, draft) => {
+      create: async (source, draft, { reopen } = {}) => {
         const guests = draft.guests.length > 0;
         const notify = await askNotify(source, guests, "create");
         if (notify === null) return false;
-        const pending = writes.create(source, draft, { notify });
+        const pending = writes.create(source, draft, {
+          notify,
+          onUnsent: (unsent) => {
+            showUnsent("saved", unsent, revert);
+          },
+        });
+        const revert = undoOf(pending, source, guests, "delete");
         pending.catch((error: unknown) => {
-          showError(c.couldntSave, error);
+          showError(c.couldntSave, error, reopen);
         });
         store.getState().showToast({
           message: c.created(draft.title || c.noTitle),
           tone: "info",
-          revert: undoOf(pending, source, guests, "delete"),
+          revert,
         });
         return true;
       },
@@ -173,9 +223,15 @@ export function useEventActions(): EventActions {
         const guests = hasGuests(event) || (changes.guests?.length ?? 0) > 0;
         const notify = await askNotify(source, guests, "change");
         if (notify === null) return false;
-        const pending = writes.update(placed, changes, scope, { notify });
+        const pending = writes.update(placed, changes, scope, {
+          notify,
+          onUnsent: (unsent) => {
+            showUnsent("saved", unsent, revert);
+          },
+        });
+        const revert = undoOf(pending, source, guests, "change");
         pending.catch((error: unknown) => {
-          showError(c.couldntSave, error);
+          showError(c.couldntSave, error, options.reopen);
         });
         const title = titleOf(
           { ...event, title: changes.title ?? event.title },
@@ -184,7 +240,7 @@ export function useEventActions(): EventActions {
         store.getState().showToast({
           message: options.moved ? c.moved(title) : c.saved(title),
           tone: "info",
-          revert: undoOf(pending, source, guests, "change"),
+          revert,
         });
         return true;
       },
@@ -211,16 +267,22 @@ export function useEventActions(): EventActions {
         }
         const notify = final ? true : await askNotify(source, guests, "delete");
         if (notify === null) return false;
-        const pending = writes.remove(placed, scope, { notify });
+        const pending = writes.remove(placed, scope, {
+          notify,
+          onUnsent: (unsent) => {
+            showUnsent("deleted", unsent, revert);
+          },
+        });
+        const revert = final
+          ? undefined
+          : undoOf(pending, source, guests, "create");
         pending.catch((error: unknown) => {
           showError(c.couldntDelete, error);
         });
         store.getState().showToast({
           message: c.deleted(title),
           tone: "info",
-          ...(final
-            ? {}
-            : { revert: undoOf(pending, source, guests, "create") }),
+          ...(revert ? { revert } : {}),
         });
         return true;
       },

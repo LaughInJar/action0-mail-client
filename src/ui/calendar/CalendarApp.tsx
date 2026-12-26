@@ -33,6 +33,7 @@ import { EventEditor } from "./EventEditor";
 import { EventMenu } from "./EventMenu";
 import { eventKey, findEvent, viewTitle } from "./format";
 import {
+  discardQuestion,
   newValues,
   spanOfValues,
   suggestedTime,
@@ -96,24 +97,66 @@ function Calendar({
       ? route.event
       : null;
 
+  /** Does something that closes the open editor; asks first if it has unsaved changes. */
+  const leaving = (then: () => void) => {
+    const current = store.getState().eventForm;
+    if (editorKey === null || current?.key !== editorKey || !current.dirty) {
+      then();
+      return;
+    }
+    void ask(discardQuestion(t)).then((answer) => {
+      if (answer === null) return;
+      store.getState().setEventForm(null);
+      then();
+    });
+  };
+
+  // The editor was opened from the event's details, which are one step back.
+  const [overDetails, setOverDetails] = useState(false);
+  const [lastEdit, setLastEdit] = useState(route.edit);
+  if (lastEdit !== route.edit) {
+    setLastEdit(route.edit);
+    if (!route.edit) setOverDetails(false);
+  }
+
+  /** Opens an event or the editor in place of an open one, so closing it goes back to the calendar. */
+  const openInstead = (next: CalendarRoute) => {
+    if (!overDetails || !route.edit) {
+      router.openCalendar(next, {
+        replace: route.event !== undefined || route.create !== undefined,
+      });
+      return;
+    }
+    const stop = router.subscribe(() => {
+      stop();
+      router.openCalendar(next, { replace: true });
+    });
+    router.back();
+  };
+
   /**
    * Goes somewhere else in the calendar: an open event closes; a new
    * event being written stays open (and moving around replaces the
    * history entry, so Back still closes it).
    */
-  const go = (next: Partial<CalendarRoute>, replace = false) => {
+  const go = (next: Partial<CalendarRoute>) => {
     const { event: _event, edit: _edit, create, ...rest } = route;
-    const keep =
-      create && next.event === undefined && next.create === undefined;
-    router.openCalendar(
-      { ...rest, ...(keep ? { create } : {}), ...next },
-      {
-        replace:
-          replace ||
-          (keep ?? false) ||
-          (create !== undefined && next.create !== undefined),
-      },
-    );
+    const opens = next.event !== undefined || next.create !== undefined;
+    const keep = create !== undefined && !opens;
+    const leaves =
+      editorKey !== null &&
+      !keep &&
+      !(create !== undefined && next.create !== undefined);
+    const move = () => {
+      if (opens) openInstead({ ...rest, ...next });
+      else
+        router.openCalendar(
+          { ...rest, ...(keep ? { create } : {}), ...next },
+          { replace: keep },
+        );
+    };
+    if (leaves) leaving(move);
+    else move();
   };
   const goDay = (date: Date, nextView?: CalendarView) => {
     go({ date: dayKey(date), ...(nextView ? { view: nextView } : {}) });
@@ -138,12 +181,21 @@ function Calendar({
     go({ create: times });
   };
   const editEvent = (placed: PlacedEvent) => {
-    router.openCalendar({
+    const key = eventKey(placed);
+    if (key === editorKey) return;
+    const next: CalendarRoute = {
       view: route.view,
       date: route.date,
-      event: eventKey(placed),
+      event: key,
       edit: true,
-    });
+    };
+    if (editorKey === null && route.event === key) {
+      setOverDetails(true);
+      router.openCalendar(next);
+    } else
+      leaving(() => {
+        openInstead(next);
+      });
   };
   const afterDelete = () => {
     router.openCalendar(
@@ -153,14 +205,19 @@ function Calendar({
   };
   const removeEvent = (placed: PlacedEvent) => {
     void actions.remove(placed).then((removed) => {
-      if (removed) afterDelete();
+      // Another event that's open (or being edited) stays.
+      if (!removed || router.getCalendarRoute()?.event !== eventKey(placed))
+        return;
+      if (store.getState().eventForm?.key === eventKey(placed))
+        store.getState().setEventForm(null);
+      afterDelete();
     });
   };
   const changeTimes = (placed: PlacedEvent, times: EventTimes) => {
     void actions.update(placed, times, { moved: true });
   };
 
-  // Leaving the editor with unsaved changes (Back, or going elsewhere):
+  // Leaving the editor with unsaved changes some other way (Back, a link):
   // back to it, and ask.
   const left = useRef({ key: editorKey, route });
   useEffect(() => {
@@ -174,14 +231,7 @@ function Calendar({
       return;
     }
     router.openCalendar(before.route);
-    void ask({
-      title: t.calendar.discardTitle,
-      message: t.calendar.discardMessage,
-      cancelLabel: t.calendar.keepEditing,
-      options: [
-        { value: "discard", label: t.calendar.discard, tone: "danger" },
-      ],
-    }).then((answer) => {
+    void ask(discardQuestion(t)).then((answer) => {
       if (answer === null) return;
       store.getState().setEventForm(null);
       router.back();

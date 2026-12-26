@@ -2,6 +2,7 @@ import type { ScopedSession } from "../../auth/types";
 import {
   asCalendarId,
   asEventId,
+  repeatFixedError,
   timeOf,
   type Attendee,
   type Calendar,
@@ -15,6 +16,7 @@ import {
   type EventChanges,
   type EventDraft,
   type EventTime,
+  type RespondOptions,
   type ResponseStatus,
   type Rsvp,
   type SeriesScope,
@@ -23,11 +25,13 @@ import {
 import { isMailError, MailError } from "../../core/errors";
 import type { EmailAddress } from "../../core/model";
 import {
+  dayOf,
   moveLike,
   repeatOf,
   retimeRule,
   ruleOf,
   splitRule,
+  splitSeries,
 } from "../../core/recurrence";
 import { localZone } from "../../core/timeZones";
 import type { GmailHttp } from "./http";
@@ -145,17 +149,26 @@ function remindersOf(
     : popups(reminders.overrides);
 }
 
+/**
+ * An event's reminders by email (its own, or the calendar's `defaults`):
+ * action0 doesn't show them, but keeps them.
+ */
+function emailReminders(
+  event: GoogleEvent,
+  defaults: readonly GoogleReminder[] | undefined,
+): GoogleReminder[] {
+  const own =
+    event.reminders?.useDefault === false
+      ? event.reminders.overrides
+      : defaults;
+  return (own ?? []).filter((reminder) => reminder.method === "email");
+}
+
 /** Reminders to store: these on-screen ones, and the email ones the event had. */
 function reminderBody(
   minutes: readonly number[],
-  current?: GoogleEvent,
+  email: readonly GoogleReminder[] = [],
 ): GoogleReminders {
-  const email =
-    current?.reminders?.useDefault === false
-      ? (current.reminders.overrides ?? []).filter(
-          (reminder) => reminder.method === "email",
-        )
-      : [];
   return {
     useDefault: false,
     overrides: [
@@ -164,6 +177,9 @@ function reminderBody(
     ],
   };
 }
+
+/** What Google allows per event, by email ones included. */
+const MAX_REMINDERS = 5;
 
 const enc = encodeURIComponent;
 
@@ -305,6 +321,19 @@ function googleTime(value: EventTime): GoogleTime {
   };
 }
 
+/**
+ * An event time for a `PATCH`: Google merges times field by field, so the
+ * ones that don't apply any more have to be cleared (a time left next to a
+ * date is refused).
+ */
+function wholeTime(value: GoogleTime | undefined): Record<string, unknown> {
+  return {
+    date: value?.date ?? null,
+    dateTime: value?.dateTime ?? null,
+    timeZone: value?.timeZone ?? null,
+  };
+}
+
 /** A new event id (Google allows choosing one: base32hex, 5–1024 characters). */
 function newEventId(): string {
   const digits = "0123456789abcdefghijklmnopqrstuv";
@@ -352,8 +381,8 @@ function attendeesFor(
 function snapshotOf(event: GoogleEvent): Record<string, unknown> {
   return {
     summary: event.summary ?? "",
-    start: event.start,
-    end: event.end,
+    start: wholeTime(event.start),
+    end: wholeTime(event.end),
     location: event.location ?? "",
     description: event.description ?? "",
     attendees: event.attendees ?? [],
@@ -388,7 +417,7 @@ export class GoogleCalendarProvider implements CalendarProvider {
   readonly canRespond = true;
   readonly canEdit = true;
   readonly guestNotices = "ask";
-  readonly maxReminders = 5;
+  readonly maxReminders = MAX_REMINDERS;
   readonly #http: GmailHttp;
   readonly #session: ScopedSession;
 
@@ -472,7 +501,7 @@ export class GoogleCalendarProvider implements CalendarProvider {
   async respond(
     event: CalendarEvent,
     answer: Rsvp,
-    signal?: AbortSignal,
+    { signal }: RespondOptions = {},
   ): Promise<CalendarEvent> {
     const { calendarId, eventId } = splitEventId(event.id);
     const path = `calendars/${enc(calendarId)}/events/${enc(eventId)}`;
@@ -527,17 +556,8 @@ export class GoogleCalendarProvider implements CalendarProvider {
         ? await this.#event(calendarId, current.recurringEventId, signal)
         : current;
       const description = current.description?.trim() ?? "";
-      // "The calendar's defaults": ask the calendar what they are.
-      const defaults =
-        current.reminders?.useDefault === false
-          ? undefined
-          : (
-              await this.#http.get<GoogleCalendarListEntry>(
-                `users/me/calendarList/${enc(calendarId)}`,
-                undefined,
-                signal,
-              )
-            ).defaultReminders;
+      const defaults = await this.#defaults(calendarId, current, signal);
+      const email = emailReminders(current, defaults).length;
       return {
         draft: {
           calendarId: asCalendarId(calendarId),
@@ -557,6 +577,9 @@ export class GoogleCalendarProvider implements CalendarProvider {
         firstOccurrence:
           current.recurringEventId === undefined ||
           sameTime(current.originalStartTime, master.start),
+        ...(email > 0
+          ? { maxReminders: Math.max(0, MAX_REMINDERS - email) }
+          : {}),
       };
     } catch (error) {
       throw accessError(error);
@@ -620,10 +643,10 @@ export class GoogleCalendarProvider implements CalendarProvider {
         sameTime(current.originalStartTime, master.start)
       ) {
         const start = changes.start
-          ? moveLike(time(master.start), event.start, changes.start)
+          ? moveLike(time(master.start), time(current.start), changes.start)
           : undefined;
         const end = changes.end
-          ? moveLike(time(master.end), event.end, changes.end)
+          ? moveLike(time(master.end), time(current.end), changes.end)
           : undefined;
         return await this.#change(
           calendarId,
@@ -716,15 +739,23 @@ export class GoogleCalendarProvider implements CalendarProvider {
   ): Promise<EventChange> {
     const body: Record<string, unknown> = {};
     if (changes.title !== undefined) body.summary = changes.title;
-    if (changes.start !== undefined) body.start = googleTime(changes.start);
-    if (changes.end !== undefined) body.end = googleTime(changes.end);
+    if (changes.start !== undefined)
+      body.start = wholeTime(googleTime(changes.start));
+    if (changes.end !== undefined)
+      body.end = wholeTime(googleTime(changes.end));
     if (changes.location !== undefined) body.location = changes.location;
     if (changes.descriptionHtml !== undefined)
       body.description = changes.descriptionHtml;
     if (changes.guests !== undefined)
       body.attendees = attendeesFor(changes.guests, current.attendees);
     if (changes.reminders !== undefined)
-      body.reminders = reminderBody(changes.reminders, current);
+      body.reminders = reminderBody(
+        changes.reminders,
+        emailReminders(
+          current,
+          await this.#defaults(calendarId, current, options.signal),
+        ),
+      );
     if (
       changes.videoCall !== undefined &&
       changes.videoCall !== hasConference(current)
@@ -733,18 +764,25 @@ export class GoogleCalendarProvider implements CalendarProvider {
     const isSeries = current.recurrence !== undefined;
     if (changes.repeat !== undefined && changes.repeat?.kind !== "custom") {
       const start = changes.start ?? time(current.start);
-      const extra = (current.recurrence ?? []).filter(
-        (line) => !/^RRULE:/i.test(line),
-      );
+      // Left-out dates go along with the start.
+      const extra =
+        retimeRule(
+          (current.recurrence ?? []).filter((line) => !/^RRULE:/i.test(line)),
+          time(current.start),
+          start,
+        ) ?? [];
       body.recurrence = changes.repeat
         ? [ruleOf(changes.repeat, start), ...extra]
         : [];
-    } else if (isSeries && changes.start !== undefined)
-      body.recurrence = retimeRule(
+    } else if (isSeries && changes.start !== undefined) {
+      const moved = retimeRule(
         current.recurrence ?? [],
         time(current.start),
         changes.start,
       );
+      if (!moved) throw repeatFixedError();
+      body.recurrence = moved;
+    }
     const before = snapshotOf(current);
     const undoBody = Object.fromEntries(
       Object.keys(body).map((key) => [key, before[key]]),
@@ -784,13 +822,25 @@ export class GoogleCalendarProvider implements CalendarProvider {
     const { old, rest } = splitRule(rules, at, before);
     const start = changes.start ?? time(occurrence.start);
     const end = changes.end ?? time(occurrence.end);
-    const extra = rest.filter((line) => !/^RRULE:/i.test(line));
-    const recurrence =
-      changes.repeat === undefined || changes.repeat?.kind === "custom"
-        ? retimeRule(rest, time(occurrence.start), start)
-        : changes.repeat
-          ? [ruleOf(changes.repeat, start), ...extra]
-          : undefined;
+    // One that was moved on its own only counts where it was planned once
+    // the day changes: the rule names that day.
+    const from =
+      dayOf(start) === dayOf(time(occurrence.start))
+        ? time(occurrence.start)
+        : at;
+    let recurrence: string[] | undefined;
+    if (changes.repeat === undefined || changes.repeat?.kind === "custom") {
+      recurrence = retimeRule(rest, from, start);
+      if (!recurrence) throw repeatFixedError();
+    } else if (changes.repeat)
+      recurrence = [
+        ruleOf(changes.repeat, start),
+        ...(retimeRule(
+          rest.filter((line) => !/^RRULE:/i.test(line)),
+          from,
+          start,
+        ) ?? []),
+      ];
     const body = {
       id: newEventId(),
       summary: changes.title ?? master.summary ?? "",
@@ -806,19 +856,46 @@ export class GoogleCalendarProvider implements CalendarProvider {
       reminders:
         changes.reminders === undefined
           ? (master.reminders ?? { useDefault: true })
-          : reminderBody(changes.reminders, master),
+          : reminderBody(
+              changes.reminders,
+              emailReminders(
+                master,
+                await this.#defaults(calendarId, master, options.signal),
+              ),
+            ),
       ...((changes.videoCall ?? hasConference(master))
         ? { conferenceData: master.conferenceData ?? meetRequest() }
         : {}),
     };
-    await this.#patch(calendarId, master.id, { recurrence: old }, options);
-    const created = await this.#insert(calendarId, body, options);
+    const created = await splitSeries({
+      create: () => this.#insert(calendarId, body, options),
+      shorten: async () => {
+        await this.#patch(calendarId, master.id, { recurrence: old }, options);
+      },
+      remove: ({ id }) =>
+        this.#remove(calendarId, id, { notify: options.notify }),
+    });
     return {
       undo: async (undo) => {
-        await this.#remove(calendarId, created.id, undo);
         await this.#patch(calendarId, master.id, { recurrence: rules }, undo);
+        await this.#remove(calendarId, created.id, undo);
       },
     };
+  }
+
+  /** The calendar's default reminders, if `event` uses them. */
+  async #defaults(
+    calendarId: string,
+    event: GoogleEvent,
+    signal: AbortSignal | undefined,
+  ): Promise<readonly GoogleReminder[] | undefined> {
+    if (event.reminders?.useDefault === false) return undefined;
+    const entry = await this.#http.get<GoogleCalendarListEntry>(
+      `users/me/calendarList/${enc(calendarId)}`,
+      undefined,
+      signal,
+    );
+    return entry.defaultReminders;
   }
 
   #event(

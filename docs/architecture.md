@@ -142,7 +142,7 @@ Persistence (sessionStorage, ≤ 10 minutes) makes a reload show the last lists 
 
 ### UI state (Zustand)
 
-`src/state/uiStore.ts` holds what's on screen: the current list's key, focus, selection and anchor (by `MessageKey`), the composer session and pending sends, the AI panel and its answers, open pickers, menus and dialogs, toasts with their undo steps, drag state, column widths, tree expansion, list order, settings, reminder marks and account colours.
+`src/state/uiStore.ts` holds what's on screen: the current list's key, focus, selection and anchor (by `MessageKey`), the composer session and pending sends, the AI panel and its answers, open pickers, menus and dialogs, toasts with their undo steps (sticky ones wait behind newer ones until they're answered), drag state, column widths, tree expansion, list order, settings, reminder marks and account colours.
 
 Only settings-like state is persisted to localStorage (`partialize`): column widths, tree expansion, list order, settings (including the user's templates, `MailTemplate` in `src/compose/templates.ts`, which the composer's picker fills with the recipient's names), reminder marks and account colours. Never mail content. Settings are parsed defensively on load (`src/state/settings.ts`), so an old or edited value can't break the app.
 
@@ -195,7 +195,7 @@ Changing From to another account's address moves the draft: its attachments are 
 
 ### Calendar
 
-`useCalendarSources()` (`src/data/calendar.ts`) lists one source per account with calendar access plus one per iCal subscription. `useCalendarData(range)` loads each ticked calendar's events for the visible range and places them (`PlacedEvent`: source, calendar, event). Answers to invitations (`useRespond`) and event edits (`useEventWrites` in `src/data/eventEdits.ts`) are optimistic with undo; repeating events ask for the scope (this event, this and following, all). Reminders (`src/data/reminders.ts`, `src/ui/reminders/`) look at a background range of upcoming events, independent of the view; Outlook accounts take their reminders, snoozes and dismissals from Graph's reminder view.
+`useCalendarSources()` (`src/data/calendar.ts`) lists one source per account with calendar access plus one per iCal subscription. `useCalendarData(range)` loads each ticked calendar's events for the visible range and places them (`PlacedEvent`: source, calendar, event). Answers to invitations (`useRespond`) and event edits (`useEventWrites` in `src/data/eventEdits.ts`) are optimistic with undo; repeating events ask for the scope (this event, this and following, all). The editor's values are in the UI store (`eventForm`) with the event as it was when the editor opened (`base`): only what differs from that is written, whatever was loaded meanwhile. If saving fails, the toast stays (`Toast.sticky`) and offers **Open again** (`useReopenEditor`), which brings the editor back with everything typed. Reminders (`src/data/reminders.ts`, `src/ui/reminders/`) look at a background range of upcoming events, independent of the view; Outlook accounts take their reminders, snoozes and dismissals from Graph's reminder view.
 
 ### Contacts
 

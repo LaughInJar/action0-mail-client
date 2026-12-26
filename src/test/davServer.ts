@@ -137,6 +137,13 @@ export function fakeDavServer(options: FakeDavOptions = {}) {
     contactsChecked = true;
   }
   const failures = [...(options.connectFailures ?? [])];
+  /** Answers a request differently, once set (undefined: as usual). */
+  let intercept:
+    | ((
+        request: DavRequest,
+        usual: () => Omit<DavResponse, "url">,
+      ) => Omit<DavResponse, "url"> | undefined)
+    | undefined;
   /** Every request, for assertions. */
   const requests: DavRequest[] = [];
   const connected: CalendarServerSetup[] = [];
@@ -292,6 +299,12 @@ ${token === undefined ? "" : `<d:sync-token>${token}</d:sync-token>`}
         }),
       );
     }
+    if (request.method === "GET" && calendar) {
+      const stored = objects.get(path);
+      return stored
+        ? { status: 200, headers: { etag: stored.etag }, body: stored.text }
+        : { status: 404, headers: {}, body: "" };
+    }
     if (request.method === "PUT" && calendar) {
       if (calendar.readOnly) return { status: 403, headers: {}, body: "" };
       const existing = objects.get(path);
@@ -373,7 +386,11 @@ ${token === undefined ? "" : `<d:sync-token>${token}</d:sync-token>`}
       if (!servers.has(key))
         return Promise.reject(new MailServerError("notFound", "No server."));
       requests.push(request);
-      return Promise.resolve({ ...answer(request), url: request.url });
+      const usual = () => answer(request);
+      return Promise.resolve({
+        ...(intercept?.(request, usual) ?? usual()),
+        url: request.url,
+      });
     },
   };
 
@@ -382,6 +399,10 @@ ${token === undefined ? "" : `<d:sync-token>${token}</d:sync-token>`}
     objects,
     requests,
     connected,
+    /** Makes the server answer some requests differently (undefined: as usual). */
+    intercept: (answers: typeof intercept) => {
+      intercept = answers;
+    },
     /** Another client changes an object (or adds it). */
     edit: (calendar: string, file: string, text: string) => {
       const path = `${pathOf(calendar)}${file}`;

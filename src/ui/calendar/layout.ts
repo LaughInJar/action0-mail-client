@@ -1,4 +1,4 @@
-import { addDays } from "./dates";
+import { addDays, clockMinutes } from "./dates";
 
 /** Something with a start and end in epoch ms. */
 export interface Span {
@@ -9,13 +9,29 @@ export interface Span {
 /** Where a timed event sits in a day column. */
 export interface DayPlacement<T> {
   readonly item: T;
-  /** Fraction of the day from its top, 0–1. */
+  /** Fraction of the day from its top, 0–1, by the clock. */
   readonly top: number;
   /** Fraction of the day it covers (at least a sliver). */
   readonly height: number;
   /** Its lane among the overlapping ones, and how many lanes they need. */
   readonly lane: number;
   readonly lanes: number;
+}
+
+const DAY_MINUTES = 24 * 60;
+
+/**
+ * Where a span sits in a day column, in minutes from its top: by the clock,
+ * like the hour lines, so days on which the clocks change line up too (the
+ * hour that comes twice shares its place). At least a quarter of an hour.
+ */
+export function clockSpan(day: Date, span: Span): { from: number; to: number } {
+  const from = span.start <= day.getTime() ? 0 : clockMinutes(span.start);
+  const to =
+    span.end >= addDays(day, 1).getTime()
+      ? DAY_MINUTES
+      : clockMinutes(span.end);
+  return { from, to: Math.max(to, from + 15) };
 }
 
 /**
@@ -30,43 +46,40 @@ export function layoutDay<T>(
 ): DayPlacement<T>[] {
   const dayStart = day.getTime();
   const dayEnd = addDays(day, 1).getTime();
-  const length = dayEnd - dayStart;
   const sorted = items
     .map((item) => ({ item, span: spanOf(item) }))
     .filter(({ span }) => span.start < dayEnd && span.end > dayStart)
-    .sort((a, b) => a.span.start - b.span.start || b.span.end - a.span.end);
+    .map(({ item, span }) => ({ item, ...clockSpan(day, span) }))
+    .sort((a, b) => a.from - b.from || b.to - a.to);
 
   const placements: DayPlacement<T>[] = [];
-  let cluster: { item: T; span: Span; lane: number }[] = [];
+  let cluster: { item: T; from: number; to: number; lane: number }[] = [];
   let clusterEnd = -Infinity;
   const flush = () => {
     const lanes = Math.max(1, ...cluster.map((entry) => entry.lane + 1));
-    for (const { item, span, lane } of cluster) {
-      const start = Math.max(span.start, dayStart);
-      const end = Math.min(span.end, dayEnd);
+    for (const { item, from, to, lane } of cluster)
       placements.push({
         item,
-        top: (start - dayStart) / length,
-        height: Math.max((end - start) / length, 1 / 96),
+        top: from / DAY_MINUTES,
+        height: (to - from) / DAY_MINUTES,
         lane,
         lanes,
       });
-    }
     cluster = [];
   };
 
   for (const entry of sorted) {
-    if (entry.span.start >= clusterEnd) flush();
+    if (entry.from >= clusterEnd) flush();
     const laneEnds: number[] = [];
     for (const placed of cluster)
       laneEnds[placed.lane] = Math.max(
         laneEnds[placed.lane] ?? -Infinity,
-        placed.span.end,
+        placed.to,
       );
-    let lane = laneEnds.findIndex((end) => end <= entry.span.start);
+    let lane = laneEnds.findIndex((end) => end <= entry.from);
     if (lane === -1) lane = laneEnds.length;
     cluster.push({ ...entry, lane });
-    clusterEnd = Math.max(clusterEnd, entry.span.end);
+    clusterEnd = Math.max(clusterEnd, entry.to);
   }
   flush();
   return placements;

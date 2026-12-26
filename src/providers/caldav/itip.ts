@@ -236,7 +236,10 @@ function stampOf(answer: IcalComponent): string | undefined {
     .replace(/[-:]|\.\d+/g, "");
 }
 
-/** An invitation or update of the whole object, to these guests. */
+/**
+ * An invitation or update to these guests: of the whole object, or of the
+ * one occurrence it's about (see `onlyOccurrence`).
+ */
 export function requestMail(
   ICAL: Ical,
   root: IcalComponent,
@@ -256,25 +259,23 @@ export function requestMail(
   );
 }
 
-/**
- * A cancellation: of the whole object, or of the occurrences planned at
- * `recurrenceIds`, to these guests.
- */
+/** A cancellation of the object (or of the one occurrence it's about), to these guests. */
 export function cancelMail(
   ICAL: Ical,
   root: IcalComponent,
   from: EmailAddress,
   to: readonly EmailAddress[],
   texts: ItipTexts,
-  recurrenceIds: readonly IcalTime[] = [],
 ): CalendarMail {
   const copy = message(ICAL, root, "CANCEL");
   const vevents = copy.getAllSubcomponents("vevent");
   const master =
     vevents.find((vevent) => !vevent.hasProperty("recurrence-id")) ??
     vevents[0];
-  for (const vevent of vevents) copy.removeSubcomponent(vevent);
-  const cancelled = (vevent: IcalComponent) => {
+  for (const vevent of vevents)
+    if (vevent !== master) copy.removeSubcomponent(vevent);
+  if (master) {
+    const vevent = master;
     vevent.updatePropertyWithValue("status", "CANCELLED");
     // Guests taken off the event still need to see who cancels, and for whom.
     if (!vevent.hasProperty("organizer")) {
@@ -297,24 +298,11 @@ export function cancelMail(
         );
         if (guest.name) attendee.setParameter("cn", guest.name);
       }
-    for (const name of ["rrule", "exdate", "valarm"])
+    for (const name of ["rrule", "rdate", "exdate"])
       vevent.removeAllProperties(name);
     for (const alarm of vevent.getAllSubcomponents("valarm"))
       vevent.removeSubcomponent(alarm);
-    copy.addSubcomponent(vevent);
-  };
-  if (master && recurrenceIds.length === 0) cancelled(master);
-  else if (master)
-    for (const id of recurrenceIds) {
-      const one = ICAL.Component.fromString(master.toString());
-      one.removeAllProperties("rrule");
-      one.removeAllProperties("exdate");
-      const property = one.addPropertyWithValue("recurrence-id", id);
-      const tzid = absent(id.zone)?.tzid;
-      if (!id.isDate && tzid && tzid !== "UTC" && tzid !== "floating")
-        property.setParameter("tzid", tzid);
-      cancelled(one);
-    }
+  }
   const title = titleOf(root);
   return mail(from, to, texts.cancel(title), summary(root, texts), {
     method: "CANCEL",

@@ -1,4 +1,4 @@
-import type { Repeat } from "../core/calendar";
+import type { EditableEvent, Repeat } from "../core/calendar";
 import type { EmailAddress } from "../core/model";
 
 /**
@@ -35,6 +35,13 @@ export interface EventFormState {
   readonly values: EventFormValues;
   /** Changed since the editor opened. */
   readonly dirty: boolean;
+  /**
+   * The event as it was when the editor opened (existing events): what the
+   * changes are measured against, whatever is loaded meanwhile.
+   */
+  readonly base?: EditableEvent;
+  /** Goes up when the editor is brought back with other values. */
+  readonly opening?: number;
 }
 
 /** One answer of a {@link QuestionState}. */

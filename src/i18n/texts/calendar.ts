@@ -276,6 +276,20 @@ const en = {
   deleted: (title: string) => `Deleted “${title}”`,
   couldntSave: "Couldn’t save the event",
   couldntDelete: "Couldn’t delete the event",
+  reopen: "Open again",
+  // The change went through, but the mails about it didn’t.
+  guestsNotTold: (
+    done: "saved" | "deleted" | "undone",
+    why: string,
+  ): string => {
+    const what = { saved: "Saved", deleted: "Deleted", undone: "Undone" };
+    return `${what[done]}, but the guests weren’t told: ${why}`;
+  },
+  answerNotSent: (why: string) =>
+    `Your answer is in the calendar, but couldn’t be sent: ${why}`,
+  sendAgain: "Send again",
+  guestsTold: "The guests have been told",
+  answerSent: "Your answer has been sent",
 
   // Reminders.
   reminders: {
@@ -582,6 +596,20 @@ const de: typeof en = {
   deleted: (title) => `„${title}“ gelöscht`,
   couldntSave: "Der Termin konnte nicht gespeichert werden",
   couldntDelete: "Der Termin konnte nicht gelöscht werden",
+  reopen: "Wieder öffnen",
+  guestsNotTold: (done, why) => {
+    const what = {
+      saved: "Gespeichert",
+      deleted: "Gelöscht",
+      undone: "Rückgängig gemacht",
+    };
+    return `${what[done]}, aber die Gäste wurden nicht verständigt: ${why}`;
+  },
+  answerNotSent: (why) =>
+    `Deine Antwort steht im Kalender, konnte aber nicht verschickt werden: ${why}`,
+  sendAgain: "Erneut senden",
+  guestsTold: "Die Gäste wurden verständigt",
+  answerSent: "Deine Antwort wurde verschickt",
 
   reminders: {
     label: "Erinnerungen",

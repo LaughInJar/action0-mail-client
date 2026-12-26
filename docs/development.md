@@ -155,7 +155,7 @@ Interfaces whose members get passed around as functions (subscribe, store action
 ```ts
 export interface UiActions {
   readonly setHelpOpen: (open: boolean) => void;
-  /** Shows a toast, replacing the current one. */
+  /** Shows a toast, in place of the current one (a sticky one comes back afterwards). */
   readonly showToast: (toast: Omit<Toast, "id" | "createdAt">) => void;
 }
 ```
