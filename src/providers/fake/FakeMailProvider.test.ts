@@ -183,6 +183,51 @@ describe("FakeMailProvider", () => {
     ]);
   });
 
+  it("keeps Sent on a message moved out of it, like Gmail", async () => {
+    const fake = provider();
+    const { items } = await fake.listMessages({
+      mailboxId: DEMO_MAILBOX.sent,
+      limit: 1,
+    });
+    const sent = items[0]!;
+    await fake.move([sent.id], {
+      from: DEMO_MAILBOX.sent,
+      to: DEMO_MAILBOX.work,
+    });
+    const { mailboxIds } = await fake.getMessage(sent.id);
+    expect(mailboxIds).toContain(DEMO_MAILBOX.sent);
+    expect(mailboxIds).toContain(DEMO_MAILBOX.work);
+  });
+
+  it("empties Trash with the folders in it, like Outlook", async () => {
+    const fake = new FakeMailProvider(
+      createFolderData(Date.parse("2026-10-18T12:00:00Z")),
+    );
+    const inside = await fake.createMailbox({
+      name: "Alpha",
+      parentId: FOLDER.projects,
+    });
+    await fake.deleteMailbox(FOLDER.projects);
+    const kickoff = asMessageId("kickoff");
+    expect((await fake.getMessage(kickoff)).mailboxIds).toEqual([
+      FOLDER.projects,
+    ]);
+    const { items } = await fake.listMessages({
+      mailboxId: FOLDER.trash,
+      limit: 500,
+    });
+    expect(await fake.emptyMailbox(FOLDER.trash)).toEqual({
+      deleted: items.length,
+      folders: 2,
+    });
+    const left = (await fake.listMailboxes()).map((mailbox) => mailbox.id);
+    expect(left).not.toContain(FOLDER.projects);
+    expect(left).not.toContain(inside.id);
+    await expect(fake.getMessage(kickoff)).rejects.toMatchObject({
+      code: "not-found",
+    });
+  });
+
   it("hides trashed and spam messages from other lists, and empties Trash", async () => {
     const fake = provider();
     const plain = asMessageId("plain-text");

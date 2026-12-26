@@ -8,6 +8,7 @@ import { messageRef, type MessageKey } from "../../core/ids";
 import { useRouter, useUi, useUiStore } from "../../state/context";
 import { errorMessage } from "../common/errorMessage";
 import { MailActionButtons } from "../actions/MailActionButtons";
+import { foldersEmptied } from "../actions/confirmEmpty";
 import { useMailActions } from "../actions/useMailActions";
 import { useComposeActions } from "../composer/useComposeActions";
 import { Icon } from "../common/Icon";
@@ -115,7 +116,22 @@ export function MessageListPane({ breakpoint }: { breakpoint: Breakpoint }) {
         </button>
       </Note>
     );
-  else if (!rows) body = <ListSkeleton />;
+  else if (rows?.length === 0 && list.isFetchNextPageError)
+    body = (
+      <Note>
+        {l.couldntLoadMore(errorMessage(list.error, t))}{" "}
+        <button
+          type="button"
+          className="text-blue-700 underline dark:text-blue-300"
+          onClick={loadMore}
+        >
+          {t.common.tryAgain}
+        </button>
+      </Note>
+    );
+  // Everything loaded has gone, but there's more: the next page is coming.
+  else if (!rows || (rows.length === 0 && list.hasNextPage))
+    body = <ListSkeleton />;
   else if (rows.length === 0 && search)
     body = (
       <Note>
@@ -161,6 +177,17 @@ export function MessageListPane({ breakpoint }: { breakpoint: Breakpoint }) {
             : {})}
         hasNextPage={list.hasNextPage}
         isFetchingNextPage={list.isFetchingNextPage}
+        {...(list.isFetchNextPageError
+          ? { nextPageError: errorMessage(list.error, t) }
+          : {})}
+        {...(list.perFolder === undefined
+          ? {}
+          : {
+              endNote: l.onlyPerFolder(
+                list.perFolder.toLocaleString(t.locale),
+                order === "oldest",
+              ),
+            })}
         fetchNextPage={loadMore}
         onOpen={onOpen}
         enterOpens={breakpoint === "narrow" || isDrafts}
@@ -287,15 +314,18 @@ export function MessageListPane({ breakpoint }: { breakpoint: Breakpoint }) {
           className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400"
         >
           <span className="min-w-0 flex-1">{l.deletedAfter30(scope.name)}</span>
-          {actions.canDeleteForever && !search && (rows?.length ?? 0) > 0 && (
-            <button
-              type="button"
-              onClick={actions.requestEmpty}
-              className="rounded px-2 py-1 font-medium text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950 pointer-coarse:min-h-11"
-            >
-              {t.actions.empty(scope.name)}
-            </button>
-          )}
+          {actions.canDeleteForever &&
+            !search &&
+            ((rows?.length ?? 0) > 0 ||
+              foldersEmptied(scope, mailboxes ?? []) > 0) && (
+              <button
+                type="button"
+                onClick={actions.requestEmpty}
+                className="rounded px-2 py-1 font-medium text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950 pointer-coarse:min-h-11"
+              >
+                {t.actions.empty(scope.name)}
+              </button>
+            )}
         </div>
       )}
       <div className="min-h-0 flex-1">{body}</div>

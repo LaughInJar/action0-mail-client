@@ -6,7 +6,7 @@
  * Drafts folder, and sending goes over SMTP with a copy in Sent.
  */
 import { formatSendAtMarker, type Schedule } from "../../core/schedule";
-import { MailError } from "../../core/errors";
+import { isMailError, MailError } from "../../core/errors";
 import {
   draftAttachments,
   type Draft,
@@ -61,6 +61,7 @@ import type {
   ImapCallName,
   ImapCalls,
   ImapMailbox,
+  ImapPage,
 } from "./bridge";
 import {
   toMailbox,
@@ -202,26 +203,20 @@ export class ImapProvider implements MailProvider {
     query: ListMessagesQuery,
     signal?: AbortSignal,
   ): Promise<Page<MessageSummary>> {
-    const page = await this.#call("list", listQuery(query), signal);
-    return {
-      items: page.items.map(toSummary),
-      ...(page.nextCursor === undefined
-        ? {}
-        : { nextCursor: asCursor(page.nextCursor) }),
-    };
+    return toPage(
+      await this.#call("list", listQuery(query), signal),
+      toSummary,
+    );
   }
 
   async listThreads(
     query: ListMessagesQuery,
     signal?: AbortSignal,
   ): Promise<Page<ThreadSummary>> {
-    const page = await this.#call("threads", listQuery(query), signal);
-    return {
-      items: page.items.map(toThread),
-      ...(page.nextCursor === undefined
-        ? {}
-        : { nextCursor: asCursor(page.nextCursor) }),
-    };
+    return toPage(
+      await this.#call("threads", listQuery(query), signal),
+      toThread,
+    );
   }
 
   async getThread(id: ThreadId, signal?: AbortSignal): Promise<Thread> {
@@ -338,7 +333,7 @@ export class ImapProvider implements MailProvider {
   async emptyMailbox(
     mailboxId: MailboxId,
     signal?: AbortSignal,
-  ): Promise<{ readonly deleted: number }> {
+  ): Promise<{ readonly deleted: number; readonly folders?: number }> {
     const mailbox = (await this.#mailboxes(signal)).find(
       (candidate) => candidate.id === mailboxId,
     );
@@ -414,7 +409,12 @@ export class ImapProvider implements MailProvider {
   }
 
   async deleteDraft(id: DraftId, signal?: AbortSignal): Promise<void> {
-    await this.#call("delete", { ids: [id] }, signal);
+    try {
+      await this.#call("delete", { ids: [id] }, signal);
+    } catch (error) {
+      // Gone already: just as well.
+      if (!(isMailError(error) && error.code === "not-found")) throw error;
+    }
   }
 
   /**
@@ -933,6 +933,16 @@ function listQuery(query: ListMessagesQuery): ImapCalls["list"]["request"] {
     ...(query.order === undefined ? {} : { order: query.order }),
     ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
     limit: query.limit,
+  };
+}
+
+function toPage<T, U>(page: ImapPage<T>, toItem: (item: T) => U): Page<U> {
+  return {
+    items: page.items.map(toItem),
+    ...(page.nextCursor === undefined
+      ? {}
+      : { nextCursor: asCursor(page.nextCursor) }),
+    ...(page.perFolder === undefined ? {} : { perFolder: page.perFolder }),
   };
 }
 

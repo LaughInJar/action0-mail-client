@@ -408,6 +408,16 @@ describe("GmailProvider move and labels", () => {
     ]);
   });
 
+  it("never takes Gmail's own Sent and Drafts labels off", async () => {
+    const bodies = captureBatchModify();
+    for (const from of ["SENT", "DRAFT"])
+      await provider().move(ids("a"), { from: box(from), to: box("Label_1") });
+    expect(bodies).toEqual([
+      { ids: ["a"], addLabelIds: ["Label_1"] },
+      { ids: ["a"], addLabelIds: ["Label_1"] },
+    ]);
+  });
+
   it("sets labels in one call", async () => {
     const bodies = captureBatchModify();
     await provider().setLabels(ids("a", "b"), {
@@ -1064,6 +1074,35 @@ describe("GmailProvider.searchContacts", () => {
     expect(queries.filter((q) => q.endsWith(":"))).toHaveLength(2);
   });
 
+  it("goes on warming up when the first letter's search is dropped", async () => {
+    let warm: () => void = () => undefined;
+    const warmedUp = new Promise<void>((resolve) => (warm = resolve));
+    const warmUps: string[] = [];
+    server.use(
+      http.get(peopleUrl(":rest*"), async ({ request }) => {
+        const query = new URL(request.url).searchParams.get("query") ?? "";
+        if (!query) {
+          warmUps.push(request.url);
+          await warmedUp;
+        }
+        return HttpResponse.json({
+          results: query
+            ? [{ person: { emailAddresses: [{ value: "anna@x.com" }] } }]
+            : [],
+        });
+      }),
+    );
+    const gmail = withPeople();
+    const typing = new AbortController();
+    const first = gmail.searchContacts("a", typing.signal);
+    const second = gmail.searchContacts("an");
+    typing.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    warm();
+    expect(await second).toEqual([{ address: "anna@x.com" }]);
+    expect(warmUps).toHaveLength(2);
+  });
+
   it("reports a disabled API or a declined permission as unavailable", async () => {
     server.use(
       http.get(peopleUrl("people:searchContacts"), () =>
@@ -1361,6 +1400,22 @@ describe("GmailProvider label management", () => {
       parentId: box("synthetic:Projects"),
     });
     expect(writes[1]?.body).toMatchObject({ name: "Projects/Alpha" });
+  });
+
+  it("doesn't repeat creating a label after a lost answer", async () => {
+    const { writes } = labelServer([]);
+    let asked = 0;
+    server.use(
+      http.post(url("labels"), () => {
+        asked++;
+        return HttpResponse.json({}, { status: 503 });
+      }),
+    );
+    await expect(
+      provider().createMailbox({ name: "Work" }),
+    ).rejects.toMatchObject({ code: "provider" });
+    expect(asked).toBe(1);
+    expect(writes).toEqual([]);
   });
 
   it("says clearly when a name is taken or not allowed", async () => {
@@ -1673,6 +1728,37 @@ describe("GmailProvider threads", () => {
 });
 
 describe("GmailProvider snooze", () => {
+  it("shares the load of its labels, also when the first list is left", async () => {
+    let answer: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    let loads = 0;
+    server.use(
+      http.get(url("labels"), async () => {
+        loads++;
+        await answered;
+        return HttpResponse.json({ labels: [] });
+      }),
+      http.get(url("messages"), () =>
+        HttpResponse.json({ messages: [{ id: "m1", threadId: "t1" }] }),
+      ),
+      http.get(url("messages/:id"), () =>
+        HttpResponse.json(gmailMessage("m1", { labelIds: ["Label_1"] })),
+      ),
+    );
+    const gmail = provider();
+    const leaving = new AbortController();
+    const list = (label: string, signal?: AbortSignal) =>
+      gmail.listMessages({ mailboxId: asMailboxId(label), limit: 5 }, signal);
+    const first = list("Label_1", leaving.signal);
+    const second = list("Label_2");
+    await expect.poll(() => loads).toBe(1);
+    leaving.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    answer();
+    expect((await second).items).toHaveLength(1);
+    expect(loads).toBe(1);
+  });
+
   it("snoozes with action0's labels, reads the time back, and wakes mail up", async () => {
     const labels: { id: string; name: string; type: "user" }[] = [];
     const modified: unknown[] = [];

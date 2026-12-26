@@ -13,6 +13,7 @@ import { useMailActions } from "../actions/useMailActions";
 import { useCurrentList } from "../messages/useCurrentList";
 import { errorMessage } from "../common/errorMessage";
 import { Icon } from "../common/Icon";
+import { scrollToOption } from "../common/scrollToOption";
 import { Sheet } from "../common/Sheet";
 import { splitPath, useLabelActions } from "../labels/useLabelActions";
 import { useCoarsePointer } from "../layout/useBreakpoint";
@@ -80,6 +81,8 @@ function MailboxPicker({ picker }: { picker: PickerState }) {
   const canCreate = capabilities?.manageMailboxes ?? false;
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string>();
+
+  const optionId = (index: number) => `${listId}-${index}`;
 
   const close = () => {
     setPicker(null);
@@ -229,7 +232,9 @@ function MailboxPicker({ picker }: { picker: PickerState }) {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const delta = event.key === "ArrowDown" ? 1 : -1;
-      setActive(Math.max(0, Math.min(optionCount - 1, activeIndex + delta)));
+      const next = Math.max(0, Math.min(optionCount - 1, activeIndex + delta));
+      setActive(next);
+      scrollToOption(optionId(next));
     } else if (event.key === "Enter") {
       event.preventDefault();
       if (createActive) {
@@ -257,7 +262,6 @@ function MailboxPicker({ picker }: { picker: PickerState }) {
 
   const count = picker.ids.length;
   const title = labelsMode ? l.labels : l.moveTo;
-  const optionId = (index: number) => `${listId}-${index}`;
   const highlightedIndex = optionCount === 0 ? -1 : activeIndex;
 
   return (

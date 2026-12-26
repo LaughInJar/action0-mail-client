@@ -131,6 +131,27 @@ describe("AI assistance", () => {
     expect(ai.keys.size).toBe(0);
   });
 
+  it("scrolls the model list along with the arrow keys", async () => {
+    withAi();
+    const { user } = renderApp({
+      ai: fakeAiBackend({ keyed: ["c1"] }).backend,
+    });
+    await subject("Welcome to the demo");
+    await user.keyboard("b");
+    await user.click(
+      within(await panel()).getByRole("button", {
+        name: /^AI service and model/,
+      }),
+    );
+    const last = await screen.findByRole("option", {
+      name: /Claude Haiku 5\.5/,
+    });
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+    expect(scrolled.mock.contexts.at(-1)).toBe(last);
+    scrolled.mockRestore();
+  });
+
   it("summarizes with b, answers follow-ups, and keeps them while elsewhere", async () => {
     withAi();
     const ai = fakeAiBackend({

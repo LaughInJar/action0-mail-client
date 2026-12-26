@@ -103,7 +103,8 @@ export interface MailboxTreeProps {
 
 /**
  * The accounts and their mailboxes as one ARIA tree (flat DOM with
- * `aria-level`). Arrow keys move between visible items, ←/→ collapse and
+ * `aria-level`). Tab goes to the open mailbox, or the first item when that
+ * isn't shown; arrow keys move between visible items, ←/→ collapse and
  * expand, Enter or Space opens a mailbox. Clicks are delegated to the tree.
  * While the folder filter has text, only matches and their parents show,
  * all expanded. The user's own labels have a menu (rename, colour, ...):
@@ -122,6 +123,10 @@ export function MailboxTree({ onNavigate }: MailboxTreeProps) {
   const queryClient = useQueryClient();
   const openCombined = useOpenCombined();
   const [drop, setDrop] = useState<DropHighlight | null>(null);
+  // The tree is the tab stop until the focus is in it, then none is: Tab
+  // and Shift+Tab leave. The open mailbox alone can't be the stop, since it
+  // may be in a collapsed branch or filtered out.
+  const [focusInside, setFocusInside] = useState(false);
   const filter = useUi((state) => state.folderFilter).trim();
   const a = useT().accounts;
   const scheduled = useScheduledMail();
@@ -264,10 +269,6 @@ export function MailboxTree({ onNavigate }: MailboxTreeProps) {
       actions.setLabels([target.mailboxId], [], target.keys);
     else actions.moveTo(target.mailboxId, target.keys);
   };
-  const routeAccountKnown = accounts.some(
-    (handle) => handle.account.id === route?.accountId,
-  );
-
   const onClick = (event: MouseEvent<HTMLDivElement>) => {
     if (longPress.consumeClick() && pressOpenedMenu.current) return;
     const target = event.target as HTMLElement;
@@ -392,7 +393,21 @@ export function MailboxTree({ onNavigate }: MailboxTreeProps) {
       ref={treeRef}
       role="tree"
       aria-label={a.tree}
-      tabIndex={-1}
+      tabIndex={focusInside ? -1 : 0}
+      onFocus={(event) => {
+        setFocusInside(true);
+        if (event.target !== event.currentTarget) return;
+        const item =
+          event.currentTarget.querySelector<HTMLElement>(
+            '[role="treeitem"][aria-selected="true"]',
+          ) ??
+          event.currentTarget.querySelector<HTMLElement>('[role="treeitem"]');
+        item?.focus();
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget))
+          setFocusInside(false);
+      }}
       onClick={onClick}
       onKeyDown={onKeyDown}
       onContextMenu={onContextMenu}
@@ -414,12 +429,8 @@ export function MailboxTree({ onNavigate }: MailboxTreeProps) {
             {accounts.length >= ALL_INBOXES_FROM && (
               <CombinedBranch route={route} />
             )}
-            {accounts.map((handle, index) => (
-              <AccountBranch
-                key={handle.account.id}
-                handle={handle}
-                isTabStop={!routeAccountKnown && index === 0}
-              />
+            {accounts.map((handle) => (
+              <AccountBranch key={handle.account.id} handle={handle} />
             ))}
           </DropContext>
         </CountsContext>
@@ -430,10 +441,9 @@ export function MailboxTree({ onNavigate }: MailboxTreeProps) {
 
 interface AccountBranchProps {
   readonly handle: AccountHandle;
-  readonly isTabStop: boolean;
 }
 
-function AccountBranch({ handle, isTabStop }: AccountBranchProps) {
+function AccountBranch({ handle }: AccountBranchProps) {
   const { account, auth } = handle;
   const status = useAuthStatus(auth);
   const { data: mailboxes, isPending, isError } = useMailboxList(account.id);
@@ -509,7 +519,7 @@ function AccountBranch({ handle, isTabStop }: AccountBranchProps) {
         aria-level={1}
         aria-expanded={expanded}
         aria-selected={false}
-        tabIndex={isTabStop ? 0 : -1}
+        tabIndex={-1}
         data-key={key}
         data-has-children="true"
         data-selectable="false"
@@ -610,7 +620,7 @@ function CombinedItem({
       role="treeitem"
       aria-level={2}
       aria-selected={selected}
-      tabIndex={selected ? 0 : -1}
+      tabIndex={-1}
       data-key={`combined/${role}`}
       data-parent-key="combined"
       data-unified={role}
@@ -720,7 +730,7 @@ function MailboxBranch({
         aria-level={depth}
         aria-expanded={hasChildren ? expanded : undefined}
         aria-selected={selected}
-        tabIndex={selected ? 0 : -1}
+        tabIndex={-1}
         data-key={key}
         data-parent-key={parentKey}
         data-account-id={accountId}

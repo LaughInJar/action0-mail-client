@@ -73,6 +73,7 @@ import {
 } from "./labels";
 import { SUMMARY_HEADERS, toMessage, toMessageSummary } from "./mappers";
 import { formatSendAtMarker, type Schedule } from "../../core/schedule";
+import { waitFor } from "../../lib/shared";
 import { getHeader } from "./mime";
 import type {
   GmailListSendAsResponse,
@@ -94,6 +95,9 @@ import type {
 
 /** Mailboxes whose messages `messages.list` excludes unless asked explicitly. */
 const SPAM_TRASH = new Set(["SPAM", "TRASH"]);
+
+/** Labels only Gmail takes off a message. */
+const FIXED_IDS: ReadonlySet<string> = new Set(["SENT", "DRAFT"]);
 
 /** Mailbox ids that are views, not labels. */
 const VIEW_IDS: ReadonlySet<string> = new Set([
@@ -768,14 +772,17 @@ export class GmailProvider implements MailProvider {
     return Promise.reject(noFocusedInbox("Gmail"));
   }
 
-  /** action0's snooze labels, loaded once (`fresh`: again). */
+  /**
+   * action0's snooze labels, loaded once (`fresh`: again). Others wait for
+   * the same load, so `signal` only ends this wait.
+   */
   #loadSnoozeLabels(
     signal?: AbortSignal,
     fresh = false,
   ): Promise<SnoozeLabels> {
     if (fresh || this.#snoozeLabels === undefined) {
       const loading = this.#http
-        .get<GmailListLabelsResponse>("labels", undefined, signal)
+        .get<GmailListLabelsResponse>("labels")
         .then(({ labels = [] }) => snoozeLabelsOf(labels));
       // A failed load is tried again next time.
       loading.catch(() => {
@@ -783,7 +790,7 @@ export class GmailProvider implements MailProvider {
       });
       this.#snoozeLabels = loading;
     }
-    return this.#snoozeLabels;
+    return waitFor(this.#snoozeLabels, signal);
   }
 
   /** The id of a snooze label, made if it doesn't exist (hidden unless it's Snoozed itself). */
@@ -808,6 +815,8 @@ export class GmailProvider implements MailProvider {
           messageListVisibility: shown ? "show" : "hide",
         },
         signal,
+        // A repeat after a lost answer would find the name taken.
+        { retry: false },
       );
       await this.#loadSnoozeLabels(signal, true);
       return label.id;
@@ -937,25 +946,27 @@ export class GmailProvider implements MailProvider {
   ): Promise<readonly EmailAddress[]> {
     const people = this.#people;
     if (!people) return [];
-    const search = (path: string, text: string) =>
-      people.get<PeopleSearchResponse>(
-        path,
-        { query: text, readMask: "names,emailAddresses", pageSize: 10 },
-        signal,
-      );
-    const both = (text: string) =>
-      Promise.all([
+    const both = (text: string, signal?: AbortSignal) => {
+      const search = (path: string) =>
+        people.get<PeopleSearchResponse>(
+          path,
+          { query: text, readMask: "names,emailAddresses", pageSize: 10 },
+          signal,
+        );
+      return Promise.all([
         // "./": a path with a colon would otherwise parse as a URL scheme.
-        search("./people:searchContacts", text),
-        search("./otherContacts:search", text),
+        search("./people:searchContacts"),
+        search("./otherContacts:search"),
       ]);
+    };
     try {
       this.#peopleWarmUp ??= both("").catch((error: unknown) => {
         this.#peopleWarmUp = undefined;
         throw error;
       });
-      await this.#peopleWarmUp;
-      const [contacts, others] = await both(query);
+      // The next letter typed ends this search, but not the warm-up.
+      await waitFor(this.#peopleWarmUp, signal);
+      const [contacts, others] = await both(query, signal);
       return uniqueAddresses(
         [...(contacts.results ?? []), ...(others.results ?? [])].flatMap(
           ({ person }) => personAddresses(person),
@@ -1055,6 +1066,8 @@ export class GmailProvider implements MailProvider {
           ...(color ? { color: gmailColor(color) } : {}),
         },
         signal,
+        // A repeat after a lost answer would find the name taken.
+        { retry: false },
       );
       return toUserMailbox(label, parentId);
     } catch (error) {
@@ -1517,7 +1530,8 @@ export class GmailProvider implements MailProvider {
 
   /**
    * Gmail moves by relabelling: add `to`, remove `from` unless `from` is a
-   * view (All Mail, Starred), so moving out of a view never unstars.
+   * view (All Mail, Starred), so moving out of a view never unstars, or
+   * Sent or Drafts, which Gmail doesn't let anyone take off.
    */
   move(
     ids: readonly MessageId[],
@@ -1527,7 +1541,9 @@ export class GmailProvider implements MailProvider {
     const invalid = inventedIdError([to]);
     if (invalid) return Promise.reject(invalid);
     const removeFrom =
-      isMembershipLabel(from) && !VIEW_IDS.has(from) ? [from] : [];
+      isMembershipLabel(from) && !VIEW_IDS.has(from) && !FIXED_IDS.has(from)
+        ? [from]
+        : [];
     return this.#modify(
       ids,
       { addLabelIds: [to], removeLabelIds: removeFrom },

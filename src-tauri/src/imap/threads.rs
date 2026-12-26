@@ -88,6 +88,7 @@ pub async fn threads<S: Transport>(
     Ok(Page {
         items: threads,
         next_cursor: next.map(|at| list::cursor(&id, at)),
+        per_folder: snapshot.per_folder(),
     })
 }
 

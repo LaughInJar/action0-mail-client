@@ -23,7 +23,8 @@ const EMPTY: readonly ListRow[] = [];
  * are visible:
  * - keeps focus/selection (store) and the URL (router) in sync,
  * - focuses the newest message when a list opens,
- * - loads more messages when the cursor nears the end,
+ * - loads more messages when the cursor nears the end (or none are left
+ *   of those loaded),
  * - registers the list's keyboard commands.
  */
 export function useListController(breakpoint: Breakpoint): void {
@@ -92,21 +93,28 @@ export function useListController(breakpoint: Breakpoint): void {
   const focusedIndex = useUi((state) =>
     state.focusedId === null ? -1 : ids.indexOf(state.focusedId),
   );
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = list;
+  const {
+    hasNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    fetchNextPage,
+  } = list;
+  const loaded = rows !== undefined;
   useEffect(() => {
-    if (
-      focusedIndex >= 0 &&
-      focusedIndex >= ids.length - 5 &&
-      hasNextPage &&
-      !isFetchingNextPage
-    ) {
+    const nearEnd =
+      ids.length === 0
+        ? loaded
+        : focusedIndex >= 0 && focusedIndex >= ids.length - 5;
+    // After a failure only "Try again" loads more, or it would go on forever.
+    if (nearEnd && hasNextPage && !isFetchingNextPage && !isFetchNextPageError)
       void fetchNextPage();
-    }
   }, [
     focusedIndex,
     ids.length,
+    loaded,
     hasNextPage,
     isFetchingNextPage,
+    isFetchNextPageError,
     fetchNextPage,
   ]);
 

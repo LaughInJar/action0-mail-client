@@ -6,7 +6,8 @@
 //! The cursor names the snapshot and the offset (`<snapshot>:<offset>`);
 //! when the snapshot is gone (a restart, or too many lists since) a new one
 //! is taken. Views search every folder but Trash and Junk and merge by
-//! INTERNALDATE.
+//! INTERNALDATE, at most [`VIEW_PER_FOLDER`] messages of each (the page says
+//! so when that left some out).
 //!
 //! A page's rows come from one FETCH: flags, INTERNALDATE, BODYSTRUCTURE,
 //! the address and threading header fields, and the server's ids. Snippets
@@ -36,7 +37,8 @@ use super::state::Account;
 const MAX_LIMIT: usize = 500;
 /// How much of a text part a snippet is made from.
 const SNIPPET_BYTES: usize = 2048;
-/// The newest messages per folder a view merges.
+/// The messages per folder a view merges: the newest, or the oldest where
+/// the list starts with those.
 const VIEW_PER_FOLDER: usize = 2000;
 /// Lists kept for paging, per account.
 const KEPT_SNAPSHOTS: usize = 20;
@@ -512,9 +514,18 @@ pub struct Snapshot {
     pub folders: Vec<SnapFolder>,
     /// (index in `folders`, UID), in the list's order.
     pub entries: Vec<(usize, u32)>,
+    /// A folder had more messages than [`VIEW_PER_FOLDER`]; the rest is left out.
+    pub cut: bool,
     /// Conversation lists: where each conversation shown so far first came
     /// (its index in `entries`), so later pages leave it out.
     pub first_seen: Mutex<HashMap<String, usize>>,
+}
+
+impl Snapshot {
+    /// How many messages of a folder there are at most, if that left some out.
+    pub fn per_folder(&self) -> Option<u32> {
+        self.cut.then_some(VIEW_PER_FOLDER as u32)
+    }
 }
 
 /// The snapshots of an account's lists, the newest last.
@@ -670,14 +681,22 @@ async fn take<S: Transport>(
             continue;
         }
         uids.sort_unstable();
-        let newest_uids = &uids[uids.len().saturating_sub(VIEW_PER_FOLDER)..];
+        if uids.len() > VIEW_PER_FOLDER {
+            snapshot.cut = true;
+            // The end the list starts with.
+            if newest {
+                uids.drain(..uids.len() - VIEW_PER_FOLDER);
+            } else {
+                uids.truncate(VIEW_PER_FOLDER);
+            }
+        }
         let index = snapshot.folders.len();
         snapshot.folders.push(SnapFolder {
             path: folder.path.clone(),
             raw: folder.raw.clone(),
             validity,
         });
-        let dates = fetch(session, newest_uids, "UID INTERNALDATE").await?;
+        let dates = fetch(session, &uids, "UID INTERNALDATE").await?;
         dated.extend(dates.values().map(|row| (row.date, index, row.uid)));
     }
     dated.sort_unstable();
@@ -840,6 +859,7 @@ pub async fn list<S: Transport>(
     Ok(Page {
         items: items.into_iter().flatten().collect(),
         next_cursor: (end < total).then(|| cursor(&id, end)),
+        per_folder: snapshot.per_folder(),
     })
 }
 
@@ -1020,6 +1040,42 @@ mod tests {
         assert_eq!(third.items[0].id, "l:f:INBOX:9:3");
         assert_eq!(third.items[0].snippet, "plain");
         assert_eq!(third.next_cursor, None);
+    }
+
+    #[tokio::test]
+    async fn a_cut_view_starts_at_the_end_the_order_asks_for() {
+        let all: Vec<String> = (1..=VIEW_PER_FOLDER + 1).map(|n| n.to_string()).collect();
+        let script = |tag: u32, uids: &str| {
+            let [open, search, fetch] = [tag, tag + 1, tag + 2].map(|n| format!("A{n:04}"));
+            format!(
+                "C: {open} EXAMINE \"INBOX\"
+                S: * {} EXISTS
+                S: * OK [UIDVALIDITY 1] ok
+                S: {open} OK done
+                C: {search} UID SEARCH UNDELETED
+                S: * SEARCH {}
+                S: {search} OK done
+                C: {fetch} UID FETCH {uids} (UID INTERNALDATE)
+                S: * 1 FETCH (UID 2 INTERNALDATE \"02-Jan-2026 00:00:00 +0000\")
+                S: {fetch} OK done
+                ",
+                all.len(),
+                all.join(" ")
+            )
+        };
+        let rest = format!("{LIST}{}{}", script(4, "1:2000"), script(7, "2:2001"));
+        let (mut session, server) = logged_in("IMAP4rev1", &rest).await;
+        let tree = folders::tree(&mut session, &Account::default())
+            .await
+            .unwrap();
+        for order in [Order::Oldest, Order::Newest] {
+            let snapshot = take(&mut session, &tree, "v:all", None, order)
+                .await
+                .unwrap();
+            assert_eq!(snapshot.per_folder(), Some(2000));
+        }
+        server.await.unwrap().unwrap();
+        assert_eq!(Snapshot::default().per_folder(), None);
     }
 
     #[tokio::test]

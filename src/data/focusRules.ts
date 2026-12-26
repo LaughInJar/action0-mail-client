@@ -11,6 +11,7 @@ import type { FocusRule, MessageSummary } from "../core/model";
 import type { MailProvider } from "../core/provider";
 import { useReadyHandle } from "./hooks";
 import { queryKeys } from "./keys";
+import { pauseReloads } from "./reloads";
 
 /** Most of a sender's mail "Always move to …" moves along (the newest). */
 export const MAX_SENDER_MAIL = 1000;
@@ -47,7 +48,7 @@ export function useSetFocusRules(): (
       const provider = registry.get(accountId)?.provider;
       if (!provider) throw new Error(`No account ${accountId}.`);
       const key = queryKeys.focusRules(accountId);
-      await queryClient.cancelQueries({ queryKey: key });
+      const resume = await pauseReloads(queryClient, key);
       const before =
         queryClient.getQueryData<readonly FocusRule[]>(key) ??
         (await provider.listFocusRules());
@@ -58,6 +59,8 @@ export function useSetFocusRules(): (
       } catch (error) {
         queryClient.setQueryData(key, before);
         throw error;
+      } finally {
+        resume();
       }
       return ruleChangesBack(before, changes);
     },

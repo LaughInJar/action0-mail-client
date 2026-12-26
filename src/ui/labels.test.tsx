@@ -6,6 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { asMailboxId } from "../core/ids";
 import type { FakeMailProvider } from "../providers/fake/FakeMailProvider";
 import { demoHash, renderApp } from "../test/renderApp";
 
@@ -358,6 +359,20 @@ describe("deleting labels", () => {
       "invoice" as Parameters<FakeMailProvider["getMessage"]>[0],
     );
     expect(invoice.mailboxIds).toEqual(["inbox"]);
+  });
+
+  it("opens the Inbox when the open label is gone (deleted elsewhere, or with its parent)", async () => {
+    const { services } = renderApp({ hash: demoHash("work-clients") });
+    await screen.findByRole("heading", { level: 2, name: "Clients" });
+    const provider = services.registry.list()[0]?.provider as FakeMailProvider;
+    await provider.deleteMailbox(asMailboxId("work-clients"));
+    await services.queryClient.invalidateQueries();
+    await waitFor(() => {
+      expect(window.location.hash.startsWith(demoHash("inbox"))).toBe(true);
+    });
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Inbox" }),
+    ).toBeInTheDocument();
   });
 
   it("puts the label back if the provider refuses", async () => {

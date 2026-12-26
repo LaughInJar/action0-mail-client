@@ -3,14 +3,22 @@ import { useMemo } from "react";
 import { useAccountRegistry } from "../accounts/context";
 import type { AccountRegistry } from "../accounts/AccountRegistry";
 import { focusViews, inboxListOf } from "../core/focus";
-import type { AccountId, MailboxId, SyncToken } from "../core/ids";
-import type { Mailbox, Message, MessageSummary, Thread } from "../core/model";
-import type { ChangeSet } from "../core/provider";
+import type { AccountId, MailboxId, SyncToken, ThreadId } from "../core/ids";
+import type {
+  Mailbox,
+  Message,
+  MessageSummary,
+  Thread,
+  ThreadSummary,
+} from "../core/model";
+import type { ChangeSet, MailProvider } from "../core/provider";
 import { listSpecOfKey, queryKeys } from "./keys";
+import { changesMade } from "./mailQueue";
 import {
   applyServerChanges,
   applyServerChangesToThreads,
   isolatingMailboxes,
+  startingThreads,
   threadIdOf,
   type MessageListData,
   type ThreadListData,
@@ -70,6 +78,74 @@ export function useMailSyncService(): MailSync {
   }, [queryClient, registry]);
 }
 
+/** Conversations loaded at most for one check; with more, the lists reload. */
+const MAX_WHOLE_THREADS = 25;
+
+/** How often a check starts again because a change of the app's own came in between. */
+const MAX_ATTEMPTS = 3;
+
+/** Conversations by id, for rows that new mail starts. */
+type WholeThreads = ReadonlyMap<ThreadId, ThreadSummary>;
+
+/** The conversation lists of an account that are loaded (searches left out). */
+function threadListsOf(queryClient: QueryClient, accountId: AccountId) {
+  const mailboxes =
+    queryClient.getQueryData<readonly Mailbox[]>(
+      queryKeys.mailboxes(accountId),
+    ) ?? [];
+  return queryClient
+    .getQueriesData<ThreadListData>({
+      queryKey: [...queryKeys.account(accountId), "threads"],
+    })
+    .flatMap(([key, data]) => {
+      const spec = listSpecOfKey(key);
+      const mailbox = mailboxes.find((m) => m.id === spec?.mailboxId);
+      return data && spec && mailbox && spec.search === undefined
+        ? [{ data, spec, mailbox }]
+        : [];
+    });
+}
+
+/**
+ * The whole conversations that the changes start rows for: from another
+ * cached list, else loaded; undefined if some can't be had (or too many).
+ */
+async function wholeThreads(
+  queryClient: QueryClient,
+  provider: MailProvider,
+  accountId: AccountId,
+  { changes }: ChangeSet,
+): Promise<WholeThreads | undefined> {
+  const lists = threadListsOf(queryClient, accountId);
+  if (lists.length === 0) return new Map();
+  const isolating = isolatingMailboxes(
+    queryClient.getQueryData<readonly Mailbox[]>(
+      queryKeys.mailboxes(accountId),
+    ) ?? [],
+  );
+  const wanted = new Set(
+    lists.flatMap(({ data, spec, mailbox }) =>
+      startingThreads(data, mailbox, changes, isolating, spec.order),
+    ),
+  );
+  const whole = new Map<ThreadId, ThreadSummary>();
+  for (const { data } of lists)
+    for (const page of data.pages)
+      for (const thread of page.items)
+        if (wanted.has(thread.id)) whole.set(thread.id, thread);
+  const missing = [...wanted].filter((id) => !whole.has(id));
+  if (missing.length > MAX_WHOLE_THREADS) return undefined;
+  try {
+    for (const thread of await Promise.all(
+      missing.map((id) => provider.getThread(id)),
+    ))
+      whole.set(thread.id, thread);
+    return whole;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Creates a {@link MailSync}; see {@link useMailSyncService}. */
 export function createMailSync(
   queryClient: QueryClient,
@@ -81,6 +157,7 @@ export function createMailSync(
   const apply = (
     accountId: AccountId,
     set: ChangeSet,
+    whole: WholeThreads | undefined,
   ): Arrivals | undefined => {
     const account = [...queryKeys.account(accountId)];
     if (set.reset) {
@@ -116,7 +193,8 @@ export function createMailSync(
     })) {
       const spec = listSpecOfKey(key);
       if (!data || !spec) continue;
-      if (spec.search !== undefined) {
+      // Or a row would only hold a conversation's new messages.
+      if (spec.search !== undefined || whole === undefined) {
         void queryClient.invalidateQueries({ queryKey: key, exact: true });
         continue;
       }
@@ -130,6 +208,7 @@ export function createMailSync(
             set.changes,
             isolating,
             spec.order,
+            whole,
           ),
         );
     }
@@ -205,11 +284,21 @@ export function createMailSync(
     // Our own optimistic changes would be overwritten by older server state.
     if (handle?.auth.status !== "signed-in" || queryClient.isMutating() > 0)
       return undefined;
-    const set = await handle.provider.changesSince(tokens.get(accountId));
-    // A change started meanwhile: keep the old token and try again later.
-    if (queryClient.isMutating() > 0) return undefined;
-    tokens.set(accountId, set.token);
-    return apply(accountId, set);
+    const { provider } = handle;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      const before = changesMade(queryClient, accountId);
+      const set = await provider.changesSince(tokens.get(accountId));
+      const whole = set.reset
+        ? undefined
+        : await wholeThreads(queryClient, provider, accountId, set);
+      // A change started meanwhile: keep the old token and try again later.
+      if (queryClient.isMutating() > 0) return undefined;
+      // One came and went: what was read may be from before it. Read again.
+      if (changesMade(queryClient, accountId) !== before) continue;
+      tokens.set(accountId, set.token);
+      return apply(accountId, set, whole);
+    }
+    return undefined;
   };
 
   return {

@@ -10,7 +10,8 @@ import {
 import type { FakeMailProvider } from "../providers/fake/FakeMailProvider";
 import { createDemoModule, DEMO_ACCOUNT } from "../providers/fake/module";
 import { queryKeys, type ListSpec } from "./keys";
-import type { MessageListData } from "./optimistic";
+import { inOrder } from "./mailQueue";
+import type { MessageListData, ThreadListData } from "./optimistic";
 import { createQueryClient } from "./queryClient";
 import { createMailSync, inboxArrivals } from "./sync";
 
@@ -132,6 +133,111 @@ describe("MailSync", () => {
     // Nothing was lost: the next check still sees the change.
     await sync.check(DEMO_ACCOUNT.id);
     expect(rows()).not.toContain("welcome");
+  });
+
+  it("reads again when a change of the app's own came and went meanwhile", async () => {
+    const { sync, provider, queryClient, rows } = await setup();
+    await sync.check(DEMO_ACCOUNT.id);
+    const id = asMessageId("welcome");
+    const starred = () =>
+      queryClient
+        .getQueryData<MessageListData>(
+          queryKeys.messageList(DEMO_ACCOUNT.id, {
+            mailboxId: DEMO_MAILBOX.inbox,
+            order: "newest",
+          }),
+        )
+        ?.pages[0]?.items.find((item) => item.id === id)?.flags.flagged;
+    // Something changed elsewhere, so there's an answer to read.
+    await provider.setFlags([id], { flagged: false });
+    const changesSince = provider.changesSince.bind(provider);
+    const reads = vi
+      .spyOn(provider, "changesSince")
+      .mockImplementationOnce(async (token) => {
+        const answer = await changesSince(token);
+        // Starred while the (older) answer is on its way.
+        await inOrder(queryClient, DEMO_ACCOUNT.id, [id], () =>
+          provider.setFlags([id], { flagged: true }),
+        );
+        return answer;
+      });
+    await sync.check(DEMO_ACCOUNT.id);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(rows()).toContain("welcome");
+    expect(starred()).toBe(true);
+  });
+
+  it("gives up for now when changes keep coming in between", async () => {
+    const { sync, provider, queryClient, rows } = await setup();
+    await sync.check(DEMO_ACCOUNT.id);
+    await provider.archive([asMessageId("welcome")]);
+    const changesSince = provider.changesSince.bind(provider);
+    const reads = vi
+      .spyOn(provider, "changesSince")
+      .mockImplementation(async (token) => {
+        const answer = await changesSince(token);
+        await inOrder(queryClient, DEMO_ACCOUNT.id, [], () =>
+          Promise.resolve(),
+        );
+        return answer;
+      });
+    await sync.check(DEMO_ACCOUNT.id);
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(rows()).toContain("welcome");
+    // Nothing is lost.
+    reads.mockRestore();
+    await sync.check(DEMO_ACCOUNT.id);
+    expect(rows()).not.toContain("welcome");
+  });
+
+  describe("conversation lists", () => {
+    const spec: ListSpec = { mailboxId: DEMO_MAILBOX.inbox, order: "newest" };
+    /** An Inbox of conversations that holds only the newest one. */
+    async function withThreads() {
+      const context = await setup();
+      const { provider, queryClient, sync } = context;
+      const all = await provider.listThreads({ ...spec, limit: 100 });
+      const key = queryKeys.threadList(DEMO_ACCOUNT.id, spec);
+      queryClient.setQueryData<ThreadListData>(key, {
+        pages: [{ items: all.items.slice(0, 1) }],
+        pageParams: [undefined],
+      });
+      await sync.check(DEMO_ACCOUNT.id);
+      const unlisted = all.items
+        .slice(1)
+        .find((thread) => thread.messages.length > 1)!;
+      return {
+        ...context,
+        unlisted,
+        threads: () =>
+          queryClient
+            .getQueryData<ThreadListData>(key)
+            ?.pages.flatMap((page) => page.items) ?? [],
+        stale: () => queryClient.getQueryState(key)?.isInvalidated,
+      };
+    }
+
+    it("get the whole conversation when an older one changes", async () => {
+      const { sync, provider, unlisted, threads } = await withThreads();
+      const load = vi.spyOn(provider, "getThread");
+      await provider.setFlags([unlisted.messages[0]!.id], { flagged: true });
+      await sync.check(DEMO_ACCOUNT.id);
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(
+        threads()
+          .find((thread) => thread.id === unlisted.id)
+          ?.messages.map((message) => message.id),
+      ).toEqual(unlisted.messages.map((message) => message.id));
+    });
+
+    it("load again when it can't be had", async () => {
+      const { sync, provider, unlisted, threads, stale } = await withThreads();
+      vi.spyOn(provider, "getThread").mockRejectedValue(new Error("offline"));
+      await provider.setFlags([unlisted.messages[0]!.id], { flagged: true });
+      await sync.check(DEMO_ACCOUNT.id);
+      expect(threads().map((thread) => thread.id)).not.toContain(unlisted.id);
+      expect(stale()).toBe(true);
+    });
   });
 
   it("reloads everything when the provider says to start over", async () => {

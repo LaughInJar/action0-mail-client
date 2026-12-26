@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { asMessageId } from "../core/ids";
 import {
   FAKE_FOCUSED_ID,
   FAKE_OTHER_ID,
@@ -101,6 +102,50 @@ describe("Focused Inbox", () => {
     await user.keyboard("planning");
     expect(await row(/Re: Planning for next quarter/)).toBeInTheDocument();
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+  });
+
+  it("deletes only a conversation's Inbox messages, also from All inboxes", async () => {
+    window.localStorage.setItem(
+      UI_STATE_KEY,
+      JSON.stringify({
+        state: { settings: { markRead: "manual", conversations: true } },
+        version: 1,
+      }),
+    );
+    const rendered = renderApp({
+      workAccount: true,
+      hash: work(`${FAKE_FOCUSED_ID}/w-plan-1`),
+    });
+    const { user } = rendered;
+    const folders = () =>
+      Promise.all(
+        ["w-plan-1", "w-plan-2", "w-plan-3"].map(
+          async (id) =>
+            (await provider(rendered).getMessage(asMessageId(id))).mailboxIds,
+        ),
+      );
+    const folder = async (id: string) =>
+      (await folders()).map((ids) => ids.includes(id as (typeof ids)[number]));
+    await screen.findByRole("heading", { level: 1, name: /^Planning for/ });
+    // From the tab: the sent reply stays in Sent Items.
+    for (const combined of [false, true]) {
+      if (combined) {
+        await user.keyboard("gu");
+        await user.click(await row(/Planning for next quarter/));
+        await screen.findByRole("heading", { level: 1, name: /Planning for/ });
+      }
+      await user.keyboard("{Delete}");
+      await toastText("Moved 1 conversation to Trash");
+      await waitFor(async () => {
+        expect(await folder(WORK_MAILBOX.trash)).toEqual([true, false, true]);
+      });
+      expect(await folder(WORK_MAILBOX.sent)).toEqual([false, true, false]);
+      await user.keyboard("z");
+      await waitFor(async () => {
+        expect(await folder(WORK_MAILBOX.inbox)).toEqual([true, false, true]);
+      });
+      expect(await folder(WORK_MAILBOX.sent)).toEqual([false, true, false]);
+    }
   });
 
   it("moves mail to Other and back with undo", async () => {

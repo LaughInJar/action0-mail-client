@@ -13,6 +13,7 @@ import {
   asSyncToken,
   asThreadId,
 } from "../../core/ids";
+import type { ChangeSet, ListMessagesQuery } from "../../core/provider";
 import { MemoryStorage } from "../../test/memoryStorage";
 import { FakeGraph } from "../../test/graphServer";
 import {
@@ -402,10 +403,157 @@ describe("GraphProvider messages", () => {
     expect(graph.messages.map((m) => m.id)).toEqual(["a", "b"]);
     expect(await provider.emptyMailbox(box("trash-id"))).toEqual({
       deleted: 2,
+      folders: 0,
     });
     expect(graph.messages).toEqual([]);
+    graph.add({ id: "d" }, "junkemail");
+    expect(await provider.emptyMailbox(box("junk-id"))).toEqual({ deleted: 1 });
     const error = await failure(provider.emptyMailbox(box("inbox-id")));
     expect(isMailError(error) && error.reason).toBe("onlyTrashSpam");
+  });
+});
+
+describe("GraphProvider emptying Deleted Items", () => {
+  it("deletes the folders in it too, with their mail", async () => {
+    const { graph, provider } = setup();
+    graph.addFolder("old-id", "Old", "trash-id");
+    graph.addFolder("older-id", "Older", "old-id");
+    graph.addFolder("empty-id", "Empty", "trash-id");
+    graph.add({ id: "a" }, "deleteditems");
+    graph.add({ id: "b" }, "old-id");
+    graph.add({ id: "c" }, "older-id");
+    graph.add({ id: "kept" }, "projects-id");
+    expect(await provider.emptyMailbox(box("trash-id"))).toEqual({
+      deleted: 1,
+      folders: 3,
+    });
+    expect(graph.messages.map((m) => m.id)).toEqual(["kept"]);
+    const left = graph.folders.map((folder) => folder.id);
+    expect(left).toContain("trash-id");
+    expect(left).toContain("clients-id");
+    expect(left).not.toContain("old-id");
+    expect(left).not.toContain("older-id");
+    expect(left).not.toContain("empty-id");
+  });
+});
+
+describe("GraphProvider archiving without an Archive folder", () => {
+  it("only says so when the folder is what's missing", async () => {
+    const { graph, provider } = setup();
+    graph.add({ id: "a" });
+    // Deleted on the phone meanwhile.
+    const gone = await failure(provider.archive([id("gone")]));
+    expect(gone).toMatchObject({ code: "not-found" });
+    expect(isMailError(gone) && gone.reason).not.toBe("noArchiveFolder");
+
+    delete graph.wellKnown.archive;
+    graph.folders.splice(
+      graph.folders.findIndex((folder) => folder.id === "archive-id"),
+      1,
+    );
+    graph.failures.set("POST me/messages/a/move", 404);
+    const without = await failure(provider.archive([id("a")]));
+    expect(isMailError(without) && without.reason).toBe("noArchiveFolder");
+  });
+});
+
+describe("GraphProvider paging by date", () => {
+  const minute = (n: number) =>
+    `2026-10-18T10:${String(n).padStart(2, "0")}:00Z`;
+  const inbox = box("inbox-id");
+
+  /** Every row from here on, page by page. */
+  async function rest(
+    provider: GraphProvider,
+    query: Omit<ListMessagesQuery, "limit">,
+    limit = 2,
+  ) {
+    const rows: string[] = [];
+    let { cursor } = query;
+    do {
+      const page = await provider.listMessages({
+        ...query,
+        limit,
+        ...(cursor ? { cursor } : {}),
+      });
+      rows.push(...page.items.map((message) => message.id));
+      cursor = page.nextCursor;
+    } while (cursor !== undefined);
+    return rows;
+  }
+
+  it("skips nothing after rows left the list, and repeats nothing after new mail", async () => {
+    const { graph, provider } = setup();
+    for (let n = 1; n <= 6; n++)
+      graph.add({ id: `m${String(n)}`, receivedDateTime: minute(n) });
+    for (const order of ["newest", "oldest"] as const) {
+      const first = await provider.listMessages({
+        mailboxId: inbox,
+        order,
+        limit: 2,
+      });
+      const [one, two] = first.items.map((message) => message.id);
+      expect([one, two]).toEqual(
+        order === "newest" ? ["m6", "m5"] : ["m1", "m2"],
+      );
+      // Archived from the first page, and new mail came in.
+      await provider.archive([id(String(one)), id(String(two))]);
+      const late = `late-${order}`;
+      graph.add({ id: late, receivedDateTime: minute(30) });
+      expect(
+        await rest(provider, {
+          mailboxId: inbox,
+          order,
+          ...(first.nextCursor ? { cursor: first.nextCursor } : {}),
+        }),
+      ).toEqual(
+        order === "newest"
+          ? ["m4", "m3", "m2", "m1"]
+          : ["m3", "m4", "m5", "m6", "late-newest", late],
+      );
+      await provider.unarchive([id(String(one)), id(String(two))]);
+    }
+  });
+
+  it("shows every message of one second once, however many there are", async () => {
+    const { graph, provider } = setup();
+    const names = Array.from({ length: 7 }, (_, n) => `same${String(n)}`);
+    graph.add({ id: "older", receivedDateTime: minute(1) });
+    for (const name of names)
+      graph.add({ id: name, receivedDateTime: minute(5) });
+    graph.add({ id: "newer", receivedDateTime: minute(9) });
+    for (const order of ["newest", "oldest"] as const) {
+      const rows = await rest(provider, { mailboxId: inbox, order });
+      expect(rows).toHaveLength(9);
+      expect([...rows].sort()).toEqual(["newer", "older", ...names].sort());
+    }
+  });
+
+  it("pages views with their own condition, and conversations", async () => {
+    const { graph, provider } = setup();
+    for (let n = 1; n <= 5; n++)
+      graph.add({
+        id: `f${String(n)}`,
+        conversationId: `t${String(n)}`,
+        receivedDateTime: minute(n),
+        flag: { flagStatus: n === 3 ? "notFlagged" : "flagged" },
+      });
+    expect(
+      await rest(provider, { mailboxId: FLAGGED_VIEW_ID, order: "newest" }),
+    ).toEqual(["f5", "f4", "f2", "f1"]);
+
+    const first = await provider.listThreads({ mailboxId: inbox, limit: 2 });
+    expect(first.items.map((thread) => thread.id)).toEqual(["t5", "t4"]);
+    await provider.archive([id("f5"), id("f4")]);
+    const second = await provider.listThreads({
+      mailboxId: inbox,
+      limit: 2,
+      ...(first.nextCursor ? { cursor: first.nextCursor } : {}),
+    });
+    expect(second.items.map((thread) => thread.id).slice(0, 2)).toEqual([
+      "t3",
+      "t2",
+    ]);
   });
 });
 
@@ -929,6 +1077,40 @@ describe("GraphProvider Focused Inbox", () => {
     ]);
   });
 
+  it("lists a conversation oldest first on the side of its newest Inbox message", async () => {
+    const { graph, provider } = setup();
+    const day = (n: number) => `2026-10-0${String(n)}T10:00:00Z`;
+    const add = (
+      name: string,
+      conversationId: string,
+      n: number,
+      inferenceClassification: "focused" | "other",
+      folder?: string,
+    ) =>
+      graph.add(
+        {
+          id: name,
+          conversationId,
+          receivedDateTime: day(n),
+          inferenceClassification,
+        },
+        folder,
+      );
+    add("a1", "to-focused", 1, "other");
+    add("a2", "to-focused", 4, "focused");
+    add("b1", "to-other", 2, "focused");
+    add("b2", "to-other", 3, "other");
+    // Archived: doesn't say where the Inbox's conversation is.
+    add("b3", "to-other", 5, "focused", "archive");
+    add("c1", "other-only", 1, "other");
+    const listed = async (mailboxId: typeof FOCUSED_VIEW_ID) =>
+      (
+        await provider.listThreads({ mailboxId, order: "oldest", limit: 10 })
+      ).items.map((thread) => thread.id);
+    expect(await listed(FOCUSED_VIEW_ID)).toEqual(["to-focused"]);
+    expect(await listed(OTHER_VIEW_ID)).toEqual(["other-only", "to-other"]);
+  });
+
   it("keeps one sender rule per address, and removes it by its id", async () => {
     const { graph, provider } = setup();
     await provider.setFocusRule("news@contoso.example", "other");
@@ -1076,6 +1258,50 @@ describe("GraphProvider live updates", () => {
     // Nothing new: nothing reported.
     const quiet = await provider.changesSince(next.token);
     expect(quiet.changes).toEqual([]);
+  });
+
+  it("knows new mail from what it saw, not by this computer's clock", async () => {
+    const { graph, provider } = setup();
+    // The clock (NOW) is ahead of the server's times.
+    graph.add({ id: "old", createdDateTime: "2026-10-18T09:00:00Z" });
+    graph.add({ id: "last", createdDateTime: "2026-10-18T09:59:00Z" });
+    const start = await provider.changesSince(undefined);
+
+    graph.change("last", { isRead: true });
+    graph.add({ id: "new", createdDateTime: "2026-10-18T10:00:00Z" });
+    // Took its time to show up in the change list.
+    graph.add({ id: "slow", createdDateTime: "2026-10-18T09:58:30Z" });
+    const kinds = ({ changes }: ChangeSet) =>
+      Object.fromEntries(
+        changes.map((change) => [
+          change.kind === "removed" ? change.id : change.message.id,
+          change.kind,
+        ]),
+      );
+    const next = await provider.changesSince(start.token);
+    expect(kinds(next)).toEqual({
+      last: "updated",
+      new: "added",
+      slow: "added",
+    });
+    // And seen once, they're known.
+    graph.change("new", { isRead: true });
+    graph.change("slow", { isRead: true });
+    graph.change("old", { parentFolderId: "projects-id" });
+    expect(kinds(await provider.changesSince(next.token))).toEqual({
+      new: "updated",
+      slow: "updated",
+      old: "updated",
+    });
+  });
+
+  it("isn't thrown off by a date in the future", async () => {
+    const { graph, provider } = setup();
+    graph.add({ id: "imported", createdDateTime: "2031-01-01T00:00:00Z" });
+    const start = await provider.changesSince(undefined);
+    graph.add({ id: "new", createdDateTime: "2026-10-18T10:00:00Z" });
+    const { changes } = await provider.changesSince(start.token);
+    expect(changes.map((change) => change.kind)).toEqual(["added"]);
   });
 
   it("follows new folders and starts over on a token it can't read", async () => {
@@ -1532,20 +1758,39 @@ describe("GraphProvider invitations", () => {
           parentFolderId: "inbox-id",
         }),
       ),
-      http.get(
-        `${GRAPH_BASE}me/messages/invite/microsoft.graph.eventMessage`,
-        () =>
-          HttpResponse.json({
-            id: "invite",
-            meetingMessageType: "meetingRequest",
-            event: { iCalUId: "planning@contoso.com" },
-          }),
-      ),
     );
+    graph.invitations.set("invite", {
+      meetingMessageType: "meetingRequest",
+      event: { iCalUId: "planning@contoso.com" },
+    });
     expect((await provider.getMessage(id("invite"))).invitation).toEqual({
       uid: "planning@contoso.com",
       method: "request",
     });
     expect((await provider.getMessage(id("plain"))).invitation).toBeUndefined();
+  });
+
+  it("reads them for a whole conversation, and leaves out one that fails", async () => {
+    const { graph, provider } = setup();
+    for (const name of ["plain", "invite", "broken"])
+      graph.add({
+        id: name,
+        conversationId: "talk",
+        ...(name === "plain"
+          ? {}
+          : { "@odata.type": "#microsoft.graph.eventMessageRequest" }),
+      });
+    graph.invitations.set("invite", {
+      meetingMessageType: "meetingRequest",
+      event: { iCalUId: "planning@contoso.com" },
+    });
+    const { messages } = await provider.getThread(asThreadId("talk"));
+    expect(
+      Object.fromEntries(messages.map((m) => [m.id, m.invitation?.uid])),
+    ).toEqual({
+      plain: undefined,
+      invite: "planning@contoso.com",
+      broken: undefined,
+    });
   });
 });

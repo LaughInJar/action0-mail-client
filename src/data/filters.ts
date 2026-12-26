@@ -20,6 +20,7 @@ import type {
 import type { AccountId } from "../core/ids";
 import { useReadyHandle } from "./hooks";
 import { queryKeys } from "./keys";
+import { pauseReloads } from "./reloads";
 
 /** Filters and automatic replies rarely change elsewhere. */
 const FILTERS_STALE_MS = 5 * 60_000;
@@ -120,16 +121,13 @@ export function useFilterChanges(): FilterChanges {
     onMutate: async ({ accountId, change }) => {
       const setupKey = queryKeys.filters(accountId);
       const replyKey = queryKeys.autoReply(accountId);
-      await Promise.all([
-        queryClient.cancelQueries({ queryKey: setupKey }),
-        queryClient.cancelQueries({ queryKey: replyKey }),
-      ]);
+      const resume = await pauseReloads(queryClient, setupKey, replyKey);
       const setup = queryClient.getQueryData<FilterSetup>(setupKey);
       const reply = queryClient.getQueryData<AutoReply | null>(replyKey);
       if (setup) queryClient.setQueryData(setupKey, optimistic(setup, change));
       if (change.kind === "auto-reply")
         queryClient.setQueryData(replyKey, change.reply);
-      return { setup, reply };
+      return { setup, reply, resume };
     },
     onSuccess: (saved, { accountId, change }) => {
       // The server's version of a saved filter (Gmail gives it a new id).
@@ -158,12 +156,14 @@ export function useFilterChanges(): FilterChanges {
         queryKey: queryKeys.filters(accountId),
       });
     },
-    onSettled: (_result, _error, { accountId, change }) =>
-      change.kind === "auto-reply"
+    onSettled: (_result, _error, { accountId, change }, context) => {
+      context?.resume();
+      return change.kind === "auto-reply"
         ? queryClient.invalidateQueries({
             queryKey: queryKeys.autoReply(accountId),
           })
-        : undefined,
+        : undefined;
+    },
   });
 
   return useMemo<FilterChanges>(

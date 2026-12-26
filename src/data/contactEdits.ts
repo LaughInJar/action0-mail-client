@@ -13,6 +13,7 @@ import {
 } from "../core/contacts";
 import { whileBusy, type ContactSource } from "./contacts";
 import { queryKeys } from "./keys";
+import { pauseReloads } from "./reloads";
 
 /** A change that was made, with what takes it back. */
 export interface AppliedContactChange<T> {
@@ -119,9 +120,10 @@ export function createContactWrites(queryClient: QueryClient): ContactWrites {
     optimistic: (snapshot: ContactSnapshot) => ContactSnapshot,
     call: () => Promise<T>,
     settled: (result: T) => (snapshot: ContactSnapshot) => ContactSnapshot,
-  ): Promise<T> =>
-    whileBusy(queryClient, source.key, async () => {
-      await queryClient.cancelQueries({ queryKey: keyOf(source) });
+  ): Promise<T> => {
+    let resume: (() => void) | undefined;
+    return whileBusy(queryClient, source.key, async () => {
+      resume = await pauseReloads(queryClient, keyOf(source));
       const before = queryClient.getQueryData<ContactSnapshot>(keyOf(source));
       patch(source, optimistic);
       try {
@@ -132,7 +134,11 @@ export function createContactWrites(queryClient: QueryClient): ContactWrites {
         if (before) queryClient.setQueryData(keyOf(source), before);
         throw error;
       }
+    }).finally(() => {
+      // Only now: while the source is busy, a reload gives back the cache.
+      resume?.();
     });
+  };
 
   const withContacts =
     (change: (contacts: readonly Contact[]) => readonly Contact[]) =>

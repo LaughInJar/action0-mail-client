@@ -299,4 +299,10 @@ export interface Page<T> {
   readonly items: readonly T[];
   /** Pass this back to get the next page. Absent on the last page. */
   readonly nextCursor?: Cursor;
+  /**
+   * On the last page of a list over several folders that ends early: how
+   * many messages of each folder it covers (the newest ones, or the oldest
+   * in an oldest-first list).
+   */
+  readonly perFolder?: number;
 }

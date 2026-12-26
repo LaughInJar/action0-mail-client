@@ -12,6 +12,9 @@
 //! Message ids stay the same: COPYUID (and APPENDUID) say where messages
 //! went; without them, `l:` ids are found again by their Message-ID, and
 //! the server's own ids by searching for them when next needed.
+//!
+//! Before messages change, they're looked up (`read::locate_present`): the
+//! server says OK to UIDs that are gone, and action0 would report success.
 
 use std::collections::HashMap;
 
@@ -21,7 +24,7 @@ use super::error::{ErrorKind, MailServerError};
 use super::folders::{self, Folder, FolderStatus, FolderTree, leaf};
 use super::ids::{self, Location, MailboxRef, Scheme, ServerIds, encode_mutf7};
 use super::list;
-use super::model::{CreateFolder, FlagsRequest, Mailbox, MoveRequest, Role, UpdateFolder};
+use super::model::{CreateFolder, Emptied, FlagsRequest, Mailbox, MoveRequest, Role, UpdateFolder};
 use super::parse::HeaderInfo;
 use super::proto::{self, Command, quote};
 use super::read::{self, Group, open_group};
@@ -105,7 +108,7 @@ pub async fn flags<S: Transport>(
         path,
         validity,
         members,
-    } in read::locate(session, account, &tree, &request.ids).await?
+    } in read::locate_present(session, account, &tree, &request.ids).await?
     {
         if !open_group(session, &tree, &path, validity, Access::ReadWrite).await? {
             continue;
@@ -184,7 +187,7 @@ pub async fn move_to<S: Transport>(
         path,
         validity,
         members,
-    } in read::locate(session, account, &tree, &request.ids).await?
+    } in read::locate_present(session, account, &tree, &request.ids).await?
     {
         if path == target.path
             || !open_group(session, &tree, &path, validity, Access::ReadWrite).await?
@@ -220,6 +223,7 @@ pub async fn move_to<S: Transport>(
         }
         let mut ids = account.ids();
         for (id, uid) in members {
+            ids.note_moved(&id, &target.path);
             match (target_validity, moved.get(&uid)) {
                 (Some(validity), Some(new)) => ids.put(
                     &id,
@@ -282,7 +286,7 @@ pub async fn delete<S: Transport>(
         path,
         validity,
         members,
-    } in read::locate(session, account, &tree, message_ids).await?
+    } in read::locate_present(session, account, &tree, message_ids).await?
     {
         if !open_group(session, &tree, &path, validity, Access::ReadWrite).await? {
             continue;
@@ -300,29 +304,73 @@ pub async fn delete<S: Transport>(
     Ok(())
 }
 
-/// `empty`: deletes every message of a folder for good; how many.
+/// `empty`: deletes every message of a folder for good, and in Trash the
+/// folders in it too; how many.
 pub async fn empty<S: Transport>(
     session: &mut ImapSession<S>,
     account: &Account,
     mailbox_id: &str,
-) -> Result<u32, MailServerError> {
+) -> Result<Emptied, MailServerError> {
     let tree = folders::tree(session, account).await?;
-    let folder = folder(&tree, mailbox_id)?;
+    let emptied = folder(&tree, mailbox_id)?;
     let selected = session
-        .reopen_folder(&folder.raw, Access::ReadWrite)
+        .reopen_folder(&emptied.raw, Access::ReadWrite)
         .await?;
-    let count = selected.mailbox.exists;
-    if count == 0 {
-        return Ok(0);
+    let deleted = selected.mailbox.exists;
+    if deleted > 0 {
+        proto::run(
+            session,
+            &Command::new("STORE 1:* +FLAGS.SILENT (\\Deleted)"),
+            |_| {},
+        )
+        .await?;
+        proto::run(session, &Command::new("EXPUNGE"), |_| {}).await?;
     }
-    proto::run(
-        session,
-        &Command::new("STORE 1:* +FLAGS.SILENT (\\Deleted)"),
-        |_| {},
-    )
-    .await?;
-    proto::run(session, &Command::new("EXPUNGE"), |_| {}).await?;
-    Ok(count)
+    if emptied.role != Some(Role::Trash) {
+        return Ok(Emptied {
+            deleted,
+            folders: None,
+        });
+    }
+    // Listed again: another program may have put folders there meanwhile.
+    let tree = folders::fresh_tree(session, account, None).await?;
+    let trash = folder(&tree, mailbox_id)?;
+    let delimiter = trash.delimiter.or(tree.delimiter);
+    let inside: Vec<&Folder> = tree
+        .folders
+        .iter()
+        .filter(|f| below(&f.path, &trash.path, delimiter))
+        .collect();
+    let folders = inside.len() as u32;
+    delete_for_good(session, account, inside, delimiter).await?;
+    Ok(Emptied {
+        deleted,
+        folders: Some(folders),
+    })
+}
+
+/// Deletes folders for good, the deepest first.
+async fn delete_for_good<S: Transport>(
+    session: &mut ImapSession<S>,
+    account: &Account,
+    mut doomed: Vec<&Folder>,
+    delimiter: Option<char>,
+) -> Result<(), MailServerError> {
+    if doomed.is_empty() {
+        return Ok(());
+    }
+    account.forget_tree();
+    doomed.sort_by_key(|f| std::cmp::Reverse(f.path.matches(delimiter.unwrap_or('/')).count()));
+    for folder in doomed {
+        let command = Command::new(format!("DELETE {}", quote(&folder.raw)));
+        match proto::run_answered(session, &command, |_| {}).await? {
+            Err(refused) if refused.error.kind != ErrorKind::NotFound => {
+                return Err(refused.error);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// `markAllRead`: marks a folder's or view's unread messages read; their ids.
@@ -571,24 +619,12 @@ pub async fn delete_folder<S: Transport>(
     if let Some(trash) = &trash
         && below(&current.path, &trash.path, delimiter)
     {
-        // Subfolders first, the deepest first.
-        let mut doomed: Vec<&Folder> = tree
+        let doomed = tree
             .folders
             .iter()
             .filter(|f| f.path == current.path || below(&f.path, &current.path, delimiter))
             .collect();
-        doomed.sort_by_key(|f| std::cmp::Reverse(f.path.matches(delimiter.unwrap_or('/')).count()));
-        for folder in doomed {
-            let command = Command::new(format!("DELETE {}", quote(&folder.raw)));
-            match proto::run_answered(session, &command, |_| {}).await? {
-                Err(refused) if refused.error.kind != ErrorKind::NotFound => {
-                    return Err(refused.error);
-                }
-                _ => {}
-            }
-        }
-        account.forget_tree();
-        return Ok(());
+        return delete_for_good(session, account, doomed, delimiter).await;
     }
     let trash = match trash {
         Some(trash) => trash,
@@ -724,19 +760,25 @@ mod tests {
             S: * 9 EXISTS
             S: * OK [UIDVALIDITY 1] ok
             S: A0004 OK [READ-WRITE] done
-            C: A0005 UID MOVE 4:5 \"Archive\"
+            C: A0005 UID SEARCH UNDELETED UID 4:5
+            S: * SEARCH 4 5
+            S: A0005 OK done
+            C: A0006 UID MOVE 4:5 \"Archive\"
             S: * OK [COPYUID 7 4:5 20:21] moved
             S: * 4 EXPUNGE
             S: * 4 EXPUNGE
-            S: A0005 OK done
-            C: A0006 SELECT \"Archive\"
+            S: A0006 OK done
+            C: A0007 SELECT \"Archive\"
             S: * 2 EXISTS
             S: * OK [UIDVALIDITY 7] ok
-            S: A0006 OK [READ-WRITE] done
-            C: A0007 UID STORE 21 +FLAGS.SILENT (\\Seen)
-            S: A0007 OK done
-            C: A0008 UID STORE 21 -FLAGS.SILENT (\\Flagged)
+            S: A0007 OK [READ-WRITE] done
+            C: A0008 UID SEARCH UNDELETED UID 21
+            S: * SEARCH 21
             S: A0008 OK done
+            C: A0009 UID STORE 21 +FLAGS.SILENT (\\Seen)
+            S: A0009 OK done
+            C: A0010 UID STORE 21 -FLAGS.SILENT (\\Flagged)
+            S: A0010 OK done
             "
         );
         let (mut session, server) = logged_in("IMAP4rev1 MOVE UIDPLUS", &script).await;
@@ -776,26 +818,29 @@ mod tests {
             S: * 9 EXISTS
             S: * OK [UIDVALIDITY 1] ok
             S: A0004 OK done
-            C: A0005 UID FETCH 4 (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])
+            C: A0005 UID SEARCH UNDELETED UID 4
+            S: * SEARCH 4
+            S: A0005 OK done
+            C: A0006 UID FETCH 4 (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])
             S: * 1 FETCH (UID 4 BODY[HEADER.FIELDS (MESSAGE-ID)] {{21}}
             S: Message-ID: <m@x>
             S:
             S: )
-            S: A0005 OK done
-            C: A0006 UID COPY 4 \"Archive\"
             S: A0006 OK done
-            C: A0007 UID STORE 4 +FLAGS.SILENT (\\Deleted)
+            C: A0007 UID COPY 4 \"Archive\"
             S: A0007 OK done
-            C: A0008 UID SEARCH DELETED
-            S: * SEARCH 2 4
+            C: A0008 UID STORE 4 +FLAGS.SILENT (\\Deleted)
             S: A0008 OK done
-            C: A0009 EXAMINE \"Archive\"
+            C: A0009 UID SEARCH DELETED
+            S: * SEARCH 2 4
+            S: A0009 OK done
+            C: A0010 EXAMINE \"Archive\"
             S: * 3 EXISTS
             S: * OK [UIDVALIDITY 7] ok
-            S: A0009 OK done
-            C: A0010 UID SEARCH HEADER Message-ID \"<m@x>\"
-            S: * SEARCH 12 30
             S: A0010 OK done
+            C: A0011 UID SEARCH HEADER Message-ID \"<m@x>\"
+            S: * SEARCH 12 30
+            S: A0011 OK done
             "
         );
         let (mut session, server) = logged_in("IMAP4rev1", &script).await;
@@ -818,11 +863,14 @@ mod tests {
             S: * 2 EXISTS
             S: * OK [UIDVALIDITY 2] ok
             S: A0004 OK done
-            C: A0005 UID STORE 8 +FLAGS.SILENT (\\Deleted)
+            C: A0005 UID SEARCH UNDELETED UID 8
+            S: * SEARCH 8
             S: A0005 OK done
-            C: A0006 UID EXPUNGE 8
-            S: * 1 EXPUNGE
+            C: A0006 UID STORE 8 +FLAGS.SILENT (\\Deleted)
             S: A0006 OK done
+            C: A0007 UID EXPUNGE 8
+            S: * 1 EXPUNGE
+            S: A0007 OK done
             "
         );
         let (mut session, server) = logged_in("IMAP4rev1 UIDPLUS", &script).await;
@@ -847,20 +895,216 @@ mod tests {
             S: * 2 EXISTS
             S: * OK [UIDVALIDITY 1] ok
             S: A0004 OK done
-            C: A0005 UID STORE 3 +FLAGS.SILENT (\\Deleted)
-            S: A0005 OK done
-            C: A0006 UID SEARCH DELETED
+            C: A0005 UID SEARCH UNDELETED UID 3
             S: * SEARCH 3
+            S: A0005 OK done
+            C: A0006 UID STORE 3 +FLAGS.SILENT (\\Deleted)
             S: A0006 OK done
-            C: A0007 EXPUNGE
-            S: * 2 EXPUNGE
+            C: A0007 UID SEARCH DELETED
+            S: * SEARCH 3
             S: A0007 OK done
+            C: A0008 EXPUNGE
+            S: * 2 EXPUNGE
+            S: A0008 OK done
             "
         );
         let (mut session, server) = logged_in("IMAP4rev1", &script).await;
         delete(&mut session, &Account::default(), &["l:f:INBOX:1:3".into()])
             .await
             .unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn says_when_the_message_is_gone() {
+        // Deleted on the phone meanwhile: UID MOVE would answer OK.
+        let script = format!(
+            "{LIST}
+            C: A0004 SELECT \"INBOX\"
+            S: * 9 EXISTS
+            S: * OK [UIDVALIDITY 1] ok
+            S: A0004 OK done
+            C: A0005 UID SEARCH UNDELETED UID 4
+            S: * SEARCH
+            S: A0005 OK done
+            C: A0006 UID SEARCH UNDELETED UID 4
+            S: * SEARCH
+            S: A0006 OK done
+            "
+        );
+        let (mut session, server) = logged_in("IMAP4rev1 MOVE UIDPLUS", &script).await;
+        let request = MoveRequest {
+            ids: vec!["l:f:INBOX:1:4".into()],
+            to: "f:Archive".into(),
+        };
+        let error = move_to(&mut session, &Account::default(), &request)
+            .await
+            .unwrap_err();
+        server.await.unwrap().unwrap();
+        assert_eq!(error.kind, ErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn finds_a_message_another_program_moved_and_leaves_out_gone_ones() {
+        let script = format!(
+            "{LIST}
+            C: A0004 SELECT \"INBOX\"
+            S: * 9 EXISTS
+            S: * OK [UIDVALIDITY 1] ok
+            S: A0004 OK done
+            C: A0005 UID SEARCH UNDELETED UID 4:6
+            S: * SEARCH 4
+            S: A0005 OK done
+            C: A0006 UID SEARCH EMAILID B
+            S: * SEARCH
+            S: A0006 OK done
+            C: A0007 EXAMINE \"Archive\"
+            S: * 3 EXISTS
+            S: * OK [UIDVALIDITY 7] ok
+            S: A0007 OK done
+            C: A0008 UID SEARCH EMAILID B
+            S: * SEARCH 30
+            S: A0008 OK done
+            C: A0009 EXAMINE \"INBOX\"
+            S: * 9 EXISTS
+            S: * OK [UIDVALIDITY 1] ok
+            S: A0009 OK done
+            C: A0010 UID SEARCH EMAILID C
+            S: * SEARCH
+            S: A0010 OK done
+            C: A0011 EXAMINE \"Archive\"
+            S: * 3 EXISTS
+            S: * OK [UIDVALIDITY 7] ok
+            S: A0011 OK done
+            C: A0012 UID SEARCH EMAILID C
+            S: * SEARCH
+            S: A0012 OK done
+            C: A0013 EXAMINE \"Trash\"
+            S: * 0 EXISTS
+            S: * OK [UIDVALIDITY 3] ok
+            S: A0013 OK done
+            C: A0014 UID SEARCH EMAILID C
+            S: * SEARCH
+            S: A0014 OK done
+            C: A0015 EXAMINE \"Projects\"
+            S: * 0 EXISTS
+            S: * OK [UIDVALIDITY 3] ok
+            S: A0015 OK done
+            C: A0016 UID SEARCH EMAILID C
+            S: * SEARCH
+            S: A0016 OK done
+            C: A0017 EXAMINE \"Trash/Old\"
+            S: * 0 EXISTS
+            S: * OK [UIDVALIDITY 3] ok
+            S: A0017 OK done
+            C: A0018 UID SEARCH EMAILID C
+            S: * SEARCH
+            S: A0018 OK done
+            C: A0019 SELECT \"Archive\"
+            S: * 3 EXISTS
+            S: * OK [UIDVALIDITY 7] ok
+            S: A0019 OK done
+            C: A0020 UID SEARCH UNDELETED UID 30
+            S: * SEARCH 30
+            S: A0020 OK done
+            C: A0021 SELECT \"INBOX\"
+            S: * 9 EXISTS
+            S: * OK [UIDVALIDITY 1] ok
+            S: A0021 OK done
+            C: A0022 UID STORE 4 +FLAGS.SILENT (\\Seen)
+            S: A0022 OK done
+            C: A0023 SELECT \"Archive\"
+            S: * 3 EXISTS
+            S: * OK [UIDVALIDITY 7] ok
+            S: A0023 OK done
+            C: A0024 UID STORE 30 +FLAGS.SILENT (\\Seen)
+            S: A0024 OK done
+            "
+        );
+        let (mut session, server) = logged_in("IMAP4rev1 OBJECTID UIDPLUS", &script).await;
+        let account = Account::default();
+        for (id, uid) in [("e:A", 4), ("e:B", 5), ("e:C", 6)] {
+            account.ids().put(
+                id,
+                Location {
+                    path: "INBOX".into(),
+                    validity: 1,
+                    uid,
+                },
+            );
+        }
+        let request = FlagsRequest {
+            ids: vec!["e:A".into(), "e:B".into(), "e:C".into()],
+            seen: Some(true),
+            flagged: None,
+            draft: None,
+            add: Vec::new(),
+            remove: Vec::new(),
+            remove_prefix: None,
+        };
+        super::flags(&mut session, &account, &request)
+            .await
+            .unwrap();
+        server.await.unwrap().unwrap();
+        assert_eq!(account.ids().get("e:B").unwrap().path, "Archive");
+        assert_eq!(account.ids().get("e:C"), None);
+    }
+
+    #[tokio::test]
+    async fn emptying_trash_takes_its_folders_too() {
+        let list = |tag: &str| {
+            format!(
+                "C: {tag} LIST \"\" \"*\"
+                S: * LIST (\\HasNoChildren) \"/\" INBOX
+                S: * LIST (\\HasNoChildren) \"/\" Junk
+                S: * LIST (\\HasChildren) \"/\" Trash
+                S: * LIST (\\HasChildren) \"/\" Trash/Old
+                S: * LIST (\\HasNoChildren) \"/\" Trash/Old/2020
+                S: * LIST (\\HasNoChildren) \"/\" Trashed
+                S: {tag} OK done"
+            )
+        };
+        let script = format!(
+            "{}
+            C: A0004 SELECT \"Trash\"
+            S: * 2 EXISTS
+            S: * OK [UIDVALIDITY 3] ok
+            S: A0004 OK done
+            C: A0005 STORE 1:* +FLAGS.SILENT (\\Deleted)
+            S: A0005 OK done
+            C: A0006 EXPUNGE
+            S: A0006 OK done
+            {}
+            C: A0008 DELETE \"Trash/Old/2020\"
+            S: A0008 OK done
+            C: A0009 DELETE \"Trash/Old\"
+            S: A0009 OK done
+            {}
+            C: A0011 SELECT \"Junk\"
+            S: * 0 EXISTS
+            S: * OK [UIDVALIDITY 4] ok
+            S: A0011 OK done
+            ",
+            list("A0003"),
+            list("A0007"),
+            list("A0010"),
+        );
+        let (mut session, server) = logged_in("IMAP4rev1", &script).await;
+        let account = Account::default();
+        assert_eq!(
+            empty(&mut session, &account, "f:Trash").await.unwrap(),
+            Emptied {
+                deleted: 2,
+                folders: Some(2)
+            }
+        );
+        assert_eq!(
+            empty(&mut session, &account, "f:Junk").await.unwrap(),
+            Emptied {
+                deleted: 0,
+                folders: None
+            }
+        );
         server.await.unwrap().unwrap();
     }
 

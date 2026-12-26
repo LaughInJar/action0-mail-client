@@ -117,6 +117,28 @@ describe("CardDavAddressBooks", () => {
     ).toEqual(["j.oe@example.at"]);
   });
 
+  it("goes on loading for the next letter when a search is dropped", async () => {
+    // At every point of the load: listing the books, their changes, the cards.
+    for (let steps = 1; steps < 40; steps++) {
+      const dav = fakeDavServer({
+        connected: [KEY],
+        addressBooks: { contacts: { "anna.vcf": anna } },
+      });
+      const books = new CardDavAddressBooks({
+        bridge: dav.bridge,
+        key: KEY,
+        servers: createCalendarServers(dav.bridge),
+      });
+      const typing = new AbortController();
+      const first = books.search("a", typing.signal);
+      first.catch(() => undefined);
+      const second = books.search("an");
+      for (let step = 0; step < steps; step++) await Promise.resolve();
+      typing.abort();
+      expect(await second).not.toHaveLength(0);
+    }
+  });
+
   it("looks for the address books of servers set up before contacts, once", async () => {
     const dav = fakeDavServer({
       connected: [KEY],

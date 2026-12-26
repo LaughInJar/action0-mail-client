@@ -14,7 +14,12 @@ import {
   type MailIntent,
   type MessageChange,
 } from "../../core/intents";
-import { focusViews, isSplit, type FocusViews } from "../../core/focus";
+import {
+  focusViews,
+  isFocusView,
+  isSplit,
+  type FocusViews,
+} from "../../core/focus";
 import type { ProviderCapabilities } from "../../core/provider";
 import { senderMail, useSetFocusRules } from "../../data/focusRules";
 import { findMailbox } from "../../data/hooks";
@@ -46,6 +51,7 @@ import { useBreakpoint } from "../layout/useBreakpoint";
 import { routeOfRow, useCurrentList } from "../messages/useCurrentList";
 import { useT } from "../../i18n/context";
 import { mailboxName, roleNamesOf } from "../common/mailboxNames";
+import { confirmEmpty } from "./confirmEmpty";
 
 /** `exact`: the keys are messages, not rows (never whole conversations). */
 export interface ExactOption {
@@ -271,6 +277,7 @@ export function useMailActions(): MailActions {
      * Rows → messages: a conversation stands for all its messages. In a
      * folder (folder accounts), actions that move mail take only its
      * messages in that folder, like Outlook: sent replies stay in Sent.
+     * Focused and Other are the Inbox there: a conversation moves whole.
      * Deleting forever does so in every account: only what's in the Trash
      * or Spam being shown goes, never the conversation's other messages.
      */
@@ -282,7 +289,9 @@ export function useMailActions(): MailActions {
       const { accountId, source } = group;
       if (!source.conversations) return [...ids];
       const all = threadMessageIds(queryClient, accountId, ids);
-      const folder = source.scope;
+      const folder = isFocusView(source.scope)
+        ? findMailbox(source.mailboxes, source.scope?.parentId)
+        : source.scope;
       // Flags and labels (categories) go on every message of it.
       if (kind === "set-flags" || kind === "set-labels") return all;
       if (folder?.kind !== "folder" && kind !== "delete-forever") return all;
@@ -659,6 +668,24 @@ export function useMailActions(): MailActions {
           group.source.scope?.id ??
           (accountId === route.accountId ? route.mailboxId : undefined);
         if (from === undefined) return;
+        const origin = mailboxOf(accountId, from);
+        // Gmail's Sent and Drafts can't be left: the mail gets the label too.
+        if (
+          origin?.kind === "label" &&
+          (origin.role === "sent" || origin.role === "drafts")
+        ) {
+          perform(
+            keys,
+            ({ ids }) => ({ kind: "set-labels", ids, add: [to], remove: [] }),
+            {
+              done: (what) => a.labelAdded(name, what),
+              failure: a.couldntChangeLabels,
+              nothing: a.alreadyIn(name),
+            },
+            exact,
+          );
+          return;
+        }
         perform(
           keys,
           ({ ids }) => ({ kind: "move", ids, from, to }),
@@ -1033,17 +1060,11 @@ export function useMailActions(): MailActions {
         if (!route || route.unified || route.search || !mailbox) return;
         if (!capabilitiesOf(route.accountId)?.deleteForever) return;
         if (view !== "trash" && view !== "junk") return;
-        store.getState().setConfirm({
-          title: a.emptyTitle(mailbox.name),
-          message: a.emptyMessage(mailbox.name),
-          confirmLabel: a.empty(mailbox.name),
-          action: {
-            kind: "empty",
-            accountId: route.accountId,
-            mailboxId: mailbox.id,
-            name: mailbox.name,
-          },
-        });
+        store
+          .getState()
+          .setConfirm(
+            confirmEmpty(t, route.accountId, mailbox, context.mailboxes ?? []),
+          );
       },
 
       runConfirmed: (action) => {
@@ -1068,9 +1089,15 @@ export function useMailActions(): MailActions {
           accountId: action.accountId,
           mailboxId: action.mailboxId,
         }).then(
-          ({ deleted }) => {
+          ({ deleted, folders = 0 }) => {
+            const what = [
+              ...(deleted > 0 || folders === 0
+                ? [t.common.messages(deleted)]
+                : []),
+              ...(folders > 0 ? [a.folders(folders)] : []),
+            ].join(", ");
             store.getState().showToast({
-              message: a.emptied(action.name, t.common.messages(deleted)),
+              message: a.emptied(action.name, what),
               tone: "info",
             });
           },

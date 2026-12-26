@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   asAccountId,
+  asCursor,
   asMailboxId,
   asMessageId,
   asThreadId,
@@ -13,6 +14,7 @@ import {
   applyServerChangesToThreads,
   isolatingMailboxes,
   patchThreadList,
+  startingThreads,
   threadBelongsTo,
   type MessageChange,
   type ThreadListData,
@@ -120,6 +122,77 @@ describe("conversation rows", () => {
       "a2",
       "a3",
     ]);
+  });
+
+  it("start with the whole conversation, not only its new message", () => {
+    // t1 isn't loaded in the list; someone answers after three weeks.
+    const reply = message("a3", "t1", 1, ["inbox"]);
+    const changes = [{ kind: "added", message: reply }] as const;
+    const data = list(t2);
+    expect(startingThreads(data, inbox, changes, isolating)).toEqual(["t1"]);
+    const next = applyServerChangesToThreads(
+      data,
+      inbox,
+      changes,
+      isolating,
+      "newest",
+      new Map([[t1.id, t1]]),
+    );
+    expect(order(next)).toEqual(["t1", "t2"]);
+    expect(next.pages[0]?.items[0]?.messages.map((m) => m.id)).toEqual([
+      "a1",
+      "a2",
+      "a3",
+    ]);
+    // Nothing to load for rows that are there, elsewhere or not loaded yet.
+    const none = (threads: ThreadListData, changed: MessageSummary) =>
+      startingThreads(
+        threads,
+        inbox,
+        [{ kind: "added", message: changed }],
+        isolating,
+      );
+    expect(none(list(t2, t1), reply)).toEqual([]);
+    expect(none(data, message("x", "t9", 1, ["sent"]))).toEqual([]);
+    const more: ThreadListData = {
+      pages: [{ items: [t2], nextCursor: asCursor("more") }],
+      pageParams: [undefined],
+    };
+    expect(none(more, message("x", "t9", 60, ["inbox"]))).toEqual([]);
+  });
+
+  it("sit on the side of the split Inbox where their newest Inbox message is", () => {
+    const side = (standard: "focused" | "other") =>
+      box(standard, { kind: "view", standard, parentId: inbox.id });
+    const [focused, other] = [side("focused"), side("other")];
+    const old = {
+      ...message("o1", "t1", 30, ["inbox"]),
+      focus: "other",
+    } as const;
+    const mine = message("o2", "t1", 20, ["sent"]);
+    const thread = { id: asThreadId("t1"), messages: [old, mine] };
+    expect(threadBelongsTo(other, thread, isolating)).toBe(true);
+    expect(threadBelongsTo(focused, thread, isolating)).toBe(false);
+
+    const reply = {
+      ...message("o3", "t1", 1, ["inbox"]),
+      focus: "focused",
+    } as const;
+    const changes = [{ kind: "added", message: reply }] as const;
+    const whole = new Map([[thread.id, thread]]);
+    const apply = (data: ThreadListData, mailbox: Mailbox) =>
+      order(
+        applyServerChangesToThreads(
+          data,
+          mailbox,
+          changes,
+          isolating,
+          "newest",
+          whole,
+        ),
+      );
+    expect(apply(list(thread), other)).toEqual([]);
+    expect(apply(list(), focused)).toEqual(["t1"]);
   });
 
   it("drop deleted messages, and the row with the last one", () => {

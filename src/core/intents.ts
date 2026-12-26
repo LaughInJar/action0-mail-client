@@ -70,6 +70,8 @@ export interface MessageChange {
   readonly after: MessageSummary;
   /** The message is gone for good (delete-forever); `after` is meaningless. */
   readonly deleted?: true;
+  /** A deletion taken back: the message wasn't there; `before` is meaningless. */
+  readonly restored?: true;
 }
 
 /** Runs an intent against a provider. */

@@ -15,6 +15,7 @@ import {
   patchCounts,
   patchList,
   planChanges,
+  takeBack,
   type MessageListData,
 } from "./optimistic";
 
@@ -576,6 +577,140 @@ describe("Focused and Other", () => {
         folders,
       ),
     ).toEqual([]);
+  });
+});
+
+describe("lists sorted by their own time", () => {
+  const at = (hour: number) =>
+    `2026-10-19T${String(hour).padStart(2, "0")}:00:00.000Z`;
+  const scheduled = box("scheduled", { kind: "view", role: "scheduled" });
+  const snoozed = box("snoozed", { role: "snoozed" });
+  const later = (name: string, received: number, time: number) => ({
+    ...message(name, received, ["snoozed", "drafts"]),
+    sendAt: at(time),
+    snoozedUntil: at(time),
+  });
+  // The one that's due last came in first, and the other way round.
+  const rows = [later("s8", 1, 8), later("s12", 9, 12)];
+
+  it("have new rows at the place of their time, soonest first", () => {
+    const ten = later("s10", 20, 10);
+    for (const mailbox of [scheduled, snoozed])
+      for (const order of ["newest", "oldest"] as const) {
+        expect(
+          rowIds(
+            applyServerChanges(
+              list(rows),
+              mailbox,
+              [{ kind: "added", message: ten }],
+              undefined,
+              order,
+            ),
+          ),
+        ).toEqual(["s8", "s10", "s12"]);
+        const before = message("s10", 20, ["inbox"]);
+        expect(
+          rowIds(
+            patchList(
+              list(rows),
+              mailbox,
+              [{ id: ten.id, before, after: ten }],
+              undefined,
+              order,
+            ),
+          ),
+        ).toEqual(["s8", "s10", "s12"]);
+      }
+  });
+
+  it("move a row whose time changed", () => {
+    const [s8] = rows;
+    const moved = { ...s8!, sendAt: at(20), snoozedUntil: at(20) };
+    expect(
+      rowIds(
+        patchList(list(rows), snoozed, [
+          { id: moved.id, before: s8!, after: moved },
+        ]),
+      ),
+    ).toEqual(["s12", "s8"]);
+    expect(
+      rowIds(
+        applyServerChanges(list(rows), scheduled, [
+          { kind: "updated", message: moved },
+        ]),
+      ),
+    ).toEqual(["s12", "s8"]);
+  });
+});
+
+describe("Sent and Drafts as labels", () => {
+  it("stay on a message that's moved, but as folders they're left", () => {
+    const sentLabel = box("sent", { role: "sent" });
+    const mine = message("mine", 1, ["sent"]);
+    const move = {
+      kind: "move",
+      ids: ids("mine"),
+      from: sentLabel.id,
+      to: work.id,
+    } as const;
+    const [labelled] = planChanges(move, [mine], [sentLabel, work], labels);
+    expect(labelled?.after.mailboxIds).toEqual(["sent", "work"]);
+    const [filed] = planChanges(
+      move,
+      [mine],
+      [
+        { ...sentLabel, kind: "folder" },
+        { ...work, kind: "folder" },
+      ],
+      folders,
+    );
+    expect(filed?.after.mailboxIds).toEqual(["work"]);
+  });
+});
+
+describe("takeBack", () => {
+  const archived = {
+    id: m1.id,
+    before: m1,
+    after: { ...m1, mailboxIds: [asMailboxId("work")] },
+  };
+
+  it("undoes a change and keeps what else changed since", () => {
+    const now = {
+      ...archived.after,
+      mailboxIds: [asMailboxId("work"), asMailboxId("receipts")],
+      flags: { seen: true, flagged: true },
+    };
+    const [back] = takeBack([archived], [now]);
+    expect(back?.after.mailboxIds).toEqual(["inbox", "work", "receipts"]);
+    expect(back?.after.flags).toEqual({ seen: true, flagged: true });
+  });
+
+  it("leaves a message where it was moved on to", () => {
+    const trashed = {
+      id: m2.id,
+      before: { ...m2, mailboxIds: [asMailboxId("inbox")] },
+      after: { ...m2, mailboxIds: [asMailboxId("archive")] },
+    };
+    const now = { ...m2, mailboxIds: [asMailboxId("projects")] };
+    expect(takeBack([trashed], [now])[0]?.after.mailboxIds).toEqual([
+      "projects",
+    ]);
+  });
+
+  it("brings a message back that couldn't be deleted", () => {
+    const deleted = {
+      id: m2.id,
+      before: m2,
+      after: m2,
+      deleted: true,
+    } as const;
+    const gone = patchList(list([m1, m2, m3]), inbox, [deleted]);
+    expect(rowIds(gone)).toEqual(["m1", "m3"]);
+    const back = takeBack([deleted], []);
+    expect(rowIds(patchList(gone, inbox, back))).toEqual(["m1", "m2", "m3"]);
+    const counts = patchCounts(patchCounts(mailboxes, [deleted]), back);
+    expect(counts.find((m) => m.id === inbox.id)?.counts).toEqual(inbox.counts);
   });
 });
 

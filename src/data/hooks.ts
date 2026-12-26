@@ -8,6 +8,7 @@ import {
   useInfiniteQuery,
   useQuery,
   type InfiniteData,
+  type QueryState,
 } from "@tanstack/react-query";
 import {
   useAccountHandle,
@@ -110,23 +111,40 @@ export function useMailboxesOf(
   });
 }
 
-const flattenPages = (
-  data: InfiniteData<Page<MessageSummary>, Cursor | undefined>,
-) => data.pages.flatMap((page) => page.items);
+/** The rows of all loaded pages, and what the last page says about the end. */
+const flattenPages = <T>(
+  data: InfiniteData<Page<T>, Cursor | undefined>,
+): {
+  readonly items: readonly T[];
+  readonly perFolder: number | undefined;
+} => ({
+  items: data.pages.flatMap((page) => page.items),
+  perFolder: data.pages.at(-1)?.perFolder,
+});
 
 const NO_LIST: ListSpec = { mailboxId: NO_MAILBOX, order: "newest" };
+
+/** What {@link useNotWhileMutating} looks at. */
+type FetchState = Pick<QueryState, "status" | "fetchMeta">;
 
 /**
  * Lists don't refetch on mount or focus while a change of the app's own is
  * on its way: the server may not have it yet, and the old state would
  * bring back rows that just left (e.g. a list observed anew by the reader
  * right after archiving). Like the live sync, they catch up afterwards.
+ * Nor do they on mount after a further page failed to load: the list offers
+ * to try again, and opening messages mustn't ask each time.
  */
 export function useNotWhileMutating() {
   const queryClient = useQueryClient();
   return useMemo(() => {
     const idle = () => queryClient.isMutating() === 0;
-    return { refetchOnMount: idle, refetchOnWindowFocus: idle };
+    return {
+      refetchOnMount: ({ state }: { readonly state: FetchState }) =>
+        idle() &&
+        !(state.status === "error" && state.fetchMeta?.fetchMore !== undefined),
+      refetchOnWindowFocus: idle,
+    };
   }, [queryClient]);
 }
 
@@ -144,7 +162,7 @@ export function useMessageList(
   return useInfiniteQuery({
     ...quiet,
     ...messageListOptions(accountId ?? NO_ACCOUNT, handle, spec),
-    select: flattenPages,
+    select: flattenPages<MessageSummary>,
   });
 }
 
@@ -200,7 +218,7 @@ export function useThreadList(
   return useInfiniteQuery({
     ...quiet,
     ...threadListOptions(accountId ?? NO_ACCOUNT, handle, spec),
-    select: flattenThreadPages,
+    select: flattenPages<ThreadSummary>,
   });
 }
 
@@ -239,10 +257,6 @@ export function threadListOptions(
     meta: { persist: spec?.search === undefined },
   });
 }
-
-const flattenThreadPages = (
-  data: InfiniteData<Page<ThreadSummary>, Cursor | undefined>,
-) => data.pages.flatMap((page) => page.items);
 
 /** A complete conversation. Kept in memory only, never persisted. */
 export function useThread(

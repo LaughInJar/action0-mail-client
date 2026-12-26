@@ -162,12 +162,37 @@ describe("ImapProvider", () => {
     const { imap } = provider({
       messages: [imapMessage("m1", "f:Trash"), imapMessage("m2", "f:INBOX")],
     });
+    const old = await imap.createMailbox({
+      name: "Old",
+      parentId: asMailboxId("f:Trash"),
+    });
     expect(await imap.emptyMailbox(asMailboxId("f:Trash"))).toEqual({
       deleted: 1,
+      folders: 1,
     });
+    expect((await imap.listMailboxes()).map((m) => m.id)).not.toContain(old.id);
     await expect(imap.emptyMailbox(asMailboxId("f:INBOX"))).rejects.toThrow(
       /Only Trash and Junk/,
     );
+  });
+
+  it("says when a message is gone, but not when discarding a draft that is", async () => {
+    const { imap } = provider({ messages: [] });
+    await expect(imap.trash([asMessageId("m1")])).rejects.toMatchObject({
+      code: "not-found",
+    });
+    await expect(imap.deleteDraft(asDraftId("d1"))).resolves.toBeUndefined();
+  });
+
+  it("tells how many messages of each folder a view has", async () => {
+    const { imap, bridge } = provider();
+    vi.spyOn(bridge, "call").mockResolvedValueOnce({
+      items: [],
+      perFolder: 2000,
+    });
+    expect(
+      await imap.listMessages({ mailboxId: asMailboxId("v:all"), limit: 5 }),
+    ).toEqual({ items: [], perFolder: 2000 });
   });
 
   it("saves drafts in Drafts, replacing the version before", async () => {

@@ -5,6 +5,7 @@ import { useT } from "../../i18n/context";
 import { usePlatform } from "../../platform/context";
 import { useUiStore } from "../../state/context";
 import type { MenuPosition } from "../../state/uiStore";
+import { confirmEmpty } from "../actions/confirmEmpty";
 import { useMarkAllRead } from "../actions/useMarkAllRead";
 import { ContextMenu, type MenuEntry } from "../common/ContextMenu";
 import { useMailboxList } from "../common/mailboxNames";
@@ -89,18 +90,9 @@ export function MailboxMenu({
           icon: "trash",
           danger: true,
           run: () => {
-            const a = t.actions;
-            store.getState().setConfirm({
-              title: a.emptyTitle(mailbox.name),
-              message: a.emptyMessage(mailbox.name),
-              confirmLabel: a.empty(mailbox.name),
-              action: {
-                kind: "empty",
-                accountId,
-                mailboxId,
-                name: mailbox.name,
-              },
-            });
+            store
+              .getState()
+              .setConfirm(confirmEmpty(t, accountId, mailbox, mailboxes ?? []));
           },
         };
       case "rename":

@@ -184,6 +184,19 @@ pub struct Page<T> {
     pub items: Vec<T>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// The list has only this many messages of a folder (the first ones in
+    /// its order); none: it has all of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub per_folder: Option<u32>,
+}
+
+/// What emptying a folder deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Emptied {
+    pub deleted: u32,
+    /// The folders in it, at any depth (Trash only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folders: Option<u32>,
 }
 
 /// One change (`ImapChange`).

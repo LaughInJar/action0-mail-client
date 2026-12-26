@@ -54,6 +54,25 @@ async function openPicker(user: User) {
 }
 
 describe("templates", () => {
+  it("scroll into view as the arrow keys reach them", async () => {
+    const { user, services } = renderApp();
+    await subject("Welcome to the demo");
+    useTemplates(services, [
+      THANKS,
+      { ...THANKS, id: "t3", name: "Second" },
+      { ...THANKS, id: "t4", name: "Third" },
+    ]);
+    await user.keyboard("c");
+    await dialog("New message");
+    const picker = await openPicker(user);
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    const options = within(picker).getAllByRole("option");
+    expect(options[2]).toHaveAttribute("aria-selected", "true");
+    expect(scrolled.mock.contexts).toEqual([options[1], options[2]]);
+    scrolled.mockRestore();
+  });
+
   it("are made in Settings, and deleted with undo", async () => {
     const { user, services } = renderApp();
     await subject("Welcome to the demo");

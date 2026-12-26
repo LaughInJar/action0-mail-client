@@ -27,6 +27,16 @@ export interface ListQuery {
   readonly isFetching: boolean;
   readonly hasNextPage: boolean;
   readonly isFetchingNextPage: boolean;
+  /**
+   * Loading further rows failed (`error` says why): nothing loads by
+   * itself any more until the user tries again.
+   */
+  readonly isFetchNextPageError: boolean;
+  /**
+   * The list ends early: it covers only so many messages of each folder
+   * (see {@link Page.perFolder}). Set once its last page is loaded.
+   */
+  readonly perFolder?: number;
   readonly fetchNextPage: () => Promise<unknown>;
   readonly refetch: () => Promise<unknown>;
 }
@@ -324,6 +334,9 @@ export function useUnifiedList(spec: UnifiedSpec | undefined): UnifiedList {
     entry.result?.error ? [entry.result.error] : [],
   );
   const behind = merged?.behind ?? [];
+  const perFolder = results.flatMap(
+    ({ result }) => result?.data?.pages.at(-1)?.perFolder ?? [],
+  )[0];
 
   const list: ListQuery = {
     isPending: pending,
@@ -334,6 +347,12 @@ export function useUnifiedList(spec: UnifiedSpec | undefined): UnifiedList {
     isFetchingNextPage: results.some(
       (entry) => entry.result?.isFetchingNextPage === true,
     ),
+    isFetchNextPageError: results.some(
+      (entry) =>
+        entry.result?.isFetchNextPageError === true &&
+        behind.includes(entry.plan.source.accountId),
+    ),
+    ...(perFolder === undefined ? {} : { perFolder }),
     fetchNextPage: () =>
       Promise.all(
         results.flatMap((entry) =>

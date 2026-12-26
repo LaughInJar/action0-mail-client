@@ -90,6 +90,43 @@ export function resolvePath(
   return { missing: path };
 }
 
+/** A mailbox and the list it's in. */
+interface Rooted {
+  readonly id: MailboxId;
+  readonly mailboxes: readonly Mailbox[];
+}
+
+/**
+ * The mailbox at the same place below `after` that `id` has below
+ * `before`, by the names on the way (`after` itself for `before` itself);
+ * undefined if `id` isn't in there.
+ */
+export function sameBelow(
+  before: Rooted,
+  id: MailboxId,
+  after: Rooted,
+): MailboxId | undefined {
+  const names: string[] = [];
+  for (let at = id; at !== before.id;) {
+    const mailbox = before.mailboxes.find((candidate) => candidate.id === at);
+    // The top level, or going round in circles.
+    if (
+      mailbox?.parentId === undefined ||
+      names.length > before.mailboxes.length
+    )
+      return undefined;
+    names.unshift(mailbox.name);
+    at = mailbox.parentId;
+  }
+  return names.reduce<MailboxId | undefined>(
+    (parent, name) =>
+      after.mailboxes.find(
+        (mailbox) => mailbox.parentId === parent && mailbox.name === name,
+      )?.id,
+    after.id,
+  );
+}
+
 /** What a change did, for its toast. */
 function describe(
   before: Mailbox,
@@ -134,9 +171,33 @@ export function useLabelActions(): LabelActions {
       });
     };
 
+    /**
+     * Changes a mailbox. If that gives it (and the ones in it) another id,
+     * as with IMAP folders, which are named by their path, the open one
+     * stays open under its new id.
+     */
+    const update = async (
+      accountId: AccountId,
+      id: MailboxId,
+      change: MailboxChange,
+    ): Promise<Mailbox> => {
+      const before = cachedMailboxes(queryClient, accountId);
+      const changed = await actions.update(accountId, id, change);
+      if (changed.id === id) return changed;
+      const route = router.getRoute();
+      if (route?.accountId !== accountId || route.unified) return changed;
+      const open = sameBelow({ id, mailboxes: before }, route.mailboxId, {
+        id: changed.id,
+        mailboxes: cachedMailboxes(queryClient, accountId),
+      });
+      if (open !== undefined)
+        router.navigate({ ...route, mailboxId: open }, { replace: true });
+      return changed;
+    };
+
     const edit: LabelActions["edit"] = async (accountId, mailbox, change) => {
       const mailboxes = cachedMailboxes(queryClient, accountId);
-      await actions.update(accountId, mailbox.id, change);
+      const { id } = await update(accountId, mailbox.id, change);
       const inverse = inverseChange(mailbox, change);
       store.getState().showToast({
         message: describe(
@@ -147,9 +208,9 @@ export function useLabelActions(): LabelActions {
         ),
         tone: "info",
         revert: () => {
-          actions
-            .update(accountId, mailbox.id, inverse)
-            .catch(showError(t.actions.couldntUndo));
+          update(accountId, id, inverse).catch(
+            showError(t.actions.couldntUndo),
+          );
         },
       });
     };

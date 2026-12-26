@@ -1,7 +1,7 @@
 //! Searching on the server: the search field's text (`from:anna`, `to:x`,
 //! `subject:x`, `is:unread`, `is:starred`, `larger:5M`, `smaller:100K`,
-//! quoted phrases and words, `-word` or `-"phrase"` for mail without them,
-//! and `{from:anna from:ben}` for any of several) as IMAP search keys, all
+//! quoted phrases and words, `{from:anna from:ben}` for any of several, and
+//! a `-` before any of them for mail without it) as IMAP search keys, all
 //! of which must match. Gmail gets the whole text as `X-GM-RAW`, which knows
 //! its own operators (the braces are Gmail's).
 //!
@@ -20,8 +20,6 @@ pub enum Term {
     Subject(String),
     /// Anywhere in the header or body.
     Text(String),
-    /// Nowhere in the header or body.
-    NotText(String),
     /// More than this many bytes.
     Larger(u64),
     /// Fewer than this many bytes.
@@ -31,16 +29,17 @@ pub enum Term {
     Flagged,
     /// Any of these (two or more).
     Any(Vec<Term>),
+    /// Not this (`-from:anna`, `-{a b}`).
+    Not(Box<Term>),
 }
 
 impl Term {
     fn is_ascii(&self) -> bool {
         match self {
-            Term::From(s) | Term::To(s) | Term::Subject(s) | Term::Text(s) | Term::NotText(s) => {
-                s.is_ascii()
-            }
+            Term::From(s) | Term::To(s) | Term::Subject(s) | Term::Text(s) => s.is_ascii(),
             Term::Larger(_) | Term::Smaller(_) | Term::Unseen | Term::Seen | Term::Flagged => true,
             Term::Any(terms) => terms.iter().all(Term::is_ascii),
+            Term::Not(term) => term.is_ascii(),
         }
     }
 
@@ -51,12 +50,12 @@ impl Term {
             Term::To(s) => command.text(" TO ").string(s.clone()),
             Term::Subject(s) => command.text(" SUBJECT ").string(s.clone()),
             Term::Text(s) => command.text(" TEXT ").string(s.clone()),
-            Term::NotText(s) => command.text(" NOT TEXT ").string(s.clone()),
             Term::Larger(n) => command.text(format!(" LARGER {n}")),
             Term::Smaller(n) => command.text(format!(" SMALLER {n}")),
             Term::Unseen => command.text(" UNSEEN"),
             Term::Seen => command.text(" SEEN"),
             Term::Flagged => command.text(" FLAGGED"),
+            Term::Not(term) => term.key(command.text(" NOT")),
             // OR takes two keys: `OR a OR b c`.
             Term::Any(terms) => {
                 let last = terms.len().saturating_sub(1);
@@ -159,27 +158,42 @@ fn terms(chars: &mut Chars<'_>, group: bool) -> (Vec<Term>, bool) {
             chars.next();
             return (found, true);
         }
-        if c == '"' {
-            chars.next();
-            let phrase = quoted(chars);
-            if !phrase.trim().is_empty() {
-                found.push(Term::Text(phrase));
+        let mut after = chars.clone();
+        let negated = c == '-' && {
+            after.next();
+            matches!(after.peek(), Some('"' | '{'))
+        };
+        let wanted = |term: Term| {
+            if negated {
+                Term::Not(Box::new(term))
+            } else {
+                term
             }
-            continue;
-        }
-        if c == '{' && !group {
-            let mut inside = chars.clone();
-            inside.next();
-            // Without its end it's a word like any other.
-            if let (mut any, true) = terms(&mut inside, true) {
-                *chars = inside;
-                if any.len() > 1 {
-                    found.push(Term::Any(any));
-                } else {
-                    found.append(&mut any);
+        };
+        match after.peek() {
+            Some('"') => {
+                after.next();
+                let phrase = quoted(&mut after);
+                *chars = after;
+                if !phrase.trim().is_empty() {
+                    found.push(wanted(Term::Text(phrase)));
                 }
                 continue;
             }
+            Some('{') if !group => {
+                after.next();
+                // Without its end it's a word like any other.
+                if let (mut any, true) = terms(&mut after, true) {
+                    *chars = after;
+                    if any.len() > 1 {
+                        found.push(wanted(Term::Any(any)));
+                    } else {
+                        found.extend(any.pop().map(wanted));
+                    }
+                    continue;
+                }
+            }
+            _ => {}
         }
         let mut word = String::new();
         while let Some(&c) = chars.peek() {
@@ -187,7 +201,7 @@ fn terms(chars: &mut Chars<'_>, group: bool) -> (Vec<Term>, bool) {
                 break;
             }
             chars.next();
-            if c == '"' && (word.ends_with(':') || word == "-") {
+            if c == '"' && word.ends_with(':') {
                 word.push_str(&quoted(chars));
                 break;
             }
@@ -214,7 +228,15 @@ fn quoted(chars: &mut Chars<'_>) -> String {
 
 fn term(word: &str) -> Option<Term> {
     if let Some(negated) = word.strip_prefix('-') {
-        return (!negated.trim().is_empty()).then(|| Term::NotText(negated.to_string()));
+        return positive(negated).map(|term| Term::Not(Box::new(term)));
+    }
+    positive(word)
+}
+
+/// A word without its `-`, if it says anything.
+fn positive(word: &str) -> Option<Term> {
+    if word.trim().is_empty() {
+        return None;
     }
     let Some((key, value)) = word.split_once(':') else {
         return Some(Term::Text(word.to_string()));
@@ -325,8 +347,8 @@ mod tests {
                 "-spam -\"daily digest\" larger:5M smaller:100kb larger:2048 e-mail - -  larger:lots"
             ),
             vec![
-                Term::NotText("spam".into()),
-                Term::NotText("daily digest".into()),
+                Term::Not(Box::new(Term::Text("spam".into()))),
+                Term::Not(Box::new(Term::Text("daily digest".into()))),
                 Term::Larger(5 * 1024 * 1024),
                 Term::Smaller(100 * 1024),
                 Term::Larger(2048),
@@ -342,6 +364,39 @@ mod tests {
         assert_eq!(
             query.search("UNDELETED", false).render(false),
             "UID SEARCH UNDELETED TEXT \"invoice\" NOT TEXT \"paid\" LARGER 1024"
+        );
+    }
+
+    #[test]
+    fn negates_operators_and_groups() {
+        let not = |term| Term::Not(Box::new(term));
+        assert_eq!(
+            parse(
+                "-from:anna -subject:\"Q3 report\" -is:unread -{from:a b} -{one} -\"from:x\" -to: --a -{open"
+            ),
+            vec![
+                not(Term::From("anna".into())),
+                not(Term::Subject("Q3 report".into())),
+                not(Term::Unseen),
+                not(Term::Any(vec![
+                    Term::From("a".into()),
+                    Term::Text("b".into())
+                ])),
+                not(Term::Text("one".into())),
+                not(Term::Text("from:x".into())),
+                not(Term::Text("-a".into())),
+                not(Term::Text("{open".into())),
+            ]
+        );
+        let query = Query::new(Some("invoice -from:anna -{to:a b c}"), false);
+        assert_eq!(
+            query.search("UNDELETED", false).render(false),
+            "UID SEARCH UNDELETED TEXT \"invoice\" NOT FROM \"anna\" NOT OR TO \"a\" OR TEXT \"b\" TEXT \"c\""
+        );
+        let query = Query::new(Some("-from:Jürgen"), false);
+        assert_eq!(
+            query.search("UNDELETED", false).render(false),
+            "UID SEARCH CHARSET UTF-8 UNDELETED NOT FROM {7}"
         );
     }
 

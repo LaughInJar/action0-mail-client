@@ -157,6 +157,9 @@ impl ServerIds {
 pub struct IdMap {
     by_id: HashMap<String, (Location, u64)>,
     by_location: HashMap<Location, String>,
+    /// The folder action0 itself moved a message to last, by id: there it's
+    /// no new mail.
+    moved: HashMap<String, String>,
     tick: u64,
 }
 
@@ -198,6 +201,19 @@ impl IdMap {
         if self.by_id.len() > MAX_IDS {
             self.trim();
         }
+    }
+
+    /// Notes that action0 moved message `id` into the folder `path`.
+    pub fn note_moved(&mut self, id: &str, path: &str) {
+        if self.moved.len() >= MAX_IDS {
+            self.moved.clear();
+        }
+        self.moved.insert(id.to_string(), path.to_string());
+    }
+
+    /// Whether action0 moved message `id` into the folder `path`.
+    pub fn moved_to(&self, id: &str, path: &str) -> bool {
+        self.moved.get(id).is_some_and(|to| to == path)
     }
 
     /// Forgets a message (it was deleted).

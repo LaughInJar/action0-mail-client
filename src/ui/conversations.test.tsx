@@ -244,6 +244,40 @@ describe("conversation view", () => {
     expect(await tripRow()).not.toHaveTextContent(/^Unread/);
   });
 
+  it("leaves a conversation unread that's marked so while it's open", async () => {
+    withSettings({ conversations: true, markRead: "immediately" });
+    const { user, services } = renderApp({
+      hash: demoHash("inbox", "trip-1"),
+      data: () => {
+        const data = createDemoData(TEST_NOW);
+        return {
+          ...data,
+          messages: data.messages.map((message) =>
+            message.id === "trip-3"
+              ? { ...message, flags: { ...message.flags, seen: false } }
+              : message,
+          ),
+        };
+      },
+    });
+    const provider = services.registry.list()[0]?.provider as FakeMailProvider;
+    const unread = async () =>
+      (await provider.getThread(asThreadId("t-trip"))).messages.filter(
+        (m) => !m.flags.seen,
+      ).length;
+    await subject(/Trip to Lake Como/);
+    await waitFor(async () => {
+      expect(await unread()).toBe(0);
+    });
+    await user.keyboard("{Shift>}U{/Shift}");
+    await waitFor(async () => {
+      expect(await unread()).toBeGreaterThan(0);
+    });
+    const marked = await unread();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+    expect(await unread()).toBe(marked);
+  });
+
   it("moves a conversation up when a new message joins it", async () => {
     const { provider } = openTrip({ hash: demoHash("inbox") });
     await subject("Welcome to the demo");
