@@ -91,6 +91,10 @@ const enReasons: Reasons = {
   filterExists: () => "There’s already a filter that does exactly this.",
   filtersChanged: () =>
     "The filters were changed somewhere else meanwhile. They show as they are now; try again.",
+  filterDoubled: () =>
+    "The filter’s old version couldn’t be deleted, so both may be active now. Check the list.",
+  ruleNeedsBoth: () =>
+    "This rule also looks for a text action0 doesn’t show, so From and To only take whole addresses here. Create a new rule for this.",
   forwardNotAllowed: (p) =>
     `${p.address ?? "This address"} isn’t a verified forwarding address in Gmail yet. Add and verify it in Gmail’s settings first.`,
   filterNeedsCondition: () => "A filter needs at least one condition.",
@@ -198,6 +202,10 @@ const deReasons: Reasons = {
   filterExists: () => "Es gibt schon einen Filter, der genau das macht.",
   filtersChanged: () =>
     "Die Filter wurden inzwischen woanders geändert. Sie werden jetzt so angezeigt, wie sie sind; versuch es noch einmal.",
+  filterDoubled: () =>
+    "Die alte Version des Filters konnte nicht gelöscht werden, vielleicht sind jetzt beide aktiv. Sieh in der Liste nach.",
+  ruleNeedsBoth: () =>
+    "Diese Regel sucht auch nach einem Text, den action0 nicht anzeigt. Von und An nehmen hier deshalb nur ganze Adressen. Leg dafür eine neue Regel an.",
   forwardNotAllowed: (p) =>
     `${p.address ?? "Diese Adresse"} ist in Gmail noch keine bestätigte Weiterleitungsadresse. Füg sie zuerst in den Gmail-Einstellungen hinzu und bestätige sie.`,
   filterNeedsCondition: () => "Ein Filter braucht mindestens eine Bedingung.",

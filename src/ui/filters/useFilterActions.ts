@@ -101,30 +101,27 @@ export function useFilterActions(): FilterActions {
           info(target.kind === "new" ? f.created : f.saved, undoSave);
           return;
         }
-        try {
-          const applied = await applyToMatches(
-            accountId,
-            spec.actions,
-            matches,
-          );
-          const count = t.common.messages(applied.changed);
-          info(
-            (target.kind === "new" ? f.createdApplied : f.savedApplied)(count),
-            () => {
-              undoSave();
-              void (async () => {
-                for (const intent of applied.undo)
-                  await applyIntent({
-                    accountId,
-                    intent,
-                    known: applied.known,
-                  });
-              })().catch(failed(t.actions.couldntUndo));
-            },
-          );
-        } catch (error) {
-          failed(f.couldntApply)(error);
+        const applied = await applyToMatches(accountId, spec.actions, matches);
+        const undoAll = () => {
+          undoSave();
+          void (async () => {
+            for (const intent of applied.undo)
+              await applyIntent({ accountId, intent, known: applied.known });
+          })().catch(failed(t.actions.couldntUndo));
+        };
+        if (applied.error !== undefined) {
+          store.getState().showToast({
+            message: `${f.couldntApply}: ${errorMessage(applied.error, t)}`,
+            tone: "error",
+            revert: undoAll,
+          });
+          return;
         }
+        const count = t.common.messages(applied.changed);
+        info(
+          (target.kind === "new" ? f.createdApplied : f.savedApplied)(count),
+          undoAll,
+        );
       },
 
       remove: async (accountId, filters, filter) => {

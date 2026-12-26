@@ -136,7 +136,7 @@ export type ImapChange =
 /** What a list asks for. */
 export interface ImapListQuery {
   readonly mailboxId: string;
-  /** Words, `-word`, `from:`, `to:`, `subject:`, `is:unread`, `is:starred`, `larger:`, `smaller:` (bytes, or `5K`, `2M`). */
+  /** Words, `-word`, `from:`, `to:`, `subject:`, `is:unread`, `is:starred`, `larger:`, `smaller:` (bytes, or `5K`, `2M`), `{a b}` (any of them). */
   readonly search?: string;
   readonly order?: "newest" | "oldest";
   readonly cursor?: string;

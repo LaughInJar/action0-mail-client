@@ -74,6 +74,10 @@ function gmailSettings(
     vacation: options.vacation ?? { enableAutoReply: false },
     created: [] as unknown[],
     deleted: [] as string[],
+    /** How often deleting a filter fails, and whether it's deleted anyway. */
+    failDeletes: { times: 0, status: 400, deletes: false },
+    /** Reading one filter fails, too. */
+    failGet: false,
     put: undefined as unknown,
   };
   let next = 100;
@@ -82,6 +86,8 @@ function gmailSettings(
       HttpResponse.json(state.filters.length ? { filter: state.filters } : {}),
     ),
     http.get(url("settings/filters/:id"), ({ params }) => {
+      if (state.failGet && state.created.length > 0)
+        return HttpResponse.json({ error: {} }, { status: 400 });
       const found = state.filters.find((f) => f.id === params.id);
       return found
         ? HttpResponse.json(found)
@@ -107,8 +113,17 @@ function gmailSettings(
       return HttpResponse.json(created);
     }),
     http.delete(url("settings/filters/:id"), ({ params }) => {
-      state.deleted.push(String(params.id));
-      state.filters = state.filters.filter((f) => f.id !== params.id);
+      const fails = state.failDeletes.times > 0;
+      if (fails) state.failDeletes.times -= 1;
+      if (!fails || state.failDeletes.deletes) {
+        state.deleted.push(String(params.id));
+        state.filters = state.filters.filter((f) => f.id !== params.id);
+      }
+      if (fails)
+        return HttpResponse.json(
+          { error: { message: "Backend error" } },
+          { status: state.failDeletes.status },
+        );
       return new HttpResponse(null, { status: 204 });
     }),
     http.get(url("settings/vacation"), () => HttpResponse.json(state.vacation)),
@@ -155,6 +170,22 @@ describe("splitAlternatives", () => {
     expect(splitAlternatives('"x OR y" OR z')).toEqual(['"x OR y"', "z"]);
     expect(splitAlternatives("(a OR b) c")).toEqual(["(a OR b) c"]);
     expect(splitAlternatives("  ")).toEqual([]);
+  });
+
+  it("knows which words OR joins", () => {
+    expect(splitAlternatives("(summer sale) OR (black friday)")).toEqual([
+      "summer sale",
+      "black friday",
+    ]);
+    expect(splitAlternatives("{(summer sale) beer}")).toEqual([
+      "summer sale",
+      "beer",
+    ]);
+    expect(splitAlternatives("(a OR b) OR c")).toEqual(["(a OR b)", "c"]);
+    // Gmail: summer, and sale or black, and friday.
+    expect(splitAlternatives("summer sale OR black friday")).toEqual([
+      "summer sale OR black friday",
+    ]);
   });
 });
 
@@ -308,6 +339,101 @@ describe("GmailFilterProvider changes", () => {
     expect(state.filters.map((f) => f.id)).toEqual(["f100"]);
   });
 
+  it("writes several words of one value so that OR takes all of them", async () => {
+    const state = gmailSettings();
+    const created = await provider().create(
+      spec({
+        conditions: {
+          ...NO_CONDITIONS,
+          subject: ["Your order"],
+          words: ["summer sale", '"black friday"', "beer"],
+        },
+      }),
+    );
+    expect(state.created).toEqual([
+      expect.objectContaining({
+        criteria: {
+          subject: "Your order",
+          query: '(summer sale) OR "black friday" OR beer',
+        },
+      }),
+    ]);
+    expect(created.conditions.words).toEqual([
+      "summer sale",
+      '"black friday"',
+      "beer",
+    ]);
+  });
+
+  it("keeps what didn't change as Gmail has it", async () => {
+    const criteria = {
+      from: "{news@shop.at deals@shop.at}",
+      query: "summer sale OR black friday",
+    };
+    const state = gmailSettings({
+      filters: [{ id: "f1", criteria, action: { addLabelIds: ["STARRED"] } }],
+    });
+    const [filter] = (await provider().load()).filters;
+    if (!filter) throw new Error("no filter");
+    await provider().update(filter.id, {
+      enabled: true,
+      conditions: { ...filter.conditions, to: ["me@x.at"] },
+      actions: filter.actions,
+    });
+    expect(state.created).toEqual([
+      {
+        criteria: { ...criteria, to: "me@x.at" },
+        action: { addLabelIds: ["STARRED"] },
+      },
+    ]);
+  });
+
+  it("leaves a filter alone that didn't change at all (Gmail refuses a double)", async () => {
+    const state = gmailSettings({ filters: [NEWSLETTER] });
+    const [filter] = (await provider().load()).filters;
+    if (!filter) throw new Error("no filter");
+    expect(await provider().update(filter.id, filter)).toEqual(filter);
+    expect(state.created).toEqual([]);
+    expect(state.deleted).toEqual([]);
+  });
+
+  it("takes the new version back when the old one can't be deleted", async () => {
+    const state = gmailSettings({ filters: [NEWSLETTER] });
+    state.failDeletes.times = 1;
+    await expect(
+      provider().update(asFilterId("f1"), spec()),
+    ).rejects.toMatchObject({ message: "Gmail: Backend error" });
+    expect(state.created).toHaveLength(1);
+    expect(state.filters).toEqual([NEWSLETTER]);
+  });
+
+  it("goes on when the old version is gone although deleting it failed", async () => {
+    const state = gmailSettings({ filters: [NEWSLETTER] });
+    state.failDeletes = { times: 1, status: 400, deletes: true };
+    await expect(
+      provider().update(asFilterId("f1"), spec()),
+    ).resolves.toMatchObject({ id: "f100" });
+    expect(state.filters.map((f) => f.id)).toEqual(["f100"]);
+  });
+
+  it("says that both may be active when it can't tell or can't take it back", async () => {
+    const state = gmailSettings({ filters: [NEWSLETTER] });
+    state.failDeletes.times = 2;
+    await expect(
+      provider().update(asFilterId("f1"), spec()),
+    ).rejects.toMatchObject({ reason: "filterDoubled" });
+    expect(state.filters.map((f) => f.id)).toEqual(["f1", "f100"]);
+
+    const unsure = gmailSettings({ filters: [NEWSLETTER] });
+    unsure.failDeletes.times = 1;
+    unsure.failGet = true;
+    await expect(
+      provider().update(asFilterId("f1"), spec()),
+    ).rejects.toMatchObject({ reason: "filterDoubled" });
+    // Not taken back: the old one may be gone.
+    expect(unsure.filters.map((f) => f.id)).toEqual(["f1", "f100"]);
+  });
+
   it("keeps the old filter when the new version is refused", async () => {
     const state = gmailSettings({
       filters: [
@@ -441,5 +567,11 @@ describe("gmailSearchOf", () => {
     ).toBe(
       "from:(a@x.at OR b@y.at) to:me@x.at subject:(Your order) paid -(spam OR ads) has:attachment larger:1000",
     );
+    expect(
+      gmailSearchOf({
+        ...NO_CONDITIONS,
+        words: ["summer sale", "black friday"],
+      }),
+    ).toBe("((summer sale) OR (black friday))");
   });
 });

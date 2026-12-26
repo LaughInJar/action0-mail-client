@@ -6,7 +6,9 @@
  * - `require` commands (their extensions are added to, never removed).
  * - `rule`: an `if` action0 can show, with Roundcube's `# rule:[name]`
  *   marker before it if there is one. Roundcube's disabled form,
- *   `if false # <test>`, reads as a switched-off rule.
+ *   `if false # <test>`, reads as a switched-off rule, and so does
+ *   `if allof (false, <test>)`, for a test of several lines. A rule keeps
+ *   its parts as written, and only the ones that change are written anew.
  * - `vacation`: the first rule whose only action is `vacation` (the
  *   automatic reply), optionally limited to days with `currentdate`.
  * - `custom`: any other `if` (with its `elsif`/`else`): kept as written,
@@ -20,6 +22,7 @@ import {
   NO_CONDITIONS,
   type AutoReply,
   type FilterActions,
+  type FilterCondition,
   type FilterConditions,
   type FilterSpec,
 } from "../../core/filters";
@@ -207,6 +210,8 @@ interface Test {
 
 interface Command extends Test {
   readonly block?: readonly Command[];
+  /** Where the block's `{` is. */
+  readonly open?: number;
 }
 
 class Parser {
@@ -255,6 +260,7 @@ class Parser {
         args,
         tests,
         block,
+        open: end.start,
         start: name.start,
         end: close.end,
       };
@@ -377,6 +383,28 @@ export interface SieveRule {
   readonly actions: FilterActions;
   /** Actions action0 doesn't show, as written; kept when the rule is rewritten. */
   readonly extras: readonly string[];
+  /** How the script has it (not for a new rule). */
+  readonly written?: WrittenRule;
+}
+
+/**
+ * A rule's text in its parts, so a change to one leaves the others as they
+ * are: an exact test (`:is`) stays exact, and comments stay.
+ */
+export interface WrittenRule {
+  /** What the text was read as. */
+  readonly conditions: FilterConditions;
+  readonly actions: FilterActions;
+  /** The whole test. */
+  readonly test: string;
+  /** Each condition's part of the test. */
+  readonly tests: Readonly<Partial<Record<FilterCondition, string>>>;
+  /** From the end of the test to the block. */
+  readonly between: string;
+  /** The block, from `{` to `}`. */
+  readonly block: string;
+  /** The block's comments, for when its actions change. */
+  readonly comments: readonly string[];
 }
 
 /** The automatic reply as the script has it. */
@@ -393,8 +421,8 @@ export interface SieveVacation {
   readonly keep: readonly string[];
 }
 
-/** How a custom rule is switched on and off: its text around the test. */
-interface CustomToggle {
+/** How a rule is switched on and off: its text around the test. */
+interface Toggle {
   /** Marker and `if ` (or `if false # `, `if allof (false, `). */
   readonly before: string;
   /** The test as written (for a disabled rule: the one it had). */
@@ -419,7 +447,12 @@ export type Chunk =
       readonly text: string;
       readonly extensions: readonly string[];
     }
-  | { readonly kind: "rule"; readonly text: string; readonly rule: SieveRule }
+  | {
+      readonly kind: "rule";
+      readonly text: string;
+      readonly rule: SieveRule;
+      readonly toggle: Toggle;
+    }
   | {
       readonly kind: "custom";
       readonly text: string;
@@ -427,7 +460,7 @@ export type Chunk =
       readonly enabled: boolean;
       /** Without the marker. */
       readonly code: string;
-      readonly toggle: CustomToggle;
+      readonly toggle: Toggle;
     }
   | {
       readonly kind: "vacation";
@@ -543,14 +576,8 @@ export function parseScript(
         text: chunkText,
         vacation: { ...read.vacation, ...(name ? { name } : {}) },
       });
-    } else if (read?.kind === "rule") {
-      chunks.push({
-        kind: "rule",
-        text: chunkText,
-        rule: { ...read.rule, ...(name ? { name } : {}) },
-      });
     } else {
-      const toggle = customToggle(
+      const toggle = toggleOf(
         command,
         source,
         comments,
@@ -558,14 +585,23 @@ export function parseScript(
         last.end,
         chained,
       );
-      chunks.push({
-        kind: "custom",
-        text: chunkText,
-        ...(name ? { name } : {}),
-        enabled: toggle.form === "on",
-        code: source.slice(command.start, last.end),
-        toggle,
-      });
+      chunks.push(
+        read
+          ? {
+              kind: "rule",
+              text: chunkText,
+              rule: { ...read.rule, ...(name ? { name } : {}) },
+              toggle,
+            }
+          : {
+              kind: "custom",
+              text: chunkText,
+              ...(name ? { name } : {}),
+              enabled: toggle.form === "on",
+              code: source.slice(command.start, last.end),
+              toggle,
+            },
+      );
     }
     position = last.end;
   }
@@ -609,12 +645,25 @@ function readIf(
 ): ReadIf | undefined {
   const [test] = command.tests;
   if (!test || command.tests.length !== 1 || !command.block) return undefined;
+  // Anything else before the test (a comment) would get lost.
+  if (source.slice(command.start + "if".length, test.start).trim() !== "")
+    return undefined;
   let enabled = true;
   let condition: Test | undefined = test;
-  if (test.name === "false" && test.args.length === 0) {
+  // The text the condition was read from, and where the test ends in `source`.
+  let from = source;
+  let end = test.end;
+  const inner = switchedOffTest(test);
+  if (inner) {
+    enabled = false;
+    condition = inner;
+  } else if (test.name === "false" && test.args.length === 0) {
     enabled = false;
     const comment = commentAfter(test, source, comments);
-    condition = comment === undefined ? undefined : parseTest(comment);
+    if (!comment) return undefined;
+    from = comment.text.slice(1);
+    end = comment.end;
+    condition = parseTest(from);
   }
   if (!condition) return undefined;
   if (
@@ -628,10 +677,12 @@ function readIf(
       : undefined;
     if (vacation) return { kind: "vacation", vacation };
   }
-  const conditions = readConditions(condition);
-  if (!conditions) return undefined;
+  const read = readConditions(condition, from);
+  if (!read) return undefined;
   const actions = readActions(command.block, source, options);
   if (!actions) return undefined;
+  const { conditions, tests } = read;
+  const open = command.open ?? end;
   return {
     kind: "rule",
     rule: {
@@ -639,8 +690,39 @@ function readIf(
       conditions,
       actions: actions.actions,
       extras: actions.extras,
+      written: {
+        conditions,
+        actions: actions.actions,
+        test: from.slice(condition.start, condition.end),
+        tests,
+        between: source.slice(end, open),
+        block: source.slice(open, command.end),
+        comments: comments
+          .filter(
+            (comment) =>
+              comment.start > open &&
+              comment.end < command.end &&
+              // Not those inside an action that's kept as written.
+              !actions.kept.some(
+                (kept) =>
+                  comment.start >= kept.start && comment.end <= kept.end,
+              ),
+          )
+          .map((comment) => comment.text),
+      },
     },
   };
+}
+
+/** The test in `allof (false, <test>)`, how a test of several lines is switched off. */
+function switchedOffTest(test: Test): Test | undefined {
+  const [first, inner] = test.tests;
+  return test.name === "allof" &&
+    test.tests.length === 2 &&
+    first?.name === "false" &&
+    first.args.length === 0
+    ? inner
+    : undefined;
 }
 
 /** The `# …` comment on the same line right after `test` (Roundcube's `if false # …`). */
@@ -648,12 +730,12 @@ function commentAfter(
   test: Test,
   source: string,
   comments: readonly Comment[],
-): string | undefined {
+): Comment | undefined {
   const comment = comments.find(
     (c) =>
       c.start >= test.end && /^[ \t]*$/.test(source.slice(test.end, c.start)),
   );
-  return comment?.text.startsWith("#") ? comment.text.slice(1) : undefined;
+  return comment?.text.startsWith("#") ? comment : undefined;
 }
 
 const stringsOf = (arg: Arg | undefined): string[] =>
@@ -701,7 +783,11 @@ type ConditionPart =
       readonly bytes: number;
     };
 
-function readConditions(test: Test): FilterConditions | undefined {
+/** The conditions of a rule's test, and the part of `source` each is from. */
+function readConditions(
+  test: Test,
+  source: string,
+): { conditions: FilterConditions; tests: WrittenRule["tests"] } | undefined {
   let parts: readonly Test[];
   if (test.name === "true" && test.args.length === 0 && test.tests.length === 0)
     parts = [];
@@ -709,11 +795,11 @@ function readConditions(test: Test): FilterConditions | undefined {
   else if (test.name === "anyof" && test.tests.length === 1) parts = test.tests;
   else parts = [test];
   let conditions: FilterConditions = NO_CONDITIONS;
-  const seen = new Set<string>();
+  const tests: Partial<Record<FilterCondition, string>> = {};
   for (const part of parts) {
     const read = readCondition(part);
-    if (!read || seen.has(read.kind)) return undefined;
-    seen.add(read.kind);
+    if (!read || tests[read.kind] !== undefined) return undefined;
+    tests[read.kind] = source.slice(part.start, part.end);
     if (read.kind === "hasAttachment")
       conditions = { ...conditions, hasAttachment: true };
     else if (read.kind === "size")
@@ -723,7 +809,7 @@ function readConditions(test: Test): FilterConditions | undefined {
       };
     else conditions = { ...conditions, [read.kind]: read.values };
   }
-  return conditions;
+  return { conditions, tests };
 }
 
 function readCondition(test: Test): ConditionPart | undefined {
@@ -799,13 +885,19 @@ function readActions(
   block: readonly Command[],
   source: string,
   options: ReadOptions,
-): { actions: FilterActions; extras: string[] } | undefined {
+):
+  | { actions: FilterActions; extras: string[]; kept: readonly Command[] }
+  | undefined {
   let actions: FilterActions = NO_ACTIONS;
   const extras: string[] = [];
+  const kept: Command[] = [];
   let keep = false;
   for (const command of block) {
     if (command.block || command.tests.length > 0) return undefined;
-    const raw = source.slice(command.start, command.end);
+    const keepAsWritten = () => {
+      extras.push(source.slice(command.start, command.end));
+      kept.push(command);
+    };
     const { tags, positional } = argumentsOf(command.args);
     const strings = positional.flatMap((arg) => stringsOf(arg));
     const plain = tags.size === 0 && positional.length === 1;
@@ -824,7 +916,7 @@ function readActions(
               ? { ...actions, trash: true }
               : { ...actions, moveTo: folderId(target) };
         } else {
-          extras.push(raw);
+          keepAsWritten();
         }
         break;
       }
@@ -842,7 +934,7 @@ function readActions(
             else actions = { ...actions, star: true };
           }
         } else {
-          extras.push(raw);
+          keepAsWritten();
         }
         break;
       }
@@ -860,7 +952,7 @@ function readActions(
             forwardTo: [...actions.forwardTo, address],
           };
         } else {
-          extras.push(raw);
+          keepAsWritten();
         }
         break;
       }
@@ -871,7 +963,7 @@ function readActions(
         keep = true;
         break;
       default:
-        extras.push(raw);
+        keepAsWritten();
     }
   }
   // `keep` only matters next to something that files the mail elsewhere.
@@ -880,7 +972,7 @@ function readActions(
     (actions.moveTo !== undefined || actions.trash || extras.length > 0)
   )
     extras.push("keep;");
-  return { actions, extras };
+  return { actions, extras, kept };
 }
 
 // ---------------------------------------------------------------------------
@@ -1006,16 +1098,16 @@ export function autoReplyOf(document: SieveDocument): AutoReply {
 }
 
 // ---------------------------------------------------------------------------
-// Custom rules: switching on and off
+// Switching rules on and off
 
-function customToggle(
+function toggleOf(
   command: Command,
   source: string,
   comments: readonly Comment[],
   head: string,
   end: number,
   chained: boolean,
-): CustomToggle {
+): Toggle {
   const [test] = command.tests;
   const before =
     head + source.slice(command.start, test?.start ?? command.start);
@@ -1039,11 +1131,8 @@ function customToggle(
         form: "wrapped",
         chained,
       };
-    const comment = comments.find(
-      (c) =>
-        c.start >= test.end && /^[ \t]*$/.test(source.slice(test.end, c.start)),
-    );
-    if (comment?.text.startsWith("#") && parseTest(comment.text.slice(1)))
+    const comment = commentAfter(test, source, comments);
+    if (comment && parseTest(comment.text.slice(1)))
       return {
         before,
         test: comment.text.slice(1).trim(),
@@ -1059,14 +1148,8 @@ function customToggle(
       chained,
     };
   }
-  const [first, inner] = test.tests;
-  if (
-    test.name === "allof" &&
-    test.tests.length === 2 &&
-    first?.name === "false" &&
-    first.args.length === 0 &&
-    inner
-  )
+  const inner = switchedOffTest(test);
+  if (inner)
     return {
       before,
       test: source.slice(inner.start, inner.end),
@@ -1102,11 +1185,11 @@ function wrappedChain(command: Command, rest: string): string | undefined {
 }
 
 /**
- * A custom rule's text switched on or off; undefined if it can't be (a
- * bare `if false` has no test to switch back to).
+ * A rule's text switched on or off, all else as written; undefined if it
+ * can't be (a bare `if false` has no test to switch back to).
  */
-export function toggledCustom(
-  chunk: Extract<Chunk, { kind: "custom" }>,
+export function toggledFilter(
+  chunk: FilterChunk,
   enabled: boolean,
   eol: string,
 ): string | undefined {
@@ -1114,20 +1197,33 @@ export function toggledCustom(
   if (enabled === (form === "on")) return chunk.text;
   if (form === "bare") return undefined;
   if (form === "wrapped") return before + test;
-  if (!enabled && chunk.toggle.chained) {
+  if (!enabled && chunk.kind === "custom" && chunk.toggle.chained) {
     // With only its test false, its elsif and else would run for every mail.
     const marker = chunk.text.slice(0, -chunk.code.length);
     return `${marker}if false${eol}{${eol}${chunk.code}${eol}}`;
   }
   const ifAt = before.lastIndexOf("if");
-  const head = before.slice(0, ifAt) + "if ";
-  if (enabled) {
-    // A comment's test ended at the line end, which `after` starts with.
-    return head + test + after;
-  }
-  if (!/[\r\n]/.test(test))
-    return `${head}false # ${test}${/^[ \t]*\r?\n/.test(after) ? after : eol + after.replace(/^[ \t]+/, "")}`;
-  return `${head}allof (false, ${test})${after}`;
+  return before.slice(0, ifAt) + ifText(test, after, enabled, eol);
+}
+
+/**
+ * `if <test>` and what follows it, switched on or off: `if false # <test>`,
+ * as Roundcube does it, or `if allof (false, <test>)` for a test of several
+ * lines, which no comment can hold.
+ */
+function ifText(
+  test: string,
+  after: string,
+  enabled: boolean,
+  eol: string,
+): string {
+  // A comment's test ended at the line end, which `after` starts with.
+  if (enabled) return `if ${test}${after}`;
+  if (/[\r\n]/.test(test)) return `if allof (false, ${test})${after}`;
+  const next = /^[ \t]*\r?\n/.test(after)
+    ? after
+    : eol + after.replace(/^[ \t]+/, "");
+  return `if false # ${test}${next}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1153,39 +1249,117 @@ function size(bytes: number): string {
   return String(bytes);
 }
 
-/** The tests of the conditions, and the extensions they need. */
-function testsOf(conditions: FilterConditions): {
+/**
+ * The tests of the conditions, and the extensions they need. A condition
+ * that didn't change keeps its test as `written`.
+ */
+function testsOf(
+  conditions: FilterConditions,
+  written: WrittenRule | undefined,
+): {
   tests: string[];
   needs: string[];
 } {
   const tests: string[] = [];
   const needs: string[] = [];
-  if (conditions.from.length > 0)
-    tests.push(`header :contains "from" ${strings(conditions.from)}`);
-  if (conditions.to.length > 0)
-    tests.push(`header :contains ["to", "cc"] ${strings(conditions.to)}`);
-  if (conditions.subject.length > 0)
-    tests.push(`header :contains "subject" ${strings(conditions.subject)}`);
-  if (conditions.words.length > 0) {
-    tests.push(`body :text :contains ${strings(conditions.words)}`);
-    needs.push("body");
-  }
-  if (conditions.notWords.length > 0) {
-    tests.push(`not body :text :contains ${strings(conditions.notWords)}`);
-    needs.push("body");
-  }
-  if (conditions.hasAttachment) {
-    tests.push(
-      'header :mime :anychild :contains "Content-Disposition" "attachment"',
-    );
-    needs.push("mime");
-  }
-  if (conditions.size)
-    tests.push(
-      `size ${conditions.size.compare === "larger" ? ":over" : ":under"} ${size(conditions.size.bytes)}`,
-    );
+  const add = (
+    kind: FilterCondition,
+    isSet: boolean,
+    test: () => string,
+    need?: string,
+  ) => {
+    if (!isSet) return;
+    const before = written?.tests[kind];
+    if (
+      written &&
+      before !== undefined &&
+      sameCondition(conditions, written.conditions, kind)
+    ) {
+      tests.push(before);
+      return;
+    }
+    tests.push(test());
+    if (need) needs.push(need);
+  };
+  const { from, to, subject, words, notWords, hasAttachment } = conditions;
+  add(
+    "from",
+    from.length > 0,
+    () => `header :contains "from" ${strings(from)}`,
+  );
+  add(
+    "to",
+    to.length > 0,
+    () => `header :contains ["to", "cc"] ${strings(to)}`,
+  );
+  add(
+    "subject",
+    subject.length > 0,
+    () => `header :contains "subject" ${strings(subject)}`,
+  );
+  add(
+    "words",
+    words.length > 0,
+    () => `body :text :contains ${strings(words)}`,
+    "body",
+  );
+  add(
+    "notWords",
+    notWords.length > 0,
+    () => `not body :text :contains ${strings(notWords)}`,
+    "body",
+  );
+  add(
+    "hasAttachment",
+    hasAttachment,
+    () => 'header :mime :anychild :contains "Content-Disposition" "attachment"',
+    "mime",
+  );
+  const limit = conditions.size;
+  add(
+    "size",
+    limit !== undefined,
+    () =>
+      `size ${limit?.compare === "larger" ? ":over" : ":under"} ${size(limit?.bytes ?? 0)}`,
+  );
   return { tests, needs };
 }
+
+/** Both are the same text once written out (lists, sizes, flags). */
+const sameValue = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b);
+
+const sameCondition = (
+  a: FilterConditions,
+  b: FilterConditions,
+  kind: FilterCondition,
+): boolean =>
+  kind === "size"
+    ? a.size?.compare === b.size?.compare && a.size?.bytes === b.size?.bytes
+    : sameValue(a[kind], b[kind]);
+
+const CONDITIONS: readonly FilterCondition[] = [
+  "from",
+  "to",
+  "subject",
+  "words",
+  "notWords",
+  "hasAttachment",
+  "size",
+];
+
+/** The actions Sieve rules have. */
+const ACTIONS: readonly (keyof FilterActions)[] = [
+  "moveTo",
+  "markRead",
+  "star",
+  "forwardTo",
+  "trash",
+  "stop",
+];
+
+const sameActions = (a: FilterActions, b: FilterActions): boolean =>
+  ACTIONS.every((kind) => sameValue(a[kind], b[kind]));
 
 const joinTests = (tests: readonly string[]) =>
   tests.length === 0
@@ -1204,15 +1378,48 @@ export interface WriteOptions {
   readonly trash?: string | undefined;
 }
 
-/** A rule's text in Roundcube's style, and the extensions it needs. */
+/**
+ * A rule's text and the extensions it needs: in Roundcube's style, except
+ * for the parts of a rule from the script that didn't change.
+ */
 export function ruleText(
   rule: SieveRule,
   eol: string,
   options: WriteOptions = {},
 ): { text: string; needs: string[] } {
-  const { tests, needs } = testsOf(rule.conditions);
-  const { actions } = rule;
-  const lines: string[] = [];
+  const { written } = rule;
+  const name = cleanName(rule.name);
+  const sameTest =
+    written !== undefined &&
+    CONDITIONS.every((kind) =>
+      sameCondition(rule.conditions, written.conditions, kind),
+    );
+  const { tests, needs } = sameTest
+    ? { tests: [], needs: [] }
+    : testsOf(rule.conditions, written);
+  const block =
+    written !== undefined && sameActions(rule.actions, written.actions)
+      ? { text: written.block, needs: [] }
+      : blockText(rule, eol, options);
+  const text =
+    (name ? `# rule:[${name}]${eol}` : "") +
+    ifText(
+      sameTest ? written.test : joinTests(tests),
+      (written?.between ?? eol) + block.text,
+      rule.enabled,
+      eol,
+    );
+  return { text, needs: [...needs, ...block.needs] };
+}
+
+/** A rule's actions as a block, and the extensions they need. */
+function blockText(
+  { actions, extras, written }: SieveRule,
+  eol: string,
+  options: WriteOptions,
+): { text: string; needs: string[] } {
+  const needs: string[] = [];
+  const lines: string[] = [...(written?.comments ?? [])];
   const flags = [
     ...(actions.markRead ? ["\\Seen"] : []),
     ...(actions.star ? ["\\Flagged"] : []),
@@ -1234,16 +1441,9 @@ export function ruleText(
     lines.push(`fileinto ${quote(target)};`);
     needs.push("fileinto");
   }
-  lines.push(...rule.extras);
+  lines.push(...extras);
   if (actions.stop) lines.push("stop;");
-  const name = cleanName(rule.name);
-  const text = [
-    ...(name ? [`# rule:[${name}]`] : []),
-    ifLine(joinTests(tests), rule.enabled),
-    "{",
-    ...lines.map((line) => `\t${line}`),
-    "}",
-  ].join(eol);
+  const text = ["{", ...lines.map((line) => `\t${line}`), "}"].join(eol);
   return { text, needs };
 }
 
@@ -1273,8 +1473,10 @@ export function vacationText(
   if (vacation.end !== undefined)
     days.push(`currentdate :value "le" "date" ${quote(vacation.end)}`);
   if (days.length > 0) needs.push("date", "relational");
+  // RFC 6131: either :days or :seconds.
+  const seconds = vacation.keep.some((arg) => /^:seconds\b/i.test(arg));
   const args = [
-    `:days ${vacation.days ?? 1}`,
+    ...(seconds ? [] : [`:days ${vacation.days ?? 1}`]),
     ...(vacation.subject ? [`:subject ${quote(vacation.subject)}`] : []),
     ...(addresses.length > 0 ? [`:addresses ${strings(addresses)}`] : []),
     ...vacation.keep,
@@ -1295,6 +1497,14 @@ export function vacationText(
   return { text, needs };
 }
 
+/** The spec shows as `rule` does (on or off aside). */
+export const showsAs = (spec: FilterSpec, rule: SieveRule): boolean =>
+  (spec.name?.trim() ?? "") === (rule.name?.trim() ?? "") &&
+  CONDITIONS.every((kind) =>
+    sameCondition(spec.conditions, rule.conditions, kind),
+  ) &&
+  sameActions(spec.actions, rule.actions);
+
 /** A rule from a filter spec, keeping what the old rule had that action0 doesn't show. */
 export function ruleOf(spec: FilterSpec, old?: SieveRule): SieveRule {
   return {
@@ -1303,6 +1513,7 @@ export function ruleOf(spec: FilterSpec, old?: SieveRule): SieveRule {
     conditions: spec.conditions,
     actions: spec.actions,
     extras: old?.extras ?? [],
+    ...(old?.written ? { written: old.written } : {}),
   };
 }
 
@@ -1359,25 +1570,32 @@ function filterIndexes(document: SieveDocument): number[] {
   );
 }
 
-/** Replaces the `position`th filter's chunk. */
+/**
+ * Replaces the `position`th filter's text. The rule counts as one again
+ * once the script has been read anew.
+ */
 export function replaceFilter(
   document: SieveDocument,
   position: number,
-  chunk: Chunk,
+  text: string,
 ): SieveDocument {
   const index = filterIndexes(document)[position];
   if (index === undefined) return document;
   const chunks = [...document.chunks];
-  chunks[index] = chunk;
+  chunks[index] = { kind: "text", text };
   return { ...document, chunks };
 }
 
-/** Inserts a rule as the `position`th filter (else last). */
+/**
+ * Inserts a rule's text as the `position`th filter (else last). It counts
+ * as one once the script has been read anew.
+ */
 export function insertFilter(
   document: SieveDocument,
   position: number | undefined,
-  chunk: Chunk,
+  text: string,
 ): SieveDocument {
+  const chunk: Chunk = { kind: "text", text };
   const indexes = filterIndexes(document);
   const before =
     position === undefined || position >= indexes.length
@@ -1388,8 +1606,8 @@ export function insertFilter(
     chunks.splice(before, 0, chunk, { kind: "text", text: document.eol });
     return { ...document, chunks };
   }
-  const text = writeScript(document);
-  const lead = text === "" || text.endsWith("\n") ? "" : document.eol;
+  const script = writeScript(document);
+  const lead = script === "" || script.endsWith("\n") ? "" : document.eol;
   chunks.push(...(lead ? [{ kind: "text" as const, text: lead }] : []), chunk, {
     kind: "text",
     text: document.eol,

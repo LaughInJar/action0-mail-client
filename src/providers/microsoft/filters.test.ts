@@ -80,9 +80,7 @@ describe("GraphFilterProvider.load", () => {
         hasError: true,
         conditions: {
           fromAddresses: [{ emailAddress: { address: "boss@contoso.com" } }],
-          senderContains: ["contoso"],
-          sentToAddresses: [{ emailAddress: { address: "team@contoso.com" } }],
-          recipientContains: ["sales"],
+          recipientContains: ["sales", "team@contoso.com"],
           hasAttachments: true,
           withinSizeRange: { minimumSize: 100, maximumSize: 1_048_576 },
         },
@@ -140,8 +138,8 @@ describe("GraphFilterProvider.load", () => {
       problem: "error",
       conditions: {
         ...NO_CONDITIONS,
-        from: ["boss@contoso.com", "contoso"],
-        to: ["team@contoso.com", "sales"],
+        from: ["boss@contoso.com"],
+        to: ["sales", "team@contoso.com"],
         notWords: ["newsletter"],
         hasAttachment: true,
         size: { compare: "larger", bytes: 102_400 },
@@ -168,7 +166,9 @@ describe("GraphFilterProvider changes", () => {
       spec({
         conditions: {
           ...NO_CONDITIONS,
+          // Outlook would want both, so the address is a text here, too.
           from: ["news@shop.at", "Shop"],
+          to: ["me@x.example", "info@x.example"],
           notWords: ["receipt"],
           size: { compare: "smaller", bytes: 2048 },
         },
@@ -188,8 +188,11 @@ describe("GraphFilterProvider changes", () => {
       sequence: 3,
       isEnabled: true,
       conditions: {
-        fromAddresses: [{ emailAddress: { address: "news@shop.at" } }],
-        senderContains: ["Shop"],
+        senderContains: ["news@shop.at", "Shop"],
+        sentToAddresses: [
+          { emailAddress: { address: "me@x.example" } },
+          { emailAddress: { address: "info@x.example" } },
+        ],
         withinSizeRange: { minimumSize: 0, maximumSize: 2 },
       },
       exceptions: { bodyOrSubjectContains: ["receipt"] },
@@ -255,6 +258,61 @@ describe("GraphFilterProvider changes", () => {
     expect(graph.rules[0]?.actions).not.toHaveProperty("forwardTo");
     expect(graph.rules[0]?.actions).not.toHaveProperty("markAsRead");
     expect(changed).toMatchObject({ enabled: false, more: true });
+  });
+
+  it("keeps what didn't change as Outlook has it", async () => {
+    const { graph, provider } = setup();
+    const conditions = {
+      fromAddresses: [
+        { emailAddress: { name: "Boss", address: "b@x.example" } },
+      ],
+      subjectContains: ["Hello, world"],
+      // Outlook's own "larger than" has another upper end.
+      withinSizeRange: { minimumSize: 100, maximumSize: 2_000_000 },
+    };
+    graph.rules = [rule("r", 1, { conditions })];
+    const [filter] = (await provider.load()).filters;
+    if (!filter) throw new Error("no rule");
+    await provider.update(filter.id, {
+      ...filter,
+      conditions: { ...filter.conditions, to: ["me@x.example"] },
+    });
+    expect(graph.rules[0]?.conditions).toEqual({
+      ...conditions,
+      sentToAddresses: [{ emailAddress: { address: "me@x.example" } }],
+    });
+  });
+
+  it("shows a rule that wants an address and a text as more than action0 shows, and keeps both", async () => {
+    const { graph, provider } = setup();
+    const conditions = {
+      fromAddresses: [{ emailAddress: { address: "boss@x.example" } }],
+      senderContains: ["(urgent)"],
+    };
+    graph.rules = [rule("r", 1, { conditions })];
+    const [filter] = (await provider.load()).filters;
+    if (!filter) throw new Error("no rule");
+    expect(filter).toMatchObject({
+      more: true,
+      conditions: { from: ["boss@x.example"] },
+    });
+
+    const withFrom = (from: string[]) => ({
+      ...filter,
+      conditions: { ...filter.conditions, from },
+    });
+    await provider.update(filter.id, { ...filter, name: "Renamed" });
+    expect(graph.rules[0]).toMatchObject({ displayName: "Renamed" });
+    expect(graph.rules[0]?.conditions).toEqual(conditions);
+    await provider.update(filter.id, withFrom(["chef@x.example"]));
+    expect(graph.rules[0]?.conditions).toEqual({
+      fromAddresses: [{ emailAddress: { address: "chef@x.example" } }],
+      senderContains: ["(urgent)"],
+    });
+    // Only by dropping the text it doesn't show.
+    await expect(
+      provider.update(filter.id, withFrom(["@x.example"])),
+    ).rejects.toMatchObject({ reason: "ruleNeedsBoth" });
   });
 
   it("switches, reorders and deletes rules", async () => {

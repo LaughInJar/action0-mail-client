@@ -12,7 +12,8 @@ import {
   replaceFilter,
   ruleText,
   setVacation,
-  toggledCustom,
+  toggledFilter,
+  vacationOf,
   vacationText,
   withRequires,
   writeScript,
@@ -116,9 +117,7 @@ describe("reading Sieve scripts", () => {
       conditions: { ...news.rule.conditions, from: ["deals@shop.at"] },
     };
     const { text } = ruleText(changed, document.eol);
-    const written = writeScript(
-      replaceFilter(document, 0, { kind: "rule", text, rule: changed }),
-    );
+    const written = writeScript(replaceFilter(document, 0, text));
     expect(written).toBe(
       SCRIPT.replace(
         '# rule:[Newsletters]\nif anyof (header :contains "from" "news@shop.at")\n{\n\tfileinto "Shopping";\n\tstop;\n}',
@@ -158,6 +157,116 @@ describe("reading Sieve scripts", () => {
     expect(read).toMatchObject({ kind: "rule", rule: all });
   });
 
+  it("writes only the parts of a rule that changed", () => {
+    const script = [
+      "# rule:[Ann]",
+      'if allof (address :is "from" "ann@x.at", header :contains "subject" "hi") # ours',
+      "{",
+      "    # where Ann's mail goes",
+      '    fileinto   "Ann"; /* for now */',
+      '    fileinto :copy "All" /* kept with it */;',
+      "}",
+      "",
+    ].join("\n");
+    const [ann] = filterChunks(parseScript(script));
+    if (ann?.kind !== "rule") throw new Error("no rule");
+    const { rule: read } = ann;
+    // Nothing: the very same text.
+    expect(ruleText(read, "\n").text).toBe(ann.text);
+    // The subject: "from" stays exact, the actions as they are.
+    expect(
+      ruleText(
+        { ...read, conditions: { ...read.conditions, subject: ["hello"] } },
+        "\n",
+      ),
+    ).toEqual({
+      text: script.trimEnd().replace('"subject" "hi"', '"subject" "hello"'),
+      needs: [],
+    });
+    // The actions: the comments stay.
+    expect(
+      ruleText({ ...read, actions: { ...read.actions, stop: true } }, "\n")
+        .text,
+    ).toBe(
+      [
+        "# rule:[Ann]",
+        'if allof (address :is "from" "ann@x.at", header :contains "subject" "hi") # ours',
+        "{",
+        "\t# where Ann's mail goes",
+        "\t/* for now */",
+        '\tfileinto "Ann";',
+        '\tfileinto :copy "All" /* kept with it */;',
+        "\tstop;",
+        "}",
+      ].join("\n"),
+    );
+  });
+
+  it("switches a rule off and on without touching anything else", () => {
+    const script = [
+      "# rule:[Ann]",
+      'if address :is "from" "ann@x.at" { # exactly her',
+      '    fileinto   "Ann";',
+      "}",
+    ].join("\n");
+    const [on] = filterChunks(parseScript(script));
+    if (!on) throw new Error("no rule");
+    const offText = toggledFilter(on, false, "\n") ?? "";
+    expect(offText).toBe(
+      script.replace(
+        'if address :is "from" "ann@x.at" {',
+        'if false # address :is "from" "ann@x.at"\n{',
+      ),
+    );
+    const [off] = filterChunks(parseScript(offText));
+    if (off?.kind !== "rule") throw new Error("no rule");
+    expect(off.rule).toMatchObject({
+      enabled: false,
+      conditions: { from: ["ann@x.at"] },
+    });
+    expect(toggledFilter(off, true, "\n")).toBe(
+      script.replace('"ann@x.at" {', '"ann@x.at"\n{'),
+    );
+  });
+
+  it("still shows a rule whose test spans lines when it's switched off", () => {
+    const script = [
+      'if allof (header :contains "from" "a@x.at",',
+      '          header :contains "subject" "b")',
+      "{",
+      "\tstop;",
+      "}",
+    ].join("\n");
+    const [on] = filterChunks(parseScript(script));
+    if (!on) throw new Error("no rule");
+    const text = toggledFilter(on, false, "\n") ?? "";
+    expect(text).toContain("if allof (false, allof (header");
+    const [off] = filterChunks(parseScript(text));
+    if (off?.kind !== "rule") throw new Error("not shown as a rule");
+    expect(off.rule).toMatchObject({
+      enabled: false,
+      conditions: { from: ["a@x.at"], subject: ["b"] },
+      actions: { stop: true },
+    });
+    expect(toggledFilter(off, true, "\n")).toBe(script);
+    // Editing it while it's off keeps it off.
+    const edited = ruleText(
+      { ...off.rule, actions: { ...off.rule.actions, markRead: true } },
+      "\n",
+    ).text;
+    expect(filterChunks(parseScript(edited))[0]).toMatchObject({
+      kind: "rule",
+      rule: { enabled: false, actions: { markRead: true, stop: true } },
+    });
+  });
+
+  it("leaves a rule with a comment before its test to be a custom one", () => {
+    const [rule] = filterChunks(
+      parseScript('if /* mine */ header :contains "from" "a" { stop; }'),
+    );
+    expect(rule?.kind).toBe("custom");
+  });
+
   it("knows Trash, and keeps actions it doesn't show (“and more”)", () => {
     const script = [
       'if address :is "from" "x@y.org" {',
@@ -189,8 +298,7 @@ describe("reading Sieve scripts", () => {
     );
     expect(text).toBe(
       [
-        'if header :contains ["to", "cc"] "list@x.org"',
-        "{",
+        'if header :contains ["cc", "to"] "list@x.org" {',
         '\taddflag "\\\\Seen";',
         '\tfileinto :copy "Archive";',
         '\taddflag "$label1";',
@@ -222,14 +330,14 @@ describe("reading Sieve scripts", () => {
     const [custom] = filterChunks(document);
     if (custom?.kind !== "custom") throw new Error("no custom rule");
     expect(custom.name).toBe("Spam");
-    const off = toggledCustom(custom, false, "\n");
+    const off = toggledFilter(custom, false, "\n");
     expect(off).toBe(
       '# rule:[Spam]\nif false # header :contains "X-Spam" "YES"\n{ fileinto "Junk"; }',
     );
     const [disabled] = filterChunks(parseScript(`${off ?? ""}\n`));
     if (disabled?.kind !== "custom") throw new Error("no custom rule");
     expect(disabled.enabled).toBe(false);
-    expect(toggledCustom(disabled, true, "\n")).toBe(
+    expect(toggledFilter(disabled, true, "\n")).toBe(
       '# rule:[Spam]\nif header :contains "X-Spam" "YES"\n{ fileinto "Junk"; }',
     );
   });
@@ -239,14 +347,14 @@ describe("reading Sieve scripts", () => {
       'if anyof (header :contains "a" "1",\n          header :contains "b" "2") { stop; }\n';
     const [custom] = filterChunks(parseScript(script));
     if (custom?.kind !== "custom") throw new Error("no custom rule");
-    const off = toggledCustom(custom, false, "\n") ?? "";
+    const off = toggledFilter(custom, false, "\n") ?? "";
     expect(off).toBe(
       'if allof (false, anyof (header :contains "a" "1",\n          header :contains "b" "2")) { stop; }',
     );
     const [disabled] = filterChunks(parseScript(off));
     if (disabled?.kind !== "custom") throw new Error("no custom rule");
     expect(disabled.enabled).toBe(false);
-    expect(toggledCustom(disabled, true, "\n")).toBe(script.trimEnd());
+    expect(toggledFilter(disabled, true, "\n")).toBe(script.trimEnd());
   });
 
   it("switches off an if with other branches as a whole, or they'd run for every mail", () => {
@@ -254,7 +362,7 @@ describe("reading Sieve scripts", () => {
       '# rule:[Boss]\nif address :is "from" "boss@x.at"\n{\n  fileinto "Boss";\n}\nelse\n{\n  fileinto "Other";\n}\n';
     const [custom] = filterChunks(parseScript(script));
     if (custom?.kind !== "custom") throw new Error("no custom rule");
-    const off = toggledCustom(custom, false, "\n") ?? "";
+    const off = toggledFilter(custom, false, "\n") ?? "";
     expect(off).toBe(
       '# rule:[Boss]\nif false\n{\nif address :is "from" "boss@x.at"\n{\n  fileinto "Boss";\n}\nelse\n{\n  fileinto "Other";\n}\n}',
     );
@@ -262,7 +370,7 @@ describe("reading Sieve scripts", () => {
     if (disabled?.kind !== "custom") throw new Error("no custom rule");
     expect(others).toEqual([]);
     expect(disabled).toMatchObject({ name: "Boss", enabled: false });
-    expect(toggledCustom(disabled, true, "\n")).toBe(script.trimEnd());
+    expect(toggledFilter(disabled, true, "\n")).toBe(script.trimEnd());
   });
 
   it("switches on again what was switched off with only its test false", () => {
@@ -273,7 +381,7 @@ describe("reading Sieve scripts", () => {
     );
     if (disabled?.kind !== "custom") throw new Error("no custom rule");
     expect(disabled.enabled).toBe(false);
-    expect(toggledCustom(disabled, true, "\n")).toBe(
+    expect(toggledFilter(disabled, true, "\n")).toBe(
       'if header :contains "subject" "a"\n{ stop; }\nelse\n{ keep; }',
     );
   });
@@ -288,7 +396,7 @@ describe("reading Sieve scripts", () => {
       const [custom] = filterChunks(parseScript(script));
       if (custom?.kind !== "custom") throw new Error("no custom rule");
       expect(custom.enabled).toBe(false);
-      expect(toggledCustom(custom, true, "\n")).toBeUndefined();
+      expect(toggledFilter(custom, true, "\n")).toBeUndefined();
     }
   });
 
@@ -396,39 +504,34 @@ describe("the automatic reply", () => {
   });
 });
 
+describe("an automatic reply counted in seconds", () => {
+  it("is written without days, since a server takes only one of them", () => {
+    const document = parseScript(
+      'require "vacation-seconds";\nvacation :seconds 1800 "Away";\n',
+    );
+    const vacation = vacationOf(document);
+    if (!vacation) throw new Error("no automatic reply");
+    const { text } = vacationText({ ...vacation, enabled: false }, [], "\n");
+    expect(text).toContain('vacation :seconds 1800 "Away";');
+    expect(text).not.toContain(":days");
+  });
+});
+
 describe("editing the list", () => {
   const document = parseScript(SCRIPT);
   const added = ruleText(rule({ name: "Anna" }), "\n");
 
   it("inserts a rule at a place, or last", () => {
-    const first = writeScript(
-      insertFilter(document, 0, {
-        kind: "rule",
-        text: added.text,
-        rule: rule(),
-      }),
-    );
+    const first = writeScript(insertFilter(document, 0, added.text));
     expect(first).toContain(
       '# rule:[Anna]\nif header :contains "from" "anna@example.org"\n{\n\taddflag "\\\\Seen";\n}\n# rule:[Newsletters]',
     );
-    const last = writeScript(
-      insertFilter(document, undefined, {
-        kind: "rule",
-        text: added.text,
-        rule: rule(),
-      }),
-    );
+    const last = writeScript(insertFilter(document, undefined, added.text));
     expect(last).toBe(`${SCRIPT}${added.text}\n`);
     const unterminated = parseScript("keep;");
-    expect(
-      writeScript(
-        insertFilter(unterminated, undefined, {
-          kind: "rule",
-          text: added.text,
-          rule: rule(),
-        }),
-      ),
-    ).toBe(`keep;\n${added.text}\n`);
+    expect(writeScript(insertFilter(unterminated, undefined, added.text))).toBe(
+      `keep;\n${added.text}\n`,
+    );
   });
 
   it("removes a rule with its line end", () => {
@@ -450,14 +553,14 @@ describe("editing the list", () => {
 
   it("adds a require when the script has none", () => {
     const empty = parseScript("");
-    const withRule = insertFilter(empty, undefined, {
-      kind: "rule",
-      text: ruleText(
+    const withRule = insertFilter(
+      empty,
+      undefined,
+      ruleText(
         rule({ actions: { ...NO_ACTIONS, moveTo: folderId("X") } }),
         "\r\n",
       ).text,
-      rule: rule(),
-    });
+    );
     expect(writeScript(withRequires(withRule, ["fileinto"]))).toBe(
       'require "fileinto";\r\nif header :contains "from" "anna@example.org"\r\n{\r\n\tfileinto "X";\r\n}\r\n',
     );
