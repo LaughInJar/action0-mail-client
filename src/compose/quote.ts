@@ -5,8 +5,10 @@
  */
 import { formatAddress } from "../core/addresses";
 import type { EmailAddress, Message } from "../core/model";
+import { scopeCss } from "../security/css";
 import { sanitizeMailHtml } from "../security/sanitize";
-import { escapeHtml, htmlToText } from "./html";
+import { escapeHtml, preformatted } from "../lib/html";
+import { htmlToText } from "./html";
 
 /** The quoted original: HTML for the mail, text for its plain version. */
 export interface Quote {
@@ -46,13 +48,14 @@ const addressList = (list: readonly EmailAddress[]) =>
 
 /**
  * The original's body as HTML for quoting: sanitized, with its `<style>`
- * blocks so the layout survives. Replies drop inline (`cid:`) images,
+ * blocks so the layout survives. They're limited to the quote, which gets
+ * a class of its own for that; otherwise `p { … }` in a newsletter would
+ * also change the reply above it. Replies drop inline (`cid:`) images,
  * because they don't carry the original's parts; forwards keep them.
  */
 function originalHtml(original: Message, keepInlineImages: boolean): string {
   const { html, text } = original.body;
-  if (html === undefined)
-    return `<div style="white-space:pre-wrap">${escapeHtml(text ?? "")}</div>`;
+  if (html === undefined) return preformatted(text ?? "");
   const doc = new DOMParser().parseFromString(
     sanitizeMailHtml(html).html,
     "text/html",
@@ -60,10 +63,19 @@ function originalHtml(original: Message, keepInlineImages: boolean): string {
   if (!keepInlineImages)
     for (const image of Array.from(doc.querySelectorAll('img[src^="cid:"]')))
       image.remove();
-  const styles = Array.from(doc.querySelectorAll("head style"))
-    .map((style) => style.outerHTML)
-    .join("");
-  return styles + doc.body.innerHTML;
+  const styles = Array.from(doc.querySelectorAll("style"));
+  if (styles.length === 0) return doc.body.innerHTML;
+  const quote = doc.createElement("div");
+  const scope = `a0-q${crypto.randomUUID().slice(0, 8)}`;
+  // With the body's classes, for styles like `body.wide`.
+  quote.className = `${scope} ${doc.body.className}`.trim();
+  for (const style of styles)
+    style.textContent = scopeCss(style.textContent, `.${scope}`);
+  quote.append(
+    ...Array.from(doc.querySelectorAll("head style")),
+    ...Array.from(doc.body.childNodes),
+  );
+  return quote.outerHTML;
 }
 
 function originalText(original: Message): string {

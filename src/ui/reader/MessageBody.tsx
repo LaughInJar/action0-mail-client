@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { textParts } from "../../core/textLinks";
 import type { AccountId } from "../../core/ids";
 import type { Message } from "../../core/model";
 import { useInlineImages } from "../../data/hooks";
@@ -14,6 +15,26 @@ import { useT } from "../../i18n/context";
 export interface MessageBodyProps {
   readonly accountId: AccountId;
   readonly message: Message;
+}
+
+/** Plain text whose web and mail addresses can be clicked. */
+function LinkedText({ text }: { readonly text: string }) {
+  const parts = useMemo(() => textParts(text), [text]);
+  return parts.map((part, index) =>
+    part.href === undefined ? (
+      part.text
+    ) : (
+      <a
+        key={index}
+        href={part.href}
+        {...(part.href.startsWith("mailto:") ? {} : { target: "_blank" })}
+        rel="noopener noreferrer"
+        className="text-blue-700 underline dark:text-blue-300"
+      >
+        {part.text}
+      </a>
+    ),
+  );
 }
 
 /**
@@ -95,7 +116,7 @@ export function MessageBody({ accountId, message }: MessageBodyProps) {
   if (message.body.text !== undefined) {
     return (
       <div className="px-4 py-4 text-sm leading-relaxed break-words whitespace-pre-wrap sm:px-6">
-        {message.body.text}
+        <LinkedText text={message.body.text} />
       </div>
     );
   }

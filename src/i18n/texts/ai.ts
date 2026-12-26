@@ -90,9 +90,18 @@ const en = {
     unreachableLocal: (service: string) =>
       `${service} didn’t answer. Is it running? A copy of action0 on a website also needs the server to allow that site (Ollama: OLLAMA_ORIGINS; LM Studio: CORS in its server settings).`,
     model: "The service doesn’t offer this model (any more). Pick another one.",
+    cutOff: (service: string) =>
+      `The answer reached ${service}’s length limit and ends early.`,
+    brokeOff: (service: string) =>
+      `The answer from ${service} broke off before it was finished.`,
+    refused: (service: string) => `${service} declined to answer this.`,
     other: (service: string, message: string) => `${service}: ${message}`,
   },
   openSettings: "Open settings",
+  textIsBack: "Your text is back as it was.",
+  smallerParts: "Select a part of it and change it piece by piece.",
+  stillWriting:
+    "The AI is still writing. Wait until it’s done, or stop it, before you send the mail.",
 
   // The note before a service's first use.
   notice: {
@@ -268,9 +277,18 @@ const de: typeof en = {
     unreachableLocal: (service: string) =>
       `${service} hat nicht geantwortet. Läuft es? Eine action0-Kopie auf einer Website braucht außerdem die Erlaubnis des Servers für diese Site (Ollama: OLLAMA_ORIGINS; LM Studio: CORS in den Server-Einstellungen).`,
     model: "Der Dienst bietet dieses Modell nicht (mehr) an. Wähl ein anderes.",
+    cutOff: (service: string) =>
+      `Die Antwort hat das Längenlimit von ${service} erreicht und endet zu früh.`,
+    brokeOff: (service: string) =>
+      `Die Antwort von ${service} ist abgebrochen, bevor sie fertig war.`,
+    refused: (service: string) => `${service} hat die Antwort abgelehnt.`,
     other: (service: string, message: string) => `${service}: ${message}`,
   },
   openSettings: "Einstellungen öffnen",
+  textIsBack: "Dein Text steht wieder da wie vorher.",
+  smallerParts: "Markier einen Teil davon und ändere ihn Stück für Stück.",
+  stillWriting:
+    "Die KI schreibt noch. Warte, bis sie fertig ist, oder stoppe sie, bevor du die Mail sendest.",
 
   notice: {
     title: (service: string) => `Mails an ${service} senden?`,

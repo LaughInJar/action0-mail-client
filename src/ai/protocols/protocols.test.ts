@@ -66,6 +66,7 @@ describe("Anthropic's Messages API", () => {
             type: "content_block_delta",
             delta: { type: "text_delta", text: "answer." },
           },
+          { type: "message_delta", delta: { stop_reason: "end_turn" } },
           { type: "message_stop" },
         ],
         { split: true },
@@ -82,7 +83,7 @@ describe("Anthropic's Messages API", () => {
     });
     expect(JSON.parse(sentRequest?.body ?? "")).toEqual({
       model: "the-model",
-      max_tokens: 4096,
+      max_tokens: 32_000,
       system: "Be brief.",
       messages: [
         { role: "user", content: "Hi" },
@@ -93,14 +94,77 @@ describe("Anthropic's Messages API", () => {
     });
   });
 
+  it("lets the model write as much as it can, up to 64,000 tokens", async () => {
+    const stop = { type: "message_stop" };
+    for (const [maxOutput, limit] of [
+      [8192, 8192],
+      [128_000, 64_000],
+    ] as const) {
+      const { fake, sent } = backend(() => sseResponse([stop]));
+      await collect(
+        createAiClient(service("anthropic"), fake).write(
+          { ...request, maxOutput },
+          new AbortController().signal,
+        ),
+      );
+      expect(JSON.parse(sent[0]?.body ?? "")).toMatchObject({
+        max_tokens: limit,
+      });
+    }
+  });
+
+  it("never passes off an answer that ends early as a whole one", async () => {
+    const text = {
+      type: "content_block_delta",
+      delta: { type: "text_delta", text: "Half" },
+    };
+    const ending = (reason: string) => [
+      text,
+      { type: "message_delta", delta: { stop_reason: reason } },
+      { type: "message_stop" },
+    ];
+    for (const [events, kind] of [
+      [ending("max_tokens"), "cutOff"],
+      [ending("model_context_window_exceeded"), "cutOff"],
+      [ending("refusal"), "refused"],
+      [[text], "brokeOff"],
+    ] as const) {
+      const { fake } = backend(() => sseResponse(events));
+      const pieces: string[] = [];
+      const error = await failure(
+        (async () => {
+          for await (const piece of createAiClient(
+            service("anthropic"),
+            fake,
+          ).write(request, new AbortController().signal))
+            pieces.push(piece);
+        })(),
+      );
+      expect(error.kind).toBe(kind);
+      expect(pieces).toEqual(["Half"]);
+    }
+  });
+
   it("lists models by their display names", async () => {
     const { fake, sent } = backend(() =>
       Response.json({
-        data: [{ id: "claude-sonnet-5-5", display_name: "Claude Sonnet 5.5" }],
+        data: [
+          {
+            id: "claude-sonnet-5-5",
+            display_name: "Claude Sonnet 5.5",
+            max_tokens: 128_000,
+          },
+          { id: "claude-old" },
+        ],
       }),
     );
     expect(await createAiClient(service("anthropic"), fake).models()).toEqual([
-      { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+      {
+        id: "claude-sonnet-5-5",
+        name: "Claude Sonnet 5.5",
+        maxOutput: 128_000,
+      },
+      { id: "claude-old", name: "claude-old" },
     ]);
     expect(sent[0]?.url).toBe("https://api.anthropic.com/v1/models?limit=1000");
   });
@@ -174,6 +238,34 @@ describe("Chat Completions", () => {
       ],
       stream: true,
     });
+  });
+
+  it("tells a finished answer from one that ends early", async () => {
+    const text = { choices: [{ delta: { content: "Half" } }] };
+    const ending = (reason: string) => ({
+      choices: [{ delta: {}, finish_reason: reason }],
+    });
+    const result = async (events: readonly unknown[]) => {
+      const { fake } = backend(() => sseResponse(events));
+      return write(createAiClient(service("openai"), fake)).catch(
+        (error: unknown) => (error as AiError).kind,
+      );
+    };
+    // Some servers send no reason, others no [DONE].
+    expect(await result([text, "[DONE]"])).toBe("Half");
+    expect(await result([text, ending("stop")])).toBe("Half");
+    expect(await result([text, ending("length"), "[DONE]"])).toBe("cutOff");
+    expect(await result([text, ending("content_filter"), "[DONE]"])).toBe(
+      "refused",
+    );
+    expect(
+      await result([
+        { choices: [{ delta: { refusal: "I can't help with that." } }] },
+        ending("stop"),
+        "[DONE]",
+      ]),
+    ).toBe("refused");
+    expect(await result([text])).toBe("brokeOff");
   });
 
   it("offers OpenAI's chat models newest first, Gemini's without the prefix, OpenRouter's by name", async () => {
@@ -358,7 +450,26 @@ describe("Responses API (ChatGPT)", () => {
     expect(
       (await failure(write(createAiClient(service("chatgpt"), brokenOff.fake))))
         .kind,
-    ).toBe("unavailable");
+    ).toBe("brokeOff");
+
+    for (const [reason, kind] of [
+      ["max_output_tokens", "cutOff"],
+      ["content_filter", "refused"],
+    ] as const) {
+      const early = backend(() =>
+        sseResponse([
+          { type: "response.output_text.delta", delta: "Half" },
+          {
+            type: "response.incomplete",
+            response: { incomplete_details: { reason } },
+          },
+        ]),
+      );
+      expect(
+        (await failure(write(createAiClient(service("chatgpt"), early.fake))))
+          .kind,
+      ).toBe(kind);
+    }
   });
 });
 

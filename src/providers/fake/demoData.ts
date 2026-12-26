@@ -1,3 +1,4 @@
+import { fileAttachments } from "../../core/attachments";
 import {
   asAttachmentId,
   asMailboxId,
@@ -344,7 +345,8 @@ function buildMessage(seed: MessageSeed, now: number): Message {
     snippet: seed.snippet,
     receivedAt: new Date(now - seed.minutesAgo * 60_000).toISOString(),
     flags: { seen: seed.seen ?? true, flagged: seed.flagged ?? false },
-    hasAttachments: attachments.some((a) => a.contentId === undefined),
+    hasAttachments:
+      fileAttachments({ body: seed.body, attachments }).length > 0,
     body: seed.body,
     attachments,
   };
@@ -374,7 +376,7 @@ const WELCOME_HTML = `<!doctype html><html><head><style>
 </body></html>`;
 
 const NEWSLETTER_HTML = `<!doctype html><html><head><style>
-  .card { max-width: 560px; margin: 0 auto; font-family: Georgia, serif; }
+  .card { max-width: 560px; min-height: 100vh; margin: 0 auto; font-family: Georgia, serif; }
   .hero { background: url(https://images.example.com/hero.jpg) center / cover; height: 160px; }
 </style></head><body>
 <div class="card">
@@ -530,7 +532,7 @@ const SPECIAL_MESSAGES: readonly MessageSeed[] = [
     minutesAgo: 60 * 52,
     mailboxIds: [M.promotions],
     body: {
-      text: "Six new tours, from easy valley walks to a two-day crossing.\n\nBook on the club website.\n\nHiking Club",
+      text: "Six new tours, from easy valley walks to a two-day crossing.\n\nBook on the club website, www.hiking-club.example/tours (closes on Sunday), or write to tours@hiking-club.example.\n\nHiking Club",
     },
     unsubscribe: {
       mail: {
@@ -615,6 +617,8 @@ const SPECIAL_MESSAGES: readonly MessageSeed[] = [
         filename: "invoice-2026-1043.pdf",
         mimeType: "application/pdf",
         size: 602,
+        // Many mail programs give every file one, shown in the text or not.
+        contentId: "invoice-1043@shop.example",
       },
     ],
   },

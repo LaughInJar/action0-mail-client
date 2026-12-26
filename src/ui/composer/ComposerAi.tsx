@@ -5,18 +5,16 @@ import { localTime, visibleText } from "../../ai/mailText";
 import { writeRequest, type WriteInput } from "../../ai/prompts";
 import type { EmailAddress } from "../../core/model";
 import { useT } from "../../i18n/context";
-import { useRouter } from "../../state/context";
 import type { ComposerSession } from "../../state/uiStore";
 import { Icon } from "../common/Icon";
 import { IconButton } from "../common/IconButton";
 import { ChatGptNote } from "../ai/AiPanel";
 import { AiPicker } from "../ai/AiPicker";
-import { openAiSettings } from "../ai/aiSettingsLink";
+import { AiProblem } from "../ai/AiProblem";
 import {
-  aiErrorText,
   aiLanguage,
   askAi,
-  needsSettings,
+  isCutOff,
   useAiChoice,
   useAiNotice,
 } from "../ai/useAi";
@@ -36,6 +34,11 @@ export interface ComposerAiProps {
   /** Bumped to put the cursor into the field again (Ctrl/⌘+J). */
   readonly focusSignal: number;
   readonly onClose: () => void;
+  /**
+   * What the AI is writing right now; null once it's done. Told before the
+   * editor changes: until a rewrite is done, the draft is still the old text.
+   */
+  readonly onWriting: (mode: WriteTarget["mode"] | null) => void;
 }
 
 type QuickChange = "shorter" | "formal" | "friendly" | "fix";
@@ -54,18 +57,20 @@ export function ComposerAi({
   from,
   focusSignal,
   onClose,
+  onWriting,
 }: ComposerAiProps) {
   const t = useT();
   const a = t.ai;
   const ai = useAiServices();
-  const router = useRouter();
   const choice = useAiChoice("composer");
   const notice = useAiNotice();
-  const { service, model } = choice;
+  const { service, model, problem, reload } = choice;
   const [instruction, setInstruction] = useState("");
   const [target, setTarget] = useState<WriteTarget["mode"]>("write");
   const [status, setStatus] = useState<"idle" | "writing" | "done">("idle");
   const [error, setError] = useState<unknown>();
+  /** The failed rewrite was taken back. */
+  const [textIsBack, setTextIsBack] = useState(false);
   const [lastInstruction, setLastInstruction] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const running = useRef<AbortController | null>(null);
@@ -117,7 +122,14 @@ export function ComposerAi({
 
   const write = async (asked: string) => {
     if (!editor || !service || !model || running.current) return;
-    if (!(await notice(service))) return;
+    // Running from here on: a second click during the note starts nothing.
+    const controller = new AbortController();
+    const stopped = () => controller.signal.aborted;
+    running.current = controller;
+    if (!(await notice(service)) || stopped()) {
+      running.current = null;
+      return;
+    }
     const where = writeTarget(editor);
     const kind =
       session.kind === "reply" || session.kind === "reply-all"
@@ -141,18 +153,19 @@ export function ComposerAi({
       language: aiLanguage(t.locale),
       now: localTime(new Date()),
     };
-    const controller = new AbortController();
-    running.current = controller;
     setError(undefined);
+    setTextIsBack(false);
     setStatus("writing");
     setLastInstruction(asked);
+    onWriting(where.mode);
     const writing = startWriting(editor, where);
     let text = "";
+    let failed = false;
     try {
       text = await askAi(
         ai,
         service,
-        writeRequest(input, model.id),
+        writeRequest(input, model),
         controller.signal,
         (sofar) => {
           text = sofar;
@@ -160,12 +173,22 @@ export function ComposerAi({
         },
       );
     } catch (failure) {
-      if (!controller.signal.aborted) setError(failure);
+      if (!stopped()) {
+        failed = true;
+        setError(failure);
+      }
     } finally {
       running.current = null;
+      onWriting(null);
     }
-    // Stopped: what was written so far stays (and can be undone).
-    if (text.trim()) {
+    // Closed or minimized meanwhile: the draft kept what it had.
+    if (editor.isDestroyed) return;
+    // A rewrite that failed or ends early would lose the rest of the text:
+    // the old one comes back. Stopped, or a new text: what was written so
+    // far stays (and can be undone).
+    const giveBack = failed && where.mode !== "write";
+    if (giveBack && text.trim()) setTextIsBack(true);
+    if (text.trim() && !giveBack) {
       writing.finish(text);
       setStatus("done");
     } else {
@@ -245,7 +268,7 @@ export function ComposerAi({
         ) : (
           <button
             type="submit"
-            disabled={!service || (target !== "write" && !instruction.trim())}
+            disabled={!model || (target !== "write" && !instruction.trim())}
             className="rounded-md bg-violet-600 px-3 py-1 text-sm font-medium text-white hover:bg-violet-700 disabled:opacity-50 pointer-coarse:min-h-11"
           >
             {target === "write" ? a.write : a.rewrite}
@@ -314,20 +337,33 @@ export function ComposerAi({
         {service?.kind === "chatgpt" && <ChatGptNote />}
       </div>
       {error !== undefined && service && (
-        <p role="alert" className="text-sm text-red-700 dark:text-red-400">
-          {aiErrorText(error, service, t)}{" "}
-          {needsSettings(error) && (
-            <button
-              type="button"
-              onClick={() => {
-                openAiSettings(router);
-              }}
-              className="font-medium underline"
-            >
-              {a.openSettings}
-            </button>
-          )}
-        </p>
+        <AiProblem
+          error={error}
+          service={service}
+          {...(textIsBack
+            ? {
+                after: isCutOff(error)
+                  ? `${a.textIsBack} ${a.smallerParts}`
+                  : a.textIsBack,
+              }
+            : {})}
+        />
+      )}
+      {problem !== undefined && service && (
+        <div className="flex flex-wrap items-center gap-x-2">
+          <AiProblem
+            error={problem}
+            service={service}
+            before={a.couldntLoadModels}
+          />
+          <button
+            type="button"
+            onClick={reload}
+            className="rounded-md px-2 py-0.5 text-xs font-medium text-violet-700 hover:bg-violet-100 dark:text-violet-300 dark:hover:bg-violet-900/40 pointer-coarse:min-h-11"
+          >
+            {a.tryAgain}
+          </button>
+        </div>
       )}
     </div>
   );

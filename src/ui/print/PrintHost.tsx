@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { fileAttachments } from "../../core/attachments";
 import type { AccountId, MessageId } from "../../core/ids";
 import type { Message } from "../../core/model";
 import { useInlineImages, useMessage } from "../../data/hooks";
@@ -141,9 +142,7 @@ function PrintedMessage({
   }, [loaded, messageId, onReady]);
 
   if (!message) return null;
-  const files = message.attachments.filter(
-    (attachment) => attachment.contentId === undefined,
-  );
+  const files = fileAttachments(message);
   return (
     <article className="mb-6 break-inside-auto border-t border-zinc-300 pt-3 first-of-type:border-t-0 first-of-type:pt-0">
       <dl className="mb-3 grid break-inside-avoid grid-cols-[auto_1fr] gap-x-3 text-sm">

@@ -123,7 +123,11 @@ function LabelDialog({ dialog, mailboxes, editing }: LabelDialogProps) {
       setError(l.nameMissing);
       return;
     }
-    if (trimmed.includes("/")) {
+    // Labels nest with "/". One that has it already keeps it, and Outlook's
+    // categories don't nest.
+    const category =
+      kind === "label" && capabilities?.mailboxKinds.includes("folder");
+    if (trimmed.includes("/") && trimmed !== editing?.name && !category) {
       setError(l.noSlash);
       return;
     }
@@ -142,10 +146,7 @@ function LabelDialog({ dialog, mailboxes, editing }: LabelDialogProps) {
             ...(parentId === "" ? {} : { parentId }),
             ...(color ? { color } : {}),
             ...(shown ? {} : { hidden: true }),
-            ...(kind === "label" &&
-            capabilities?.mailboxKinds.includes("folder")
-              ? { kind }
-              : {}),
+            ...(category ? { kind } : {}),
           },
           { undoable: true },
         )

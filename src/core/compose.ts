@@ -2,6 +2,7 @@
  * Outgoing mail: what a draft contains, and the provider-agnostic rules for
  * replies and forwards (recipients, subjects, threading headers).
  */
+import { showsPart } from "./attachments";
 import type { AttachmentId, DraftId, MessageId, ThreadId } from "./ids";
 import type { AttachmentInfo, EmailAddress, Message, Sender } from "./model";
 import type { Schedule } from "./schedule";
@@ -48,14 +49,6 @@ export function attachmentOf(
     ...(part.contentId === undefined ? {} : { contentId: part.contentId }),
     source: { messageId, attachmentId: part.id },
   };
-}
-
-/** Whether `html` shows the part with this content ID (`cid:<contentId>`, maybe percent-encoded). */
-export function showsPart(html: string, contentId: string): boolean {
-  return (
-    html.includes(`cid:${contentId}`) ||
-    html.includes(`cid:${encodeURIComponent(contentId)}`)
-  );
 }
 
 /**

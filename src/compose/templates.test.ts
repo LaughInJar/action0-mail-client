@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { asAccountId } from "../core/ids";
 import {
+  fillSubject,
   fillTemplate,
   recipientNames,
   templateSearchText,
   templatesFor,
+  withTemplateBack,
   type MailTemplate,
 } from "./templates";
 
@@ -24,6 +26,50 @@ describe("fillTemplate", () => {
     expect(
       fillTemplate("Hi {first name}, {other}", { first: "", full: "" }),
     ).toBe("Hi , {other}");
+  });
+});
+
+describe("fillSubject", () => {
+  it("fills plain text: nothing is escaped, no space is left over", () => {
+    const names = { first: "Anna", full: "Anna & Bob" };
+    expect(fillSubject("{Vorname}: offer for {name}", names)).toBe(
+      "Anna: offer for Anna & Bob",
+    );
+    expect(fillSubject("Hello {first  name}", { first: "", full: "" })).toBe(
+      "Hello",
+    );
+  });
+});
+
+describe("withTemplateBack", () => {
+  const template = (id: string): MailTemplate => ({
+    id,
+    name: id,
+    subject: "",
+    html: "",
+  });
+  const [a, b, c, d] = [
+    template("a"),
+    template("b"),
+    template("c"),
+    template("d"),
+  ];
+  const ids = (list: readonly MailTemplate[]) => list.map(({ id }) => id);
+
+  it("puts a deleted template back at its place, and keeps later changes", () => {
+    const before = [a, b, c];
+    expect(ids(withTemplateBack([a, c], before, b))).toEqual(["a", "b", "c"]);
+    expect(ids(withTemplateBack([b, c], before, a))).toEqual(["a", "b", "c"]);
+    // Moved, added and deleted meanwhile.
+    const renamed = { ...a, name: "New name" };
+    expect(withTemplateBack([c, renamed, d], before, b)).toEqual([
+      c,
+      renamed,
+      b,
+      d,
+    ]);
+    expect(ids(withTemplateBack([d], before, c))).toEqual(["c", "d"]);
+    expect(ids(withTemplateBack(before, before, b))).toEqual(["a", "b", "c"]);
   });
 });
 

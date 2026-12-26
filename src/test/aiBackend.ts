@@ -19,6 +19,12 @@ export interface AskedMessages {
 export interface FakeAiOptions {
   /** The answer to a request (default: "An answer from the AI."). */
   readonly answer?: (asked: AskedMessages) => string;
+  /** Why the answer ends (default: "end_turn"). */
+  readonly stopReason?: (asked: AskedMessages) => string;
+  /** Whether listing the models fails, asked each time. */
+  readonly failModels?: () => boolean;
+  /** Holds an answer back (after its first word) until the promise settles. */
+  readonly hold?: () => Promise<void> | undefined;
   /** An error status (and Anthropic's error type) for every request. */
   readonly failure?: { readonly status: number; readonly type: string };
   /** Services that already have a key. */
@@ -50,6 +56,8 @@ export function fakeAiBackend(options: FakeAiOptions = {}) {
           { status: failure.status },
         ),
       );
+    if (request.url.includes("/models") && options.failModels?.())
+      return Promise.reject(new TypeError("Failed to fetch"));
     if (request.url.includes("/models"))
       return Promise.resolve(
         Response.json({
@@ -73,13 +81,22 @@ export function fakeAiBackend(options: FakeAiOptions = {}) {
     asked.push(question);
     const words = answer(question).split(/(?<=\s)/);
     return Promise.resolve(
-      sseResponse([
-        ...words.map((text) => ({
-          type: "content_block_delta",
-          delta: { type: "text_delta", text },
-        })),
-        { type: "message_stop" },
-      ]),
+      sseResponse(
+        [
+          ...words.map((text) => ({
+            type: "content_block_delta",
+            delta: { type: "text_delta", text },
+          })),
+          {
+            type: "message_delta",
+            delta: {
+              stop_reason: options.stopReason?.(question) ?? "end_turn",
+            },
+          },
+          { type: "message_stop" },
+        ],
+        { hold: options.hold?.() },
+      ),
     );
   };
 

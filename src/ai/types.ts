@@ -37,6 +37,8 @@ export interface AiModel {
   readonly id: string;
   /** What the picker shows. */
   readonly name: string;
+  /** How many tokens an answer may have at most, if the service says so. */
+  readonly maxOutput?: number;
 }
 
 /** A service and one of its models. */
@@ -59,6 +61,8 @@ export interface AiRequest {
   /** What it's for (the demo answers by it; services never see it). */
   readonly task: AiTask;
   readonly model: string;
+  /** The model's {@link AiModel.maxOutput}, if known. */
+  readonly maxOutput?: number;
   /** The system text: the task and its rules. */
   readonly instructions: string;
   /** The conversation so far, ending with the user's turn. */
@@ -69,7 +73,11 @@ export interface AiRequest {
 export interface AiClient {
   /** The models it offers (the service's own list). */
   readonly models: (signal?: AbortSignal) => Promise<readonly AiModel[]>;
-  /** The answer's text, piece by piece as it's written. Throws {@link AiError}. */
+  /**
+   * The answer's text, piece by piece as it's written. Throws
+   * {@link AiError}, also after some of the text: an answer that ends early
+   * (`cutOff`, `brokeOff`, `refused`) never looks like a whole one.
+   */
   readonly write: (
     request: AiRequest,
     signal: AbortSignal,
@@ -89,6 +97,9 @@ export interface AiClient {
  * - `unreachable`: no answer at all (offline, a local server not running,
  *   or the browser blocked it).
  * - `model`: the model doesn't exist (any more).
+ * - `cutOff`: the answer reached the length limit and ends early.
+ * - `brokeOff`: the connection ended in the middle of the answer.
+ * - `refused`: the service declined to answer (its safety rules).
  * - `other`: anything else; the message is the service's own.
  */
 export type AiErrorKind =
@@ -101,6 +112,9 @@ export type AiErrorKind =
   | "unavailable"
   | "unreachable"
   | "model"
+  | "cutOff"
+  | "brokeOff"
+  | "refused"
   | "other";
 
 /** A failed AI request. `message` is the service's own text, if it gave one. */

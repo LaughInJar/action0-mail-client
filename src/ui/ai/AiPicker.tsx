@@ -1,5 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { useAiServices } from "../../ai/context";
 import type { AiChoice, AiServiceConfig } from "../../ai/types";
 import { useT } from "../../i18n/context";
@@ -24,11 +24,12 @@ export function AiPicker({ choice }: { readonly choice: AiChoiceState }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
+  const root = useRef<HTMLDivElement>(null);
   const { service, model } = choice;
   if (!service) return null;
   const label = `${serviceLabel(service, t)} · ${model?.name ?? "…"}`;
   return (
-    <div className="relative min-w-0">
+    <div ref={root} className="relative min-w-0">
       <button
         ref={button}
         type="button"
@@ -46,6 +47,7 @@ export function AiPicker({ choice }: { readonly choice: AiChoiceState }) {
       {open && (
         <PickerList
           choice={choice}
+          within={root}
           onClose={() => {
             setOpen(false);
             button.current?.focus();
@@ -58,9 +60,12 @@ export function AiPicker({ choice }: { readonly choice: AiChoiceState }) {
 
 function PickerList({
   choice,
+  within,
   onClose,
 }: {
   readonly choice: AiChoiceState;
+  /** The picker with its button: clicks in there aren't outside. */
+  readonly within: RefObject<HTMLElement | null>;
   readonly onClose: () => void;
 }) {
   const t = useT();
@@ -71,7 +76,6 @@ function PickerList({
   const [filter, setFilter] = useState("");
   const [active, setActive] = useState(0);
   const listId = useId();
-  const root = useRef<HTMLDivElement>(null);
   const results = useQueries({
     queries: services.map((service) => ({
       queryKey: aiModelsKey(service),
@@ -82,16 +86,16 @@ function PickerList({
     })),
   });
 
-  // A click outside closes it.
+  // A click outside closes it (the button does by itself).
   useEffect(() => {
     const onPointer = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) onClose();
+      if (!within.current?.contains(event.target as Node)) onClose();
     };
     document.addEventListener("pointerdown", onPointer);
     return () => {
       document.removeEventListener("pointerdown", onPointer);
     };
-  }, [onClose]);
+  }, [onClose, within]);
 
   const byId = new Map(services.map((service) => [service.id, service]));
   const nameOf = (service: AiServiceConfig, modelId: string) =>
@@ -145,10 +149,7 @@ function PickerList({
   const optionId = (index: number) => `${listId}-${String(index)}`;
 
   return (
-    <div
-      ref={root}
-      className="absolute top-full left-0 z-30 mt-1 flex max-h-80 w-72 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg border border-zinc-200 bg-white text-sm shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
-    >
+    <div className="absolute top-full left-0 z-30 mt-1 flex max-h-80 w-72 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg border border-zinc-200 bg-white text-sm shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
       <input
         // eslint-disable-next-line jsx-a11y/no-autofocus -- the list opens to filter it
         autoFocus

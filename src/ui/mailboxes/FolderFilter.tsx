@@ -113,7 +113,7 @@ export function FolderFilter() {
             setText("");
             inputRef.current?.focus();
           }}
-          className="absolute top-1/2 right-3 grid size-7 -translate-y-1/2 place-items-center rounded text-zinc-500 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 pointer-coarse:size-10"
+          className="absolute top-1/2 right-3 grid size-7 -translate-y-1/2 place-items-center rounded text-zinc-500 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 pointer-coarse:right-2 pointer-coarse:size-11"
         >
           <Icon name="x" className="size-3.5" />
         </button>

@@ -1,6 +1,7 @@
 import { asAttachmentId } from "../../core/ids";
 import type { AttachmentInfo, MessageBody } from "../../core/model";
 import { decodeBase64Url } from "../../lib/base64url";
+import { preformatted } from "../../lib/html";
 import type { GmailHeader, GmailMessagePart } from "./types";
 
 /** Body and attachments extracted from a Gmail MIME tree. */
@@ -23,6 +24,8 @@ export function getHeader(
  * - In `multipart/alternative`, the richest variant wins (HTML over text).
  * - Parts with a filename, `Content-Disposition: attachment`, or a
  *   `Content-ID` on non-text content become attachments.
+ * - Everywhere else the text parts belong together, in order: text after an
+ *   attachment, or a mailing list's footer.
  * - Text is decoded with the charset declared on its part.
  */
 export function parsePayload(
@@ -48,9 +51,10 @@ function walk(
       const text = bodies.findLast((b) => b.text !== undefined)?.text;
       return withOptional(html, text);
     }
-    const html = bodies.find((b) => b.html !== undefined)?.html;
-    const text = bodies.find((b) => b.text !== undefined)?.text;
-    return withOptional(html, text);
+    // The root part and what it shows (RFC 2387); other text isn't body text.
+    if (mimeType === "multipart/related")
+      return bodies.find((b) => !isEmpty(b)) ?? {};
+    return joined(bodies.filter((b) => !isEmpty(b)));
   }
 
   if (isAttachment(part, mimeType)) {
@@ -61,6 +65,25 @@ function walk(
   if (mimeType === "text/plain" || mimeType === "")
     return { text: decodePartText(part) };
   return {};
+}
+
+const isEmpty = ({ html, text }: MessageBody) => !html?.trim() && !text?.trim();
+
+/** Text parts that follow each other, as one body. */
+function joined(bodies: readonly MessageBody[]): MessageBody {
+  const [first] = bodies;
+  if (!first || bodies.length === 1) return first ?? {};
+  const texts = bodies.flatMap(({ text }) =>
+    text === undefined ? [] : [text],
+  );
+  // The plain version only if it's complete; else it's made from the HTML.
+  const text = texts.length === bodies.length ? texts.join("\n") : undefined;
+  if (bodies.every(({ html }) => html === undefined))
+    return withOptional(undefined, text);
+  return withOptional(
+    bodies.map((body) => body.html ?? preformatted(body.text ?? "")).join("\n"),
+    text,
+  );
 }
 
 function isAttachment(part: GmailMessagePart, mimeType: string): boolean {

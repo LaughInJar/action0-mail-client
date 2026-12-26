@@ -6,7 +6,9 @@ import { serviceBaseUrl } from "../kinds";
 import { sseEvents } from "../sse";
 import type { AiKind, AiModel } from "../types";
 import {
+  brokeOff,
   call,
+  endedEarly,
   isRecord,
   json,
   parseEvent,
@@ -86,17 +88,32 @@ export const chatProtocol: Protocol = {
       },
       signal,
     );
+    let reason: unknown;
+    let refused = false;
+    let done = false;
     for await (const event of sseEvents(streamOf(response))) {
-      if (event.data === "[DONE]") return;
+      if (event.data === "[DONE]") {
+        done = true;
+        break;
+      }
       const data = parseEvent(event.data);
       if (!isRecord(data)) continue;
       if (data.error !== undefined) throw streamError(data);
       const choice: unknown = Array.isArray(data.choices)
         ? data.choices[0]
         : undefined;
-      const delta = isRecord(choice) ? choice.delta : undefined;
-      if (isRecord(delta) && typeof delta.content === "string" && delta.content)
+      if (!isRecord(choice)) continue;
+      reason = choice.finish_reason ?? reason;
+      const { delta } = choice;
+      if (!isRecord(delta)) continue;
+      if (typeof delta.refusal === "string" && delta.refusal) refused = true;
+      if (typeof delta.content === "string" && delta.content)
         yield delta.content;
     }
+    if (reason === "length") throw endedEarly("cutOff");
+    if (refused || reason === "content_filter") throw endedEarly("refused");
+    // Some servers leave out [DONE], others the reason; one of them comes.
+    if (reason === "error" || (!done && typeof reason !== "string"))
+      throw brokeOff();
   },
 };

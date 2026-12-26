@@ -172,7 +172,15 @@ export function useComposerEffects(
       state.key = null;
       return;
     }
-    if (!fullScreen) return;
+    if (!fullScreen) {
+      // It's docked now (a wider window), so Back is for the page again.
+      const own = state.key === key;
+      state.key = null;
+      if (current.compose === undefined) return;
+      if (own && router.canGoBack()) router.back();
+      else router.navigate(withoutCompose(current), { replace: true });
+      return;
+    }
     const value = draftId ?? "new";
     // The draft's account, when it isn't the one in context (a reload resumes it there).
     const composing = {

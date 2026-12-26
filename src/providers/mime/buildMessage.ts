@@ -162,18 +162,42 @@ function textPart(type: string, text: string): Part {
 }
 
 function filePart(part: MimeAttachment): Part {
+  // A mail in a mail must not be encoded (RFC 2046, 5.2.1); mail programs
+  // would show it as empty. One that can't go as it is becomes a file.
+  const isMail = /^message\/rfc822$/i.test(part.mimeType);
+  const mail = isMail ? sevenBit(part.content) : undefined;
+  const type =
+    isMail && mail === undefined ? "application/octet-stream" : part.mimeType;
+  const filename =
+    isMail && !/\.eml$/i.test(part.filename)
+      ? `${part.filename}.eml`
+      : part.filename;
   const disposition = part.contentId === undefined ? "attachment" : "inline";
   return {
     headers: [
-      `Content-Type: ${part.mimeType}; ${fileParameter("name", part.filename, false)}`,
-      `Content-Disposition: ${disposition}; ${fileParameter("filename", part.filename, true)}`,
-      "Content-Transfer-Encoding: base64",
+      `Content-Type: ${type}; ${fileParameter("name", filename, false)}`,
+      `Content-Disposition: ${disposition}; ${fileParameter("filename", filename, true)}`,
+      `Content-Transfer-Encoding: ${mail === undefined ? "base64" : "7bit"}`,
       ...(part.contentId === undefined
         ? []
         : [`Content-ID: <${part.contentId}>`]),
     ],
-    body: wrap(encodeBase64(part.content)),
+    body: mail ?? wrap(encodeBase64(part.content)),
   };
+}
+
+/** The longest line a mail may have (RFC 5322, without its CRLF). */
+const MAX_RAW_LINE = 998;
+
+/** A mail that can be sent as it is: ASCII, no line too long. */
+function sevenBit(content: Uint8Array): string | undefined {
+  if (content.some((byte) => byte === 0 || byte > 127)) return undefined;
+  const lines = new TextDecoder().decode(content).split(/\r?\n/);
+  return lines.every(
+    (line) => line.length <= MAX_RAW_LINE && !line.includes("\r"),
+  )
+    ? lines.join(CRLF)
+    : undefined;
 }
 
 /**

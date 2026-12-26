@@ -1,7 +1,8 @@
 import { useState } from "react";
+import { fileAttachments } from "../../core/attachments";
 import type { AccountId } from "../../core/ids";
 import type { AttachmentInfo, Message } from "../../core/model";
-import { referencedInlineImages, useFetchAttachment } from "../../data/hooks";
+import { useFetchAttachment } from "../../data/hooks";
 import { useUiStore } from "../../state/context";
 import { errorMessage } from "../common/errorMessage";
 import { attachmentKind } from "../common/files";
@@ -36,12 +37,7 @@ export function AttachmentList({
   const platform = usePlatform();
   const store = useUiStore();
   const [viewing, setViewing] = useState<number | null>(null);
-  const inline = new Set(
-    referencedInlineImages(message).map((attachment) => attachment.id),
-  );
-  const attachments = message.attachments.filter(
-    (attachment) => !inline.has(attachment.id),
-  );
+  const attachments = fileAttachments(message);
   const images = attachments.filter((a) => attachmentKind(a) === "image");
   if (attachments.length === 0) return null;
 

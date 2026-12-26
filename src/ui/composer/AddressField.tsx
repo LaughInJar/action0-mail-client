@@ -208,7 +208,7 @@ export function AddressField({
             <span
               key={`${address.address}-${String(index)}`}
               title={valid ? formatAddress(address) : t.composer.notAnAddress}
-              className={`flex max-w-full items-center gap-0.5 rounded-full py-0.5 pr-0.5 pl-2.5 text-sm ${
+              className={`flex max-w-full items-center gap-0.5 rounded-full py-0.5 pr-0.5 pl-2.5 text-sm pointer-coarse:py-0 ${
                 valid
                   ? "bg-zinc-100 text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200"
                   : "bg-red-100 text-red-800 ring-1 ring-red-400 dark:bg-red-950 dark:text-red-200"
@@ -224,7 +224,7 @@ export function AddressField({
                 onClick={() => {
                   remove(index);
                 }}
-                className="grid size-5 shrink-0 place-items-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 pointer-coarse:size-8"
+                className="grid size-5 shrink-0 place-items-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 pointer-coarse:size-11"
               >
                 <Icon name="x" className="size-3" />
               </button>

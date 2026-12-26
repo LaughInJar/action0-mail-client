@@ -79,6 +79,10 @@ export interface AiChoiceState {
   readonly service: AiServiceConfig | undefined;
   /** Unknown until the service's models are loaded, if none was chosen yet. */
   readonly model: AiModel | undefined;
+  /** Why the models couldn't be loaded; only while no model is known. */
+  readonly problem: unknown;
+  /** Loads the models again. */
+  readonly reload: () => void;
   readonly choose: (choice: AiChoice) => void;
 }
 
@@ -93,7 +97,7 @@ export function useAiChoice(place: AiPlace): AiChoiceState {
   const service =
     services.find((candidate) => candidate.id === saved?.service) ??
     services[0];
-  const { data: models } = useAiModels(service);
+  const { data: models, error, isFetching, refetch } = useAiModels(service);
   const savedModel =
     saved && saved.service === service?.id ? saved.model : undefined;
   const modelId =
@@ -126,7 +130,12 @@ export function useAiChoice(place: AiPlace): AiChoiceState {
     },
     [store, place],
   );
-  return useMemo(() => ({ service, model, choose }), [service, model, choose]);
+  const problem = model || isFetching ? undefined : (error ?? undefined);
+  const reload = useCallback(() => void refetch(), [refetch]);
+  return useMemo(
+    () => ({ service, model, problem, reload, choose }),
+    [service, model, problem, reload, choose],
+  );
 }
 
 /**
@@ -188,9 +197,20 @@ export function aiErrorText(
         : e.unreachable(label);
     case "model":
       return e.model;
+    case "cutOff":
+      return e.cutOff(label);
+    case "brokeOff":
+      return e.brokeOff(label);
+    case "refused":
+      return e.refused(label);
     case "other":
       return e.other(label, error.message);
   }
+}
+
+/** The answer is there, but ends early: too long for the service. */
+export function isCutOff(error: unknown): boolean {
+  return error instanceof AiError && error.kind === "cutOff";
 }
 
 /** The error is fixed in Settings (a key, a sign-in), not by trying again. */

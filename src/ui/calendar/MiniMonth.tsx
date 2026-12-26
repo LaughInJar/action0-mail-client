@@ -97,7 +97,7 @@ export function MiniMonth({
         tabIndex={-1}
         aria-label={t.calendar.chooseDate}
         onKeyDown={onKeyDown}
-        className="grid grid-cols-7 text-center text-xs"
+        className="grid grid-cols-7 text-center text-xs pointer-coarse:-mx-2"
       >
         <div role="row" className="contents">
           {days.slice(0, 7).map((day) => (
@@ -130,7 +130,7 @@ export function MiniMonth({
                       setFocus(day);
                       onChoose(day);
                     }}
-                    className={`mx-auto grid size-7 place-items-center rounded-full hover:bg-zinc-200 aria-[current=date]:font-bold aria-[current=date]:text-blue-700 dark:hover:bg-zinc-800 dark:aria-[current=date]:text-blue-300 pointer-coarse:size-10 ${
+                    className={`mx-auto grid size-7 place-items-center rounded-full hover:bg-zinc-200 aria-[current=date]:font-bold aria-[current=date]:text-blue-700 dark:hover:bg-zinc-800 dark:aria-[current=date]:text-blue-300 pointer-coarse:h-11 pointer-coarse:w-full pointer-coarse:max-w-11 ${
                       isSelected
                         ? "bg-blue-100 text-blue-900 dark:bg-blue-500/30 dark:text-blue-100"
                         : day.getMonth() === shown.getMonth()

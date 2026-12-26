@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAccounts } from "../../accounts/context";
-import type { MailTemplate } from "../../compose/templates";
+import { withTemplateBack, type MailTemplate } from "../../compose/templates";
 import { asAccountId } from "../../core/ids";
 import { useT } from "../../i18n/context";
 import {
@@ -121,7 +121,13 @@ export function TemplateSettings() {
       message: p.deleted(template.name),
       tone: "info",
       revert: () => {
-        set(before);
+        set(
+          withTemplateBack(
+            store.getState().settings.templates,
+            before,
+            template,
+          ),
+        );
       },
     });
   };
@@ -353,6 +359,7 @@ function TemplateEditor({
             <span className="text-sm font-medium">{p.text}</span>
             <div className="flex min-h-48 flex-1 flex-col overflow-hidden rounded-md border border-zinc-300 dark:border-zinc-700">
               <RichTextEditor
+                tables
                 id={`${id}-text`}
                 label={p.text}
                 initialHtml={html}

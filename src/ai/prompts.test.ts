@@ -15,7 +15,7 @@ describe("readerRequest", () => {
       mail,
       [],
       null,
-      "m",
+      { id: "m", name: "M" },
       "German",
       "Mon 2026-10-26 17:40 (UTC+01:00)",
     );
@@ -38,7 +38,7 @@ describe("readerRequest", () => {
       { ...mail, total: 5, included: 3 },
       [{ question: null, answer: "A summary." }],
       "When is the deadline?",
-      "m",
+      { id: "m", name: "M" },
       "English",
       "now",
     );
@@ -73,7 +73,7 @@ describe("writeRequest", () => {
   };
 
   it("writes a reply in the mail's language, closing without a name before a signature", () => {
-    const request = writeRequest(input, "m");
+    const request = writeRequest(input, { id: "m", name: "M" });
     expect(request.task).toBe("write");
     expect(request.instructions).toContain("Simon <simon@example.com>");
     expect(request.instructions).toContain("but no name");
@@ -100,7 +100,7 @@ describe("writeRequest", () => {
         kind: "new",
         hasSignature: false,
       },
-      "m",
+      { id: "m", name: "M" },
     );
     expect(request.instructions).toContain("sender's first name");
     expect(request.instructions).toContain("if that's unclear, in German");
@@ -116,7 +116,7 @@ describe("writeRequest", () => {
         draft: "Hi Anna,\n\nA long sentence here.\n\nBest",
         selection: "A long sentence here.",
       },
-      "m",
+      { id: "m", name: "M" },
     );
     expect(request.task).toBe("rewrite");
     expect(request.instructions).toContain("Rewrite only the part");

@@ -198,7 +198,10 @@ export interface AttachmentInfo {
   readonly mimeType: string;
   /** Size in bytes. */
   readonly size: number;
-  /** Set for parts that the HTML body references as `cid:<contentId>`. */
+  /**
+   * The part's `Content-ID`. Many mail programs give one to every file:
+   * whether the text shows it as a picture says `core/attachments.ts`.
+   */
   readonly contentId?: string;
 }
 

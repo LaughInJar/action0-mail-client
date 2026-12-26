@@ -49,6 +49,7 @@ import type {
   SenderSettings,
   CalendarMail,
 } from "../../core/provider";
+import { escapeHtml } from "../../lib/html";
 import {
   buildMessage,
   newMessageId,
@@ -944,11 +945,4 @@ function toPage<T, U>(page: ImapPage<T>, toItem: (item: T) => U): Page<U> {
       : { nextCursor: asCursor(page.nextCursor) }),
     ...(page.perFolder === undefined ? {} : { perFolder: page.perFolder }),
   };
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
 }

@@ -266,8 +266,9 @@ Gmail only lists newest first. For **oldest first**, `#listOldest` lists every m
 
 `getMessage` and `getThread` fetch `format=full` and map it with `toMessage` (`src/providers/gmail/mappers.ts`). `parsePayload` (`src/providers/gmail/mime.ts`) walks the MIME tree:
 
-- In `multipart/alternative`, the richest variant wins (HTML over text).
-- Parts with a filename or `Content-Disposition: attachment`, and non-text leaves with a `Content-ID`, an attachment id or an image, application or message type, become attachments; inline ones keep their `contentId`.
+- In `multipart/alternative`, the richest variant wins (HTML over text); in `multipart/related`, the first part is the body.
+- Otherwise text parts belong together, in their order (text after an attachment, a mailing list's footer). If one of them is HTML, plain ones are escaped into it, and `text` is only set if every part has a plain version.
+- Parts with a filename or `Content-Disposition: attachment`, and non-text leaves with a `Content-ID`, an attachment id or an image, application or message type, become attachments and keep their `contentId`; which of them the text shows says `src/core/attachments.ts`.
 - Text is decoded with the charset of its part; RFC 2047 encoded words in headers are decoded as a safety net.
 - Gmail moves large text bodies (and calendar parts) out of the message; `#hydrateLargeTextParts` fetches them back in.
 - Small parts that Gmail inlined have no attachment id; they get `part:<partId>`, which `getAttachment` resolves from the full message.
@@ -299,7 +300,7 @@ Creating a label isn't repeated after a network error (`retry: false`): the firs
 
 ### Drafts and sending
 
-Outgoing mail is a raw MIME message built by `buildMessage` (`src/providers/mime/buildMessage.ts`): 7-bit clean with CRLF line endings, `multipart/alternative` (text and HTML, quoted-printable UTF-8), wrapped in `multipart/related` for inline images and `multipart/mixed` for files; headers use RFC 2047 encoded words and file names RFC 2231. Without a From header Gmail uses the account's default address. Attachments that are parts of other messages are downloaded first (`#bytesOf`).
+Outgoing mail is a raw MIME message built by `buildMessage` (`src/providers/mime/buildMessage.ts`): 7-bit clean with CRLF line endings, `multipart/alternative` (text and HTML, quoted-printable UTF-8), wrapped in `multipart/related` for inline images and `multipart/mixed` for files; an attached mail (`message/rfc822`) goes as it is, since it must not be encoded, or as an `.eml` file if it isn't plain ASCII with short lines; headers use RFC 2047 encoded words and file names RFC 2231. Without a From header Gmail uses the account's default address. Attachments that are parts of other messages are downloaded first (`#bytesOf`).
 
 - `saveDraft` creates a draft with `POST drafts` (not retried: a lost answer would leave a duplicate) or replaces one with `PUT drafts/{id}` (retried). The `threadId` from `DraftInput.threading` files a reply into its conversation. Each save gives the draft's message a new id.
 - `sendDraft` uploads the final content and sends it in one request (`POST drafts/send`, not retried).

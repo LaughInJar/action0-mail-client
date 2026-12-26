@@ -31,7 +31,7 @@ function write(element: Element | null, text: string) {
 const THANKS: MailTemplate = {
   id: "t1",
   name: "Thanks",
-  subject: "Thank you",
+  subject: "Thank you {first name}",
   html: "<p>Hi {first name}, thanks!</p>",
 };
 const OFFER: MailTemplate = {
@@ -49,7 +49,7 @@ function useTemplates(services: Services, templates: MailTemplate[]) {
 }
 
 async function openPicker(user: User) {
-  await user.keyboard("{Control>}{Shift>}t{/Shift}{/Control}");
+  await user.keyboard("{Control>}{Shift>}e{/Shift}{/Control}");
   return dialog("Templates");
 }
 
@@ -105,11 +105,17 @@ describe("templates", () => {
     );
     const toast = await toastText("Deleted the template “Thanks”");
     expect(services.uiStore.getState().settings.templates).toEqual([]);
+    // Undo brings back just this one: what was changed since stays.
+    useTemplates(services, [OFFER]);
     await user.click(
       within(toast.parentElement!).getByRole("button", { name: /Undo/ }),
     );
     await waitFor(() => {
-      expect(services.uiStore.getState().settings.templates).toHaveLength(1);
+      expect(
+        services.uiStore
+          .getState()
+          .settings.templates.map((template) => template.name),
+      ).toEqual(["Thanks", "Work offer"]);
     });
   });
 
@@ -144,7 +150,7 @@ describe("templates", () => {
     const composer = await dialog("New message");
     await user.click(
       within(composer).getByRole("button", {
-        name: "Insert a template (Ctrl+Shift+T)",
+        name: "Insert a template (Ctrl+Shift+E)",
       }),
     );
     const picker = await dialog("Templates");
@@ -185,6 +191,6 @@ describe("templates", () => {
       within(picker)
         .getAllByRole("option")
         .map((option) => option.textContent),
-    ).toEqual(["ThanksThank you"]);
+    ).toEqual(["ThanksThank you {first name}"]);
   });
 });

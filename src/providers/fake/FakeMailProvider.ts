@@ -1,3 +1,4 @@
+import { fileAttachments } from "../../core/attachments";
 import {
   attachmentOf,
   draftAttachments,
@@ -1042,7 +1043,8 @@ export class FakeMailProvider implements MailProvider {
       snippet: draft.text.replace(/\s+/g, " ").trim().slice(0, 140),
       receivedAt: new Date().toISOString(),
       flags: { seen, flagged: false },
-      hasAttachments: attachments.some((a) => a.contentId === undefined),
+      hasAttachments:
+        fileAttachments({ body: { html: draft.html }, attachments }).length > 0,
       body: { html: draft.html, text: draft.text },
       attachments,
       ...(draft.schedule && mailboxIds.length > 0

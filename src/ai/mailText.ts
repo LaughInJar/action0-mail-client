@@ -1,9 +1,9 @@
 /**
  * Mail as the AI reads it: plain text with the headers that matter (times
  * in the user's time zone), never attachments, images or text the sender
- * hid. Conversations leave out the
- * quoted earlier mail each reply carries, and long ones keep only the
- * newest messages that fit.
+ * hid. Conversations leave out the earlier mail a reply quotes when that
+ * mail is one of the conversation's own; anything else quoted (a forwarded
+ * mail) stays. Long ones keep only the newest messages that fit.
  */
 import { formatAddress } from "../core/addresses";
 import type { EmailAddress, Message } from "../core/model";
@@ -29,16 +29,14 @@ export const MAIL_BUDGET = {
 const HIDDEN_STYLE =
   /display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(\.0+)?\s*(;|$)|font-size\s*:\s*0(px|pt|em|rem|%)?\s*(;|$)|max-height\s*:\s*0(px)?\s*(;|$)|mso-hide\s*:\s*all/i;
 
-/** The quoted earlier mail of replies (Gmail, Apple Mail, Thunderbird, Outlook). */
-const QUOTES = [
-  ".gmail_quote",
-  ".gmail_extra",
-  'blockquote[type="cite"]',
-  ".moz-cite-prefix",
-  "#divRplyFwdMsg",
-  "#divRplyFwdMsg ~ *",
-  "#appendonsend ~ *",
-].join(", ");
+/** Where earlier mail is quoted as one element (Gmail, Apple Mail, Thunderbird). */
+const QUOTES = '.gmail_quote, .gmail_extra, blockquote[type="cite"]';
+
+/** Where Outlook's quoted mail starts: it's everything that follows. */
+const OUTLOOK_QUOTES = "#appendonsend, #divRplyFwdMsg";
+
+/** The line above a quote ("On …, … wrote:"), when it isn't part of it. */
+const ATTRIBUTION = ".moz-cite-prefix, .gmail_attr";
 
 /**
  * The messages (oldest first) as text: the newest ones that fit into
@@ -52,8 +50,9 @@ export function mailText(
   const thread = messages.length > 1;
   const blocks: string[] = [];
   let used = 0;
+  const known = thread ? knownMails(messages) : undefined;
   for (const message of [...messages].reverse()) {
-    const block = messageBlock(message, thread);
+    const block = messageBlock(message, known?.(message.id));
     if (blocks.length > 0 && used + block.length > budget) break;
     blocks.unshift(
       block.length > budget ? `${block.slice(0, budget)}\n[…]` : block,
@@ -85,7 +84,45 @@ export function localTime(date: Date): string {
   return `${weekday} ${String(date.getFullYear())}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())} (UTC${sign}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)})`;
 }
 
-function messageBlock(message: Message, dropQuotes: boolean): string {
+/**
+ * Whether a quoted mail needn't be read again: `quoted` is its text,
+ * `header` what the mail program put above it.
+ */
+type IsKnown = (quoted: string, header: string) => boolean;
+
+/** Text for comparing: only its letters and digits, however it was wrapped. */
+const compact = (text: string) => text.replace(/[^\p{L}\p{N}]+/gu, "");
+
+/** How much of a mail's own text finds it in a quote. */
+const START = { min: 12, max: 120 } as const;
+
+/** How long a quote's header may be when it can't be told from the text. */
+const MAX_HEADER = 120;
+
+/**
+ * Finds the conversation's own mails in quotes: the quote has to start
+ * with the mail. A forwarded mail that quotes the conversation further
+ * down is therefore kept. So is a mail of a few words only ("OK, thanks"),
+ * which could be in any other; reading that twice does no harm.
+ */
+function knownMails(messages: readonly Message[]) {
+  const known = messages.map((message) => {
+    const own = compact(bodyText(message, () => true));
+    return { id: message.id, start: own.slice(0, START.max) };
+  });
+  return (id: Message["id"]): IsKnown =>
+    (quoted, header) => {
+      const text = compact(quoted);
+      const before = header ? compact(header).length : MAX_HEADER;
+      return known.some((mail) => {
+        if (mail.id === id || mail.start.length < START.min) return false;
+        const at = text.indexOf(mail.start);
+        return at >= 0 && at <= before;
+      });
+    };
+}
+
+function messageBlock(message: Message, isKnown?: IsKnown): string {
   const header = [
     message.from && `From: ${formatAddress(message.from)}`,
     addresses("To", message.to),
@@ -93,7 +130,7 @@ function messageBlock(message: Message, dropQuotes: boolean): string {
     `Date: ${localTime(new Date(message.receivedAt))}`,
     `Subject: ${message.subject}`,
   ].filter(Boolean);
-  return `${header.join("\n")}\n\n${bodyText(message, dropQuotes)}`;
+  return `${header.join("\n")}\n\n${bodyText(message, isKnown)}`;
 }
 
 function addresses(
@@ -108,20 +145,21 @@ function addresses(
 /**
  * The text the reader shows: the HTML (sanitized, without hidden elements)
  * if there is any, else the text part. Text parts are often a stub ("view
- * this mail in your browser") next to the real HTML.
+ * this mail in your browser") next to the real HTML. Without the quotes
+ * that are `isKnown`.
  */
-export function bodyText(message: Message, dropQuotes = false): string {
+export function bodyText(message: Message, isKnown?: IsKnown): string {
   const { html, text } = message.body;
-  const shown = html === undefined ? "" : visibleText(html, dropQuotes);
+  const shown = html === undefined ? "" : visibleText(html, isKnown);
   if (shown.trim() !== "" || text === undefined) return shown;
-  return dropQuotes ? withoutQuotedLines(text) : text.trim();
+  return isKnown ? withoutQuotedLines(text, isKnown) : text.trim();
 }
 
 /**
  * Mail HTML as the text a reader sees: sanitized, without hidden elements
- * (and without quoted earlier mail, if asked).
+ * (and without the quoted mail that is `isKnown`).
  */
-export function visibleText(html: string, dropQuotes = false): string {
+export function visibleText(html: string, isKnown?: IsKnown): string {
   const doc = new DOMParser().parseFromString(
     sanitizeMailHtml(html).html,
     "text/html",
@@ -133,24 +171,65 @@ export function visibleText(html: string, dropQuotes = false): string {
         HIDDEN_STYLE.test(element.getAttribute("style") ?? ""))
     )
       element.remove();
-  if (dropQuotes)
-    for (const quote of Array.from(doc.body.querySelectorAll(QUOTES)))
-      quote.remove();
+  if (isKnown) dropQuotes(doc.body, isKnown);
   return htmlToText(doc.body.innerHTML);
 }
 
-/** Plain text without `>` lines and the "On …, … wrote:" line above them. */
-function withoutQuotedLines(text: string): string {
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  const kept = lines.filter((line) => !line.startsWith(">"));
-  // The attribution line ends with a colon right before the quote.
-  const quoteStart = lines.findIndex((line) => line.startsWith(">"));
-  if (quoteStart > 0) {
-    const attribution = lines
-      .slice(0, quoteStart)
-      .findLastIndex((line) => line.trim() !== "");
-    const line = lines[attribution];
-    if (line?.trimEnd().endsWith(":")) kept.splice(kept.indexOf(line), 1);
+/** Takes out the quoted mails that are `isKnown`, with the line above them. */
+function dropQuotes(body: HTMLElement, isKnown: IsKnown): void {
+  // As `bodyText` gives the mails to compare with (links with addresses).
+  const textOf = (elements: readonly (Element | null | undefined)[]) =>
+    elements.map((element) => htmlToText(element?.outerHTML ?? "")).join(" ");
+  for (const quote of Array.from(body.querySelectorAll(QUOTES))) {
+    // Inside another quote: gone with it, or part of what it says.
+    if (quote.parentElement?.closest(QUOTES)) continue;
+    const above = quote.previousElementSibling;
+    const outside = above?.matches(ATTRIBUTION) ? above : null;
+    const header = textOf([quote.querySelector(ATTRIBUTION)]);
+    if (!isKnown(textOf([quote]), header)) continue;
+    outside?.remove();
+    quote.remove();
   }
+  const marker = body.querySelector(OUTLOOK_QUOTES);
+  if (!marker) return;
+  const quoted = [marker];
+  for (
+    let next = marker.nextElementSibling;
+    next;
+    next = next.nextElementSibling
+  )
+    quoted.push(next);
+  const header = textOf([
+    quoted.find((element) => element.id === "divRplyFwdMsg"),
+  ]);
+  if (isKnown(textOf(quoted), header))
+    for (const element of quoted) element.remove();
+}
+
+/**
+ * Plain text without the `>` lines that are `isKnown`, and the
+ * "On …, … wrote:" line above them.
+ */
+function withoutQuotedLines(text: string, isKnown: IsKnown): string {
+  const kept: string[] = [];
+  let quoted: string[] = [];
+  const endQuote = () => {
+    if (quoted.length === 0) return;
+    const inside = quoted.map((line) => line.replace(/^>\s?/, "")).join("\n");
+    if (isKnown(inside, "")) {
+      // The attribution line ends with a colon right before the quote.
+      const above = kept.findLastIndex((line) => line.trim() !== "");
+      if (kept[above]?.trimEnd().endsWith(":")) kept.splice(above, 1);
+    } else kept.push(...quoted);
+    quoted = [];
+  };
+  for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+    if (line.startsWith(">")) quoted.push(line);
+    else {
+      endQuote();
+      kept.push(line);
+    }
+  }
+  endQuote();
   return kept.join("\n").trim();
 }

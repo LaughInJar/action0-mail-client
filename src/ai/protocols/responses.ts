@@ -6,9 +6,10 @@
  */
 import { serviceBaseUrl } from "../kinds";
 import { sseEvents } from "../sse";
-import { AiError } from "../types";
 import {
+  brokeOff,
   call,
+  endedEarly,
   isRecord,
   json,
   parseEvent,
@@ -80,9 +81,20 @@ export const responsesProtocol: Protocol = {
         case "response.output_text.delta":
           if (typeof data.delta === "string") yield data.delta;
           break;
+        case "response.refusal.done":
+          throw endedEarly("refused");
         case "response.completed":
-        case "response.incomplete":
           return;
+        case "response.incomplete": {
+          const details = isRecord(data.response)
+            ? data.response.incomplete_details
+            : undefined;
+          throw endedEarly(
+            isRecord(details) && details.reason === "content_filter"
+              ? "refused"
+              : "cutOff",
+          );
+        }
         case "response.failed":
           throw streamError(
             isRecord(data.response) ? data.response : data,
@@ -92,6 +104,6 @@ export const responsesProtocol: Protocol = {
           throw streamError(data, SIGN_IN);
       }
     }
-    throw new AiError("unavailable", "The answer broke off.");
+    throw brokeOff();
   },
 };

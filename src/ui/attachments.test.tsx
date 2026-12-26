@@ -48,6 +48,19 @@ const chips = () =>
     .map((item) => item.textContent);
 
 describe("received attachments", () => {
+  it("lists files that have a Content-ID, but not the text's pictures", async () => {
+    const { user } = renderApp({ hash: demoHash("inbox", "invoice") });
+    await subject("Your invoice 2026-1043");
+    const files = await screen.findByRole("region", { name: "Attachments" });
+    expect(within(files).getAllByRole("listitem")).toHaveLength(1);
+    expect(files).toHaveTextContent("invoice-2026-1043.pdf");
+    // The logo of this mail is shown in its text.
+    await user.click(screen.getByRole("option", { name: /New logo draft/ }));
+    await subject("New logo draft");
+    await screen.findByTitle(/New logo draft/);
+    expect(screen.queryByRole("region", { name: "Attachments" })).toBeNull();
+  });
+
   it("opens images in the viewer, with ← / → and Esc", async () => {
     const { user } = renderApp({ hash: demoHash("inbox", "photos") });
     await subject("Photos from the hike");
@@ -215,5 +228,91 @@ describe("attaching files", () => {
           ?.getAttribute("src"),
       ).toMatch(/^blob:/);
     }, SAVE_WAIT);
+  });
+
+  /** Pastes into the text what a program puts on the clipboard. */
+  function pasteInto(
+    element: Element,
+    { files, html }: { files: File[]; html: string },
+  ) {
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", {
+      value: {
+        files,
+        types: ["Files", "text/html"],
+        getData: (type: string) => (type === "text/html" ? html : ""),
+      },
+    });
+    act(() => {
+      element.dispatchEvent(paste);
+    });
+  }
+
+  it("pastes cells from a spreadsheet as a table, not as a picture", async () => {
+    const { user, services } = renderApp();
+    await subject("Welcome to the demo");
+    await user.keyboard("c");
+    await composer("New message");
+    await user.type(screen.getByRole("textbox", { name: "Subject" }), "Costs");
+    const body = document.getElementById("composer-body");
+    if (!body) throw new Error("no editor");
+    // Excel's own HTML, with a picture of the cells next to it.
+    pasteInto(body, {
+      files: [new File(["png"], "image.png", { type: "image/png" })],
+      html: `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><style><!-- td { color: black } --></style></head><body><table border=0 width=128><col width=64 span=2><!--StartFragment--><tr height=20><td height=20 class=xl65 width=64>Rent</td><td align=right width=64>4200</td></tr><tr><td>Heating</td><td></td></tr><!--EndFragment--></table></body></html>`,
+    });
+    expect(screen.queryByRole("list", { name: "Attachments" })).toBeNull();
+    expect(body.querySelector("img")).toBeNull();
+    expect(
+      [...body.querySelectorAll("tr")].map((row) =>
+        [...row.children].map((cell) => cell.textContent),
+      ),
+    ).toEqual([
+      ["Rent", "4200"],
+      ["Heating", ""],
+    ]);
+
+    // The mail has the borders itself, and the text version one line per row.
+    await screen.findByText("Saved", {}, SAVE_WAIT);
+    const provider = services.registry.list()[0]?.provider;
+    const drafts = (await provider?.listMailboxes())?.find(
+      ({ role }) => role === "drafts",
+    );
+    const [row] =
+      (drafts &&
+        (await provider?.listMessages({ mailboxId: drafts.id, limit: 1 }))
+          ?.items) ??
+      [];
+    const saved = row && (await provider?.getMessage(row.id));
+    expect(saved?.body.html).toMatch(
+      /<table style="border-collapse: collapse;"><tbody><tr><td style="[^"]*border: 1px solid/,
+    );
+    expect(saved?.body.text).toContain("Rent 4200\nHeating");
+
+    // Reopened, it's still a table.
+    await user.keyboard("{Escape}");
+    await user.click(await screen.findByRole("treeitem", { name: /^Drafts/ }));
+    await user.click(await screen.findByRole("option", { name: /Costs/ }));
+    await composer("Costs");
+    await waitFor(() => {
+      expect(document.querySelectorAll("#composer-body table td")).toHaveLength(
+        4,
+      );
+    }, SAVE_WAIT);
+  });
+
+  it("still pastes a copied picture whose HTML only shows it", async () => {
+    const { user } = renderApp();
+    await subject("Welcome to the demo");
+    await user.keyboard("c");
+    await composer("New message");
+    const body = document.getElementById("composer-body");
+    if (!body) throw new Error("no editor");
+    pasteInto(body, {
+      files: [new File(["png"], "image.png", { type: "image/png" })],
+      html: `<meta charset='utf-8'><img src="https://example.org/a.png" alt="Lake"/>`,
+    });
+    expect(body.querySelectorAll("img[data-cid]")).toHaveLength(1);
+    expect(body.innerHTML).not.toContain("example.org");
   });
 });

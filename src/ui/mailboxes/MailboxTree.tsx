@@ -852,7 +852,8 @@ function Chevron({
   return (
     <span
       data-toggle={toggle ? "" : undefined}
-      className="grid size-4 shrink-0 place-items-center text-zinc-400 pointer-coarse:size-6"
+      // On touch as high as the row and 44px wide, without moving the name.
+      className="grid size-4 shrink-0 place-items-center text-zinc-400 pointer-coarse:-mx-2.5 pointer-coarse:-my-1 pointer-coarse:size-11"
     >
       <Icon
         name={expanded ? "chevron-down" : "chevron-right"}

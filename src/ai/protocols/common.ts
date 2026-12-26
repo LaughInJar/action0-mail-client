@@ -148,6 +148,21 @@ export async function responseError(
   );
 }
 
+/** The stream ended although the answer wasn't finished. */
+export function brokeOff(): AiError {
+  return new AiError("brokeOff", "The answer broke off.");
+}
+
+/** An answer that ended for another reason than being finished. */
+export function endedEarly(kind: "cutOff" | "refused"): AiError {
+  return new AiError(
+    kind,
+    kind === "cutOff"
+      ? "The answer reached the length limit."
+      : "The service declined to answer.",
+  );
+}
+
 /** An error the service sent in the middle of its answer. */
 export function streamError(
   body: unknown,

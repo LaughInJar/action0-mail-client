@@ -273,7 +273,7 @@ function SearchField({ placeholder }: { placeholder: string }) {
             commit("");
             document.getElementById(SEARCH_FIELD_ID)?.focus();
           }}
-          className="absolute top-1/2 right-1 grid size-7 -translate-y-1/2 place-items-center rounded text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 pointer-coarse:size-10"
+          className="absolute top-1/2 right-1 grid size-7 -translate-y-1/2 place-items-center rounded text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 pointer-coarse:right-0 pointer-coarse:size-11"
         >
           <Icon name="x" className="size-3.5" />
         </button>

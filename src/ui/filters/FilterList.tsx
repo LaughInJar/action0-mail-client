@@ -96,17 +96,20 @@ export function FilterList({
               </span>
             )}
             {capabilities.toggle && (
-              <input
-                type="checkbox"
-                role="switch"
-                aria-label={`${f.on}: ${title ?? summary.conditions}`}
-                checked={filter.enabled}
-                disabled={readOnly}
-                onChange={(event) => {
-                  actions.setEnabled(accountId, filter, event.target.checked);
-                }}
-                className="mt-1 size-4 shrink-0 accent-blue-600 pointer-coarse:mt-3"
-              />
+              // The label is the touch area.
+              <label className="flex shrink-0 items-start pt-1 pointer-coarse:size-11 pointer-coarse:items-center pointer-coarse:justify-center pointer-coarse:pt-0">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label={`${f.on}: ${title ?? summary.conditions}`}
+                  checked={filter.enabled}
+                  disabled={readOnly}
+                  onChange={(event) => {
+                    actions.setEnabled(accountId, filter, event.target.checked);
+                  }}
+                  className="size-4 accent-blue-600"
+                />
+              </label>
             )}
             <div className="min-w-0 flex-1 py-0.5">
               {title && <p className="truncate text-sm font-medium">{title}</p>}

@@ -298,16 +298,12 @@ pub fn message(raw: &[u8], meta: &Meta) -> Message {
     let info = HeaderInfo::of(&parsed.headers());
     let root = parsed.root();
 
-    let html: Vec<String> = root
-        .html_body()
-        .filter(|part| matches!(part.kind(), PartKind::Html))
-        .filter_map(|part| part.html_utf8().map(|html| html.into_owned()))
-        .collect();
-    let text: Vec<String> = root
-        .text_body()
-        .filter(|part| matches!(part.kind(), PartKind::Text))
-        .filter_map(|part| part.text().map(|text| text.into_owned()))
-        .collect();
+    // The text parts belong together, in their order: text after an
+    // attachment, or a mailing list's footer.
+    let body = Body {
+        html: joined_html(root.html_body()),
+        text: joined_text(root.text_body()),
+    };
 
     let mut attachments = Vec::new();
     let mut calendar = None;
@@ -345,7 +341,7 @@ pub fn message(raw: &[u8], meta: &Meta) -> Message {
     }
     let has_attachments = attachments
         .iter()
-        .any(|a| a.content_id.is_none() || !a.mime_type.starts_with("image/"));
+        .any(|part| !is_shown(part, body.html.as_deref()));
     let snippet = body_preview(&parsed);
     let header = |name: &str| {
         parsed.headers().get(name).map(|header| {
@@ -380,16 +376,73 @@ pub fn message(raw: &[u8], meta: &Meta) -> Message {
         internet_message_id: info.message_id,
         references: info.references,
         in_reply_to: info.in_reply_to,
-        body: Body {
-            html: (!html.is_empty()).then(|| html.join("\n")),
-            text: (!text.is_empty()).then(|| text.join("\n")),
-        },
+        body,
         attachments,
         list_unsubscribe: header("List-Unsubscribe"),
         list_unsubscribe_post: header("List-Unsubscribe-Post"),
         calendar,
         draft: meta.draft,
     }
+}
+
+/// Whether a part is a picture that the text shows (`cid:`). Having a
+/// Content-ID says nothing: many mail programs give one to every file.
+fn is_shown(part: &Attachment, html: Option<&str>) -> bool {
+    let (Some(id), Some(html)) = (&part.content_id, html) else {
+        return false;
+    };
+    let address = format!("cid:{}", id.to_lowercase());
+    let html = html.to_lowercase();
+    part.mime_type.starts_with("image/")
+        && (html.contains(&address)
+            || percent_encoding::percent_decode_str(&html)
+                .decode_utf8_lossy()
+                .contains(&address))
+}
+
+/// The body parts as HTML, plain ones as they are; `None` without any HTML.
+fn joined_html<'a>(parts: impl Iterator<Item = MessagePart<'a>>) -> Option<String> {
+    let mut found = false;
+    let mut html = Vec::new();
+    for part in parts {
+        match part.kind() {
+            PartKind::Html => {
+                found = true;
+                html.extend(part.html_utf8().map(|html| html.into_owned()));
+            }
+            PartKind::Text => html.extend(
+                part.text()
+                    .filter(|text| !text.trim().is_empty())
+                    .map(|text| preformatted(&text)),
+            ),
+            _ => {}
+        }
+    }
+    found.then(|| html.join("\n"))
+}
+
+/// The body parts as plain text; `None` if one of them is only there as
+/// HTML (the UI then makes the text from the HTML, so nothing is missing).
+fn joined_text<'a>(parts: impl Iterator<Item = MessagePart<'a>>) -> Option<String> {
+    let mut text = Vec::new();
+    for part in parts {
+        match part.kind() {
+            PartKind::Text => text.extend(part.text().map(|text| text.into_owned())),
+            PartKind::Html => return None,
+            _ => {}
+        }
+    }
+    (!text.is_empty()).then(|| text.join("\n"))
+}
+
+/// Plain text as one block of HTML that keeps its spaces and line breaks.
+fn preformatted(text: &str) -> String {
+    let escaped = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;");
+    format!("<div style=\"white-space:pre-wrap\">{escaped}</div>")
 }
 
 /// A message that couldn't be read at all: its row, with the raw text.
@@ -686,6 +739,60 @@ mod tests {
         // No References or In-Reply-To, no Message-ID: its own key.
         assert_eq!(message.summary.thread_id, "m:l:f:INBOX:1:7");
         assert_eq!(message.summary.from.as_ref().unwrap().name, None);
+    }
+
+    /// A `multipart/mixed` mail of these parts (header lines and content).
+    fn mixed(parts: &[(&str, &str)]) -> Message {
+        let mut raw = String::from("Content-Type: multipart/mixed; boundary=b\r\n\r\n");
+        for (headers, content) in parts {
+            raw.push_str(&format!("--b\r\n{headers}\r\n\r\n{content}\r\n"));
+        }
+        raw.push_str("--b--\r\n");
+        message(raw.as_bytes(), &meta())
+    }
+
+    const PLAIN: &str = "Content-Type: text/plain; charset=utf-8";
+    const HTML: &str = "Content-Type: text/html; charset=utf-8";
+
+    #[test]
+    fn joins_the_text_around_attachments() {
+        let pdf = "Content-Type: application/pdf; name=a.pdf\r\nContent-Disposition: attachment";
+        let message = mixed(&[(PLAIN, "Before"), (pdf, "%PDF"), (PLAIN, "After")]);
+        assert_eq!(message.body.text.as_deref(), Some("Before\nAfter"));
+        assert_eq!(message.body.html, None);
+        assert_eq!(message.attachments.len(), 1);
+    }
+
+    #[test]
+    fn joins_html_and_plain_text() {
+        let message = mixed(&[
+            (HTML, "<p>Hello</p>"),
+            (PLAIN, "List <list@example.org>"),
+            (HTML, "<p>Bye</p>"),
+        ]);
+        assert_eq!(
+            message.body.html.as_deref(),
+            Some(concat!(
+                "<p>Hello</p>\n",
+                "<div style=\"white-space:pre-wrap\">List &lt;list@example.org&gt;</div>\n",
+                "<p>Bye</p>"
+            ))
+        );
+        // The UI makes the text from the HTML, so nothing is missing.
+        assert_eq!(message.body.text, None);
+        assert!(message.attachments.is_empty());
+    }
+
+    #[test]
+    fn a_picture_the_text_does_not_show_is_a_file() {
+        let png = "Content-Type: image/png\r\nContent-ID: <Photo 1@x>\r\nContent-Disposition: inline; filename=a.png";
+        let shown = mixed(&[(HTML, "<img src=\"cid:photo%201@x\">"), (png, "x")]);
+        assert!(!shown.summary.has_attachments);
+        let file = mixed(&[(HTML, "<p>See below</p>"), (png, "x")]);
+        assert!(file.summary.has_attachments);
+        assert_eq!(file.attachments[0].filename, "a.png");
+        let text = mixed(&[(PLAIN, "See below"), (png, "x")]);
+        assert!(text.summary.has_attachments);
     }
 
     #[test]

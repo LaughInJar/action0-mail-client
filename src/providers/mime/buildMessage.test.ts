@@ -154,6 +154,64 @@ describe("buildMessage", () => {
   });
 });
 
+describe("attached mails", () => {
+  const attached = (content: string, filename = "Plans.eml") => {
+    counter = 0;
+    return buildMessage(
+      {
+        ...base,
+        attachments: [
+          {
+            filename,
+            mimeType: "message/rfc822",
+            content: new TextEncoder().encode(content),
+          },
+        ],
+      },
+      { boundary },
+    );
+  };
+
+  it("go as they are, never encoded", () => {
+    const raw = attached("Subject: Plans\n\nHello\r\nAnna\n");
+    expect(raw).toContain(
+      [
+        'Content-Type: message/rfc822; name="Plans.eml"',
+        'Content-Disposition: attachment; filename="Plans.eml"',
+        "Content-Transfer-Encoding: 7bit",
+        "",
+        "Subject: Plans",
+        "",
+        "Hello",
+        "Anna",
+        "",
+        "--b",
+      ].join("\r\n"),
+    );
+  });
+
+  it("become files when they can't", () => {
+    for (const content of [
+      "Subject: Grüße\r\n\r\nHallo",
+      `Subject: x\r\n\r\n${"a".repeat(999)}`,
+      "Subject: x\r\n\r\na\rb",
+      "Subject: x\r\n\r\n\0",
+    ]) {
+      const raw = attached(content, "Plans");
+      expect(raw).toContain(
+        'Content-Type: application/octet-stream; name="Plans.eml"',
+      );
+      expect(raw).toContain(
+        'filename="Plans.eml"\r\nContent-Transfer-Encoding: base64\r\n',
+      );
+      expect(raw).not.toContain("message/rfc822");
+    }
+    expect(attached(`Subject: x\r\n\r\n${"a".repeat(998)}`)).toContain(
+      "Content-Transfer-Encoding: 7bit",
+    );
+  });
+});
+
 describe("encodeQuotedPrintable", () => {
   it("round-trips UTF-8 and keeps lines short", () => {
     const text =

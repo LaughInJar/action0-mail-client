@@ -9,7 +9,13 @@ const WIDTHS: Readonly<Record<Viewport, number>> = {
   narrow: 390,
 };
 
-/** Stubs `matchMedia` for the given viewport (phones get a coarse pointer). */
+/** Who listens for a change of a media query. */
+const listeners = new Set<() => void>();
+
+/**
+ * Stubs `matchMedia` for the given viewport (phones get a coarse pointer).
+ * Called again, it's a window that got wider or narrower (wrap it in `act`).
+ */
 export function mockViewport(
   viewport: Viewport,
   { coarse = viewport === "narrow" } = {},
@@ -25,11 +31,16 @@ export function mockViewport(
       matches,
       media: query,
       onchange: null,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
+      addEventListener: (_type: string, listener: unknown) => {
+        listeners.add(listener as () => void);
+      },
+      removeEventListener: (_type: string, listener: unknown) => {
+        listeners.delete(listener as () => void);
+      },
       dispatchEvent: () => false,
     };
     return list as MediaQueryList;
   };
   vi.stubGlobal("matchMedia", matchMedia);
+  for (const listener of [...listeners]) listener();
 }

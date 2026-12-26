@@ -7,12 +7,22 @@
 import { formatAddress } from "../core/addresses";
 import type { EmailAddress } from "../core/model";
 import type { MailText } from "./mailText";
-import type { AiRequest, AiTurn } from "./types";
+import type { AiModel, AiRequest, AiTurn } from "./types";
 
 /** The reader's chat so far: a summary (`question: null`) or a question, and its answer. */
 export interface ReaderExchange {
   readonly question: string | null;
   readonly answer: string;
+}
+
+/** The model's part of a request. */
+function modelOf(
+  model: AiModel,
+): Pick<AiRequest, "model"> & Partial<Pick<AiRequest, "maxOutput">> {
+  return {
+    model: model.id,
+    ...(model.maxOutput === undefined ? {} : { maxOutput: model.maxOutput }),
+  };
 }
 
 /** Text that can't close the marker it sits in. */
@@ -52,7 +62,7 @@ export function readerRequest(
   mail: MailText,
   chat: readonly ReaderExchange[],
   question: string | null,
-  model: string,
+  model: AiModel,
   language: string,
   now: string,
 ): AiRequest {
@@ -74,7 +84,7 @@ export function readerRequest(
   }
   return {
     task: question === null ? "summary" : "ask",
-    model,
+    ...modelOf(model),
     instructions: readerInstructions(mail, language, now),
     turns,
   };
@@ -128,7 +138,7 @@ function writeInstructions(input: WriteInput): string {
 }
 
 /** Writes or rewrites text for the composer. */
-export function writeRequest(input: WriteInput, model: string): AiRequest {
+export function writeRequest(input: WriteInput, model: AiModel): AiRequest {
   const parts: string[] = [];
   if (input.original) parts.push(data("mail", input.original));
   const to = input.to.map(formatAddress).join(", ");
@@ -162,7 +172,7 @@ export function writeRequest(input: WriteInput, model: string): AiRequest {
   }
   return {
     task: input.mode === "write" ? "write" : "rewrite",
-    model,
+    ...modelOf(model),
     instructions: writeInstructions(input),
     turns: [{ role: "user", text: parts.join("\n\n") }],
   };
