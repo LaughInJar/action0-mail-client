@@ -230,6 +230,7 @@ function Clashes({
   const clashes = events.filter(({ event }) => {
     if (event.id === eventId || event.uid === uid) return false;
     if (event.myResponse === "declined" || "date" in event.start) return false;
+    if (event.showAs === "free") return false;
     const span = spanOf(event);
     return span.start < end && span.end > start;
   });

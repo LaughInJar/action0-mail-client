@@ -47,10 +47,14 @@ export function useReopenEditor(): (
       const state = store.getState();
       state.setEventForm({
         key: placed ? formKeyOf(mode) : "new",
-        values:
-          !placed && values.repeat === "custom"
-            ? { ...values, repeat: "none" }
-            : values,
+        values: placed
+          ? values
+          : {
+              ...values,
+              ...(values.repeat === "custom" ? { repeat: "none" } : {}),
+              // Files the event had went with it.
+              files: values.files.filter((file) => file.content),
+            },
         dirty: true,
         ...(placed && base ? { base } : {}),
         // The editor may be open already: it starts over with these values.

@@ -24,11 +24,8 @@ import {
   FOCUSED_VIEW_ID,
   OTHER_VIEW_ID,
 } from "./folders";
-import {
-  GraphProvider,
-  MAX_PAGE_SIZE,
-  UPLOAD_CHUNK_BYTES,
-} from "./GraphProvider";
+import { UPLOAD_CHUNK_BYTES } from "./attachmentUpload";
+import { GraphProvider, MAX_PAGE_SIZE } from "./GraphProvider";
 import { SenderStore } from "../senderStore";
 import { GRAPH_BASE, GraphHttp } from "./http";
 

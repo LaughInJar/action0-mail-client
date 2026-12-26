@@ -17,16 +17,23 @@ import {
   type EventTime,
   type ResponseStatus,
   type Rsvp,
+  type ShowAs,
 } from "../../core/calendar";
+import { cssColor } from "../../core/eventColors";
 import type { EmailAddress } from "../../core/model";
 import { repeatOf, retimeRule, ruleOf } from "../../core/recurrence";
 import { isKnownZone, offsetAt, wallTime } from "../../core/timeZones";
+import {
+  attachmentsOf,
+  changeAttachments,
+  type EncodedFiles,
+} from "./attachments";
 
 export type Ical = typeof IcalModule;
 export type IcalComponent = InstanceType<Ical["Component"]>;
 export type IcalTime = InstanceType<Ical["Time"]>;
 export type IcalEvent = InstanceType<Ical["Event"]>;
-type IcalProperty = InstanceType<Ical["Property"]>;
+export type IcalProperty = InstanceType<Ical["Property"]>;
 type IcalPeriod = InstanceType<Ical["Period"]>;
 type IcalRecur = InstanceType<Ical["Recur"]>;
 
@@ -293,6 +300,8 @@ export function readEvent(
   const text = absent(item.description)?.trim();
   const html = htmlDescription(component);
   const reminders = alarms(component, start, end);
+  const colorIds = colorsOf(component);
+  const color = cssColor(colorIds[0]);
   return {
     id: place.id,
     calendarId: place.calendarId,
@@ -321,11 +330,30 @@ export function readEvent(
     recurring,
     ...(place.seriesId !== undefined ? { seriesId: place.seriesId } : {}),
     organizedByMe,
+    ...(color ? { color, colorIds } : {}),
+    ...(showAsOf(component) === "free" ? { showAs: "free" as const } : {}),
+    ...(attachmentsOf(component).length > 0
+      ? { hasAttachments: true as const }
+      : {}),
     ...(item.uid ? { uid: item.uid } : {}),
     ...(typeof url === "string" && /^https?:/i.test(url)
       ? { webLink: url }
       : {}),
   };
+}
+
+/** An event's `COLOR` (RFC 7986), as its only colour. */
+function colorsOf(component: IcalComponent): readonly string[] {
+  const value = component.getFirstPropertyValue("color");
+  return typeof value === "string" && cssColor(value) !== undefined
+    ? [value.trim().toLowerCase()]
+    : [];
+}
+
+/** Whether an event takes up time (`TRANSP`). */
+function showAsOf(component: IcalComponent): ShowAs {
+  const value = component.getFirstPropertyValue("transp");
+  return String(value ?? "").toUpperCase() === "TRANSPARENT" ? "free" : "busy";
 }
 
 /** The HTML description some programs add (`X-ALT-DESC;FMTTYPE=text/html`). */
@@ -410,6 +438,9 @@ export function draftOf(
     videoCall: false,
     repeat: repeatOf(ruleLines(master), eventTime(masterStart)),
     reminders: alarms(component, occurrence.start, occurrence.end),
+    colorIds: colorsOf(component),
+    showAs: showAsOf(component),
+    attachments: attachmentsOf(component),
   };
 }
 
@@ -426,6 +457,8 @@ export interface WriteContext {
   /** The user, as the organizer of events with guests. */
   readonly me?: EmailAddress;
   readonly now: number;
+  /** The new files of the change, encoded. */
+  readonly files?: EncodedFiles;
 }
 
 /** A new event as an iCalendar object: a VCALENDAR with its VEVENT and time zones. */
@@ -451,12 +484,18 @@ export function newEventObject(
     guests: draft.guests,
     repeat: draft.repeat,
     reminders: draft.reminders,
+    ...(draft.colorIds.length > 0 ? { colorIds: draft.colorIds } : {}),
+    showAs: draft.showAs,
+    attachments: { added: draft.attachments, removed: [] },
   });
   // A new event's first version.
   vevent.updatePropertyWithValue("sequence", 0);
   addZones(ICAL, root);
   return root;
 }
+
+/** What's the user's own about an event, whoever organizes it. */
+const OWN_FIELDS: readonly string[] = ["colorIds", "showAs"];
 
 /**
  * Applies the editor's changes to a VEVENT (a series, a changed
@@ -525,8 +564,29 @@ export function changeEvent(
   }
   if (changes.reminders !== undefined)
     setReminders(ICAL, vevent, changes.reminders);
+  if (changes.colorIds !== undefined)
+    setText(vevent, "color", changes.colorIds[0] ?? "");
+  if (changes.showAs !== undefined)
+    vevent.updatePropertyWithValue(
+      "transp",
+      changes.showAs === "free" ? "TRANSPARENT" : "OPAQUE",
+    );
+  if (changes.attachments !== undefined)
+    changeAttachments(
+      ICAL,
+      vevent,
+      changes.attachments,
+      context.files ?? new Map(),
+    );
   const stamp = utcTime(ICAL, context.now);
-  vevent.updatePropertyWithValue("dtstamp", stamp);
+  // The organizer's version stays the organizer's: a newer stamp would make
+  // their next update look old.
+  const changed = Object.keys(changes);
+  if (
+    changed.length === 0 ||
+    changed.some((field) => !OWN_FIELDS.includes(field))
+  )
+    vevent.updatePropertyWithValue("dtstamp", stamp);
   vevent.updatePropertyWithValue("last-modified", stamp);
   if (significant) bumpSequence(vevent);
 }

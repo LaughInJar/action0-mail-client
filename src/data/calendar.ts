@@ -20,6 +20,8 @@ import type {
   CalendarEvent,
   CalendarProvider,
   DateRange,
+  EventAttachment,
+  EventColors,
   IcsSubscription,
   Rsvp,
   WriteOptions,
@@ -62,6 +64,22 @@ export interface PlacedEvent {
   readonly source: CalendarSource;
   readonly calendar: Calendar;
   readonly event: CalendarEvent;
+  /** The colour it shows in: its own (or its first category's), else its calendar's. */
+  readonly color: string;
+}
+
+/** The colour an event shows in, given the colours its source knows. */
+export function colorOfEvent(
+  event: CalendarEvent,
+  calendar: Calendar,
+  colors: EventColors | undefined,
+): string {
+  if (event.color !== undefined) return event.color;
+  for (const id of event.colorIds ?? []) {
+    const color = colors?.colors.find((entry) => entry.id === id)?.color;
+    if (color !== undefined) return color;
+  }
+  return calendar.color;
 }
 
 /** One provider per subscription (address, name, colour), per factory. */
@@ -183,44 +201,6 @@ export function choiceKey(source: CalendarSource, calendar: Calendar): string {
 /** Refresh interval of events: iCal files change rarely. */
 const refreshMs = (source: CalendarSource) =>
   source.kind === "ics" ? 15 * 60_000 : 5 * 60_000;
-
-/**
- * Events of the given calendars of a source in a range: one query per
- * calendar, so ticking another one only loads that one.
- */
-export function useSourceEvents(
-  source: CalendarSource,
-  calendars: readonly Calendar[],
-  range: DateRange,
-) {
-  const { ready } = useSourceState(source);
-  return useQueries({
-    queries: calendars.map((calendar) => ({
-      queryKey: queryKeys.events(source.key, calendar.id, range),
-      queryFn: ready
-        ? ({ signal }: { signal: AbortSignal }) =>
-            source.provider.listEvents([calendar.id], range, signal)
-        : skipToken,
-      staleTime: 60_000,
-      refetchInterval: refreshMs(source),
-      meta: { persist: true },
-    })),
-    combine: (results) => ({
-      events: results.flatMap((result, index) => {
-        const calendar = calendars[index];
-        return calendar
-          ? (result.data ?? []).map((event): PlacedEvent => ({
-              source,
-              calendar,
-              event,
-            }))
-          : [];
-      }),
-      pending: results.some((result) => result.isPending && ready),
-      error: results.find((result) => result.error)?.error ?? null,
-    }),
-  });
-}
 
 /**
  * The event an invitation mail is about, from the account's calendar (or,
@@ -462,7 +442,7 @@ export function useShownCalendars() {
     error: lists[index]?.error ?? null,
     pending: ready(index) && lists[index]?.isPending === true,
   }));
-  return { statuses, shown };
+  return { sources, statuses, shown };
 }
 
 /** The events of each of these calendars in a range (one query per calendar). */
@@ -480,21 +460,97 @@ export function useEventsOf(shown: readonly ShownCalendar[], range: DateRange) {
 }
 
 /**
+ * The colours (or categories) events can have, by their source's key (only
+ * of sources that can load, once they have).
+ */
+export function useEventColors(
+  sources: readonly CalendarSource[],
+): ReadonlyMap<string, EventColors> {
+  const states = useSourceStates(sources);
+  const lists = useQueries({
+    queries: sources.map((source, index) => ({
+      queryKey: queryKeys.eventColors(source.key),
+      queryFn:
+        states[index]?.signedIn === true && states[index].access === "granted"
+          ? ({ signal }: { signal: AbortSignal }) =>
+              source.provider.listColors(signal)
+          : skipToken,
+      staleTime: 5 * 60_000,
+      meta: { persist: true },
+    })),
+  });
+  return new Map(
+    sources.flatMap((source, index) => {
+      const colors = lists[index]?.data;
+      return colors ? [[source.key, colors] as const] : [];
+    }),
+  );
+}
+
+/** The files of an event that has some, for its details. */
+export function useEventFiles({ source, event }: PlacedEvent) {
+  const { attachments } = source.provider;
+  return useQuery({
+    queryKey: queryKeys.eventFiles(source.key, event.id),
+    queryFn:
+      attachments && event.hasAttachments
+        ? ({ signal }) => attachments.list(event, signal)
+        : skipToken,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+/**
+ * Loads the bytes of an event's file. Memory only; kept for a few minutes,
+ * like mail attachments.
+ */
+export function useLoadEventFile({
+  source,
+  event,
+}: PlacedEvent): (file: EventAttachment) => Promise<Blob> {
+  const queryClient = useQueryClient();
+  return (file) => {
+    const { attachments } = source.provider;
+    if (!attachments)
+      return Promise.reject(new Error("This calendar has no attachments."));
+    return queryClient.query({
+      queryKey: queryKeys.eventFile(source.key, event.id, file.id),
+      queryFn: ({ signal }) => attachments.load(event, file, signal),
+      staleTime: Infinity,
+      gcTime: 5 * 60_000,
+    });
+  };
+}
+
+/** Whether files can be added to a source's events (Google asks for Drive first). */
+export function useFileAccess(
+  source: CalendarSource | undefined,
+): CalendarAccess {
+  return useSyncExternalStore(
+    source?.provider.subscribe ?? noSubscription,
+    () => source?.provider.attachments?.access?.() ?? "granted",
+  );
+}
+
+/**
  * Everything the calendar shows for a range: each source's state and
  * calendars, and the events of the ticked calendars.
  */
 export function useCalendarData(range: DateRange) {
-  const { statuses: sources, shown } = useShownCalendars();
+  const { sources, statuses: states, shown } = useShownCalendars();
   const eventQueries = useEventsOf(shown, range);
+  const colors = useEventColors(sources);
 
   const events: PlacedEvent[] = shown.flatMap(({ source, calendar }, index) =>
     (eventQueries[index]?.data ?? []).map((event) => ({
       source,
       calendar,
       event,
+      color: colorOfEvent(event, calendar, colors.get(source.key)),
     })),
   );
-  const statuses = sources.map((status): SourceStatus => {
+  const statuses = states.map((status): SourceStatus => {
     const own = shown
       .map((entry, at) => ({ entry, query: eventQueries[at] }))
       .filter(({ entry }) => entry.source === status.source);

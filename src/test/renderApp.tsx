@@ -17,7 +17,10 @@ import { createImapModule } from "../providers/imap/module";
 import type { CalendarAccess } from "../core/calendar";
 import type { IcsFactory } from "../data/calendar";
 import type { Platform } from "../platform/types";
-import { createDemoCalendar } from "../providers/fake/demoCalendar";
+import {
+  createDemoCalendar,
+  createWorkDemoCalendar,
+} from "../providers/fake/demoCalendar";
 import { createDemoData } from "../providers/fake/demoData";
 import type { FakeCalendarData } from "../providers/fake/FakeCalendarProvider";
 import type { FakeMailData } from "../providers/fake/FakeMailProvider";
@@ -56,6 +59,8 @@ export interface RenderAppOptions {
   readonly platform?: Platform;
   /** Replaces the demo calendar (default: events around TEST_NOW). */
   readonly calendar?: () => FakeCalendarData;
+  /** Events' files go to a drive like Google's, which has to be allowed first. */
+  readonly filesInDrive?: boolean;
   /** The demo calendar keeps reminders like Outlook. */
   readonly syncedReminders?: boolean;
   /**
@@ -93,6 +98,7 @@ export function renderApp({
   guestNotices = "ask",
   platform,
   calendar = () => createDemoCalendar(TEST_NOW),
+  filesInDrive = false,
   syncedReminders = false,
   reminders = false,
   workAccount = false,
@@ -123,6 +129,8 @@ export function renderApp({
         arrivalEveryMs: false,
         // Events around TEST_NOW (week of Monday 2026-10-12).
         calendar,
+        workCalendar: () => createWorkDemoCalendar(TEST_NOW),
+        filesInDrive,
         calendarAccess,
         guestNotices,
         syncedReminders,

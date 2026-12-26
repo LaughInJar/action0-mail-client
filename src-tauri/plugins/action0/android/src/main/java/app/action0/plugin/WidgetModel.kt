@@ -121,7 +121,9 @@ data class EventRow(
   val title: String,
   val start: Moment,
   val end: Moment,
-  val place: String
+  val place: String,
+  /** "#rrggbb", if it isn't its calendar's. */
+  val color: String? = null
 ) {
   companion object {
     fun of(json: JSONObject) = EventRow(
@@ -129,7 +131,8 @@ data class EventRow(
       title = json.optString("title"),
       start = Moment.of(json.get("start")),
       end = Moment.of(json.get("end")),
-      place = json.optString("place")
+      place = json.optString("place"),
+      color = json.optString("color").ifEmpty { null }
     )
   }
 }

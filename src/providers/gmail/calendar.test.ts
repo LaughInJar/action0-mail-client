@@ -4,7 +4,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { GoogleAuthSession } from "../../auth/google/GoogleAuthSession";
 import { StaticAuthSession } from "../../auth/staticSession";
-import { asCalendarId } from "../../core/calendar";
+import { asCalendarId, type FileProblem } from "../../core/calendar";
 import { isMailError } from "../../core/errors";
 import {
   CALENDAR_API_BASE,
@@ -13,6 +13,12 @@ import {
   toCalendarEvent,
   type GoogleEvent,
 } from "./calendar";
+import {
+  DRIVE_API_BASE,
+  DRIVE_SCOPE,
+  DRIVE_UPLOAD_URL,
+  GoogleDrive,
+} from "./drive";
 import { GmailHttp } from "./http";
 
 const server = setupServer();
@@ -40,14 +46,17 @@ function setup(granted = true) {
     },
     subscribe: () => () => undefined,
   } as unknown as GoogleAuthSession;
-  const provider = new GoogleCalendarProvider(
+  const http = (baseUrl: string, service: string) =>
     new GmailHttp({
       auth: new StaticAuthSession(),
-      baseUrl: CALENDAR_API_BASE,
-      service: "Google Calendar",
+      baseUrl,
+      service,
       sleep: () => Promise.resolve(),
-    }),
+    });
+  const provider = new GoogleCalendarProvider(
+    http(CALENDAR_API_BASE, "Google Calendar"),
     session,
+    new GoogleDrive(http(DRIVE_API_BASE, "Google Drive"), session),
   );
   return { provider, requested };
 }
@@ -374,6 +383,9 @@ describe("GoogleCalendarProvider changes", () => {
     videoCall: true,
     repeat: { kind: "weekly" as const },
     reminders: [10],
+    colorIds: [],
+    showAs: "busy" as const,
+    attachments: [],
   };
 
   it("creates an event with its own id, a Meet, a repeat rule and guests; undo deletes it", async () => {
@@ -717,6 +729,9 @@ describe("GoogleCalendarProvider changes", () => {
         repeat: { kind: "custom" },
         // The calendar's default, on screen (email reminders aren't shown).
         reminders: [10],
+        colorIds: [],
+        showAs: "busy",
+        attachments: [],
       },
       videoCallFixed: false,
       firstOccurrence: false,
@@ -849,5 +864,265 @@ describe("Google reminders", () => {
         ],
       },
     });
+  });
+});
+
+describe("Colour, busy/free and files of Google events", () => {
+  const CAL = "me@example.com";
+  const path = (rest: string) =>
+    url(`calendars/${encodeURIComponent(CAL)}/${rest}`);
+  const own: GoogleEvent = {
+    ...designReview,
+    organizer: { email: CAL, self: true },
+    attendees: [
+      { email: CAL, self: true, responseStatus: "accepted" },
+      { email: "anna@example.org", responseStatus: "accepted" },
+    ],
+    reminders: { useDefault: false },
+    colorId: "11",
+    transparency: "transparent",
+    attachments: [
+      {
+        fileId: "old",
+        fileUrl: "https://drive.google.com/file/d/old/view",
+        title: "Agenda.pdf",
+        mimeType: "application/pdf",
+      },
+    ],
+  };
+  const report = {
+    id: "new-1",
+    name: "Report.txt",
+    mimeType: "text/plain",
+    size: 5,
+    content: new Blob(["hello"], { type: "text/plain" }),
+  };
+
+  /** Drive in memory: every request is noted as "METHOD path body". */
+  function serveDrive(refused: readonly string[] = []) {
+    const calls: string[] = [];
+    const note = async (request: Request) => {
+      const { pathname } = new URL(request.url);
+      const body = await request.text();
+      calls.push(
+        `${request.method} ${pathname.replace(/^\/(upload\/)?drive\/v3\//, "")} ${body}`.trim(),
+      );
+      return body;
+    };
+    const drive = (rest: string) => `${DRIVE_API_BASE}${rest}`;
+    server.use(
+      http.get(drive("files"), () => HttpResponse.json({ files: [] })),
+      http.post(drive("files"), async ({ request }) => {
+        await note(request);
+        return HttpResponse.json({ id: "folder" });
+      }),
+      http.post(DRIVE_UPLOAD_URL, async ({ request }) => {
+        await note(request);
+        return new HttpResponse(null, {
+          headers: { Location: "https://www.googleapis.com/session/1" },
+        });
+      }),
+      http.put("https://www.googleapis.com/session/1", async ({ request }) => {
+        await note(request);
+        return HttpResponse.json({
+          id: "file1",
+          name: "Report.txt",
+          mimeType: "text/plain",
+          webViewLink: "https://drive.google.com/file/d/file1/view",
+        });
+      }),
+      http.get(drive("files/:id/permissions"), () =>
+        HttpResponse.json({ permissions: [{ id: "me", emailAddress: CAL }] }),
+      ),
+      http.post(drive("files/:id/permissions"), async ({ request }) => {
+        const { emailAddress } = JSON.parse(await note(request)) as {
+          emailAddress: string;
+        };
+        expect(
+          new URL(request.url).searchParams.get("sendNotificationEmail"),
+        ).toBe("false");
+        return refused.includes(emailAddress)
+          ? HttpResponse.json(
+              { error: { message: "No Google account" } },
+              { status: 403 },
+            )
+          : HttpResponse.json({ id: `p-${emailAddress}` });
+      }),
+      http.patch(drive("files/:id"), async ({ request }) => {
+        await note(request);
+        return HttpResponse.json({ id: "file1" });
+      }),
+    );
+    return calls;
+  }
+
+  /** One event; writes go into `bodies`. */
+  function serveEvent(event: GoogleEvent, fail = false) {
+    const bodies: Record<string, unknown>[] = [];
+    const queries: URLSearchParams[] = [];
+    const write = async (request: Request) => {
+      queries.push(new URL(request.url).searchParams);
+      const body = (await request.json()) as Record<string, unknown>;
+      bodies.push(body);
+      return fail
+        ? HttpResponse.json({ error: { message: "no" } }, { status: 400 })
+        : HttpResponse.json({ ...event, ...body });
+    };
+    server.use(
+      http.get(path("events/:id"), () => HttpResponse.json(event)),
+      http.patch(path("events/:id"), ({ request }) => write(request)),
+      http.post(path("events"), ({ request }) => write(request)),
+    );
+    return { bodies, queries };
+  }
+
+  it("shows in lists and in the editor", async () => {
+    serveEvent(own);
+    const { provider } = setup();
+    const event = toCalendarEvent(CAL, own);
+    expect(event).toMatchObject({
+      colorIds: ["11"],
+      color: "#d50000",
+      showAs: "free",
+      hasAttachments: true,
+    });
+    const files = [
+      {
+        id: "old",
+        name: "Agenda.pdf",
+        mimeType: "application/pdf",
+        url: "https://drive.google.com/file/d/old/view",
+      },
+    ];
+    expect(await provider.attachments.list(event)).toEqual(files);
+    const { draft } = await provider.loadForEdit(event);
+    expect(draft).toMatchObject({
+      colorIds: ["11"],
+      showAs: "free",
+      attachments: files,
+    });
+  });
+
+  it("changes colour and busy/free, and puts them back", async () => {
+    const { bodies } = serveEvent(own);
+    const change = await setup().provider.updateEvent(
+      toCalendarEvent(CAL, own),
+      { colorIds: [], showAs: "busy" },
+      "all",
+      { notify: false },
+    );
+    await change.undo({ notify: false });
+    expect(bodies).toEqual([
+      { colorId: null, transparency: "opaque" },
+      { colorId: "11", transparency: "transparent" },
+    ]);
+  });
+
+  it("puts new files into Drive, lets the guests read them, and says who can't", async () => {
+    const drive = serveDrive(["bert@example.com"]);
+    const { bodies, queries } = serveEvent(own);
+    const problems: FileProblem[] = [];
+    const change = await setup().provider.updateEvent(
+      toCalendarEvent(CAL, own),
+      {
+        attachments: { added: [report], removed: [] },
+        guests: [
+          { address: "anna@example.org" },
+          { address: "bert@example.com" },
+        ],
+      },
+      "all",
+      {
+        notify: true,
+        onFileProblem: (problem) => problems.push(problem),
+      },
+    );
+    expect(drive).toEqual([
+      expect.stringMatching(/^POST files .*"name":"action0"/),
+      expect.stringMatching(/^POST files .*"parents":\["folder"\]/),
+      "PUT /session/1 hello",
+      expect.stringMatching(
+        /^POST files\/file1\/permissions .*anna@example.org/,
+      ),
+      expect.stringMatching(
+        /^POST files\/file1\/permissions .*bert@example.com/,
+      ),
+      // The new guest can read what was there already, too.
+      expect.stringMatching(/^POST files\/old\/permissions .*bert@example.com/),
+    ]);
+    expect(bodies[0]?.attachments).toEqual([
+      own.attachments?.[0],
+      {
+        fileId: "file1",
+        fileUrl: "https://drive.google.com/file/d/file1/view",
+        title: "Report.txt",
+        mimeType: "text/plain",
+      },
+    ]);
+    expect(queries[0]?.get("supportsAttachments")).toBe("true");
+    expect(problems).toEqual([
+      {
+        kind: "notShared",
+        name: "Report.txt",
+        url: "https://drive.google.com/file/d/file1/view",
+        guests: ["bert@example.com"],
+      },
+      expect.objectContaining({ name: "Agenda.pdf" }),
+    ]);
+
+    drive.length = 0;
+    await change.undo({ notify: false });
+    expect(bodies[1]?.attachments).toEqual(own.attachments);
+    expect(drive).toEqual(['PATCH files/file1 {"trashed":true}']);
+  });
+
+  it("takes uploaded files back when the event can't be saved", async () => {
+    const drive = serveDrive();
+    serveEvent(own, true);
+    await expect(
+      setup().provider.updateEvent(
+        toCalendarEvent(CAL, own),
+        { attachments: { added: [report], removed: ["old"] } },
+        "all",
+        { notify: false },
+      ),
+    ).rejects.toThrow();
+    expect(drive.at(-1)).toBe('PATCH files/file1 {"trashed":true}');
+  });
+
+  it("says when the Drive API isn't enabled for the client ID", async () => {
+    serveDrive();
+    const { bodies } = serveEvent(own);
+    server.use(
+      http.get(`${DRIVE_API_BASE}files`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 403,
+              message:
+                "Google Drive API has not been used in project 1 before or it is disabled.",
+            },
+          },
+          { status: 403 },
+        ),
+      ),
+    );
+    await expect(
+      setup().provider.updateEvent(
+        toCalendarEvent(CAL, own),
+        { attachments: { added: [report], removed: [] } },
+        "all",
+        { notify: false },
+      ),
+    ).rejects.toMatchObject({ reason: "driveApiDisabled" });
+    expect(bodies).toEqual([]);
+  });
+
+  it("asks for Drive before files can be added", async () => {
+    const { provider, requested } = setup(false);
+    expect(provider.attachments.access?.()).toBe("missing");
+    await provider.attachments.requestAccess?.();
+    expect(requested).toEqual([[DRIVE_SCOPE]]);
+    expect(provider.attachments.access?.()).toBe("granted");
   });
 });

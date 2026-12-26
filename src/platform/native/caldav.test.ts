@@ -6,12 +6,13 @@ import type { Invoke } from "./nativeFetch";
 /** The native side's answer: `[u32 meta length][meta][body]`. */
 function framed(
   meta: { status: number; headers: [string, string][]; url: string },
-  body = "",
+  body: string | Uint8Array = "",
 ): ArrayBuffer {
   const json = new TextEncoder().encode(
     JSON.stringify({ statusText: "", ...meta }),
   );
-  const bytes = new TextEncoder().encode(body);
+  const bytes =
+    typeof body === "string" ? new TextEncoder().encode(body) : body;
   const out = new Uint8Array(4 + json.length + bytes.length);
   new DataView(out.buffer).setUint32(0, json.length);
   out.set(json, 4);
@@ -65,7 +66,7 @@ describe("the native CalDAV bridge", () => {
       headers: { Depth: "0" },
       body: "<propfind/>",
     });
-    expect(answer).toEqual({
+    expect(answer).toMatchObject({
       status: 207,
       url: "https://dav.example.org/cal/",
       headers: {
@@ -152,9 +153,22 @@ describe("the native CalDAV bridge", () => {
     });
   });
 
-  it("decodes an answer without a body", () => {
+  it("decodes an answer without a body, and keeps binary ones as they are", () => {
     expect(
       toDavResponse(framed({ status: 204, headers: [], url: "https://x/" })),
-    ).toEqual({ status: 204, url: "https://x/", headers: {}, body: "" });
+    ).toEqual({
+      status: 204,
+      url: "https://x/",
+      headers: {},
+      body: "",
+      bytes: new Uint8Array(),
+    });
+    // The start of a PNG: not text in any encoding.
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0xff, 0xfe]);
+    expect(
+      toDavResponse(
+        framed({ status: 200, headers: [], url: "https://x/" }, png),
+      ).bytes,
+    ).toEqual(png);
   });
 });

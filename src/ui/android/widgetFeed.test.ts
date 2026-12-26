@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   asCalendarId,
   asEventId,
+  type Calendar,
   type CalendarEvent,
 } from "../../core/calendar";
 import { asMailboxId, asMessageId } from "../../core/ids";
@@ -71,20 +72,33 @@ describe("widgetMail", () => {
   });
 });
 
+const calendar: Calendar = {
+  id: asCalendarId("c"),
+  name: "Calendar",
+  color: "#039be5",
+  primary: true,
+  shownByDefault: true,
+  readOnly: false,
+};
+
 describe("widgetEvents", () => {
   it("leaves out cancelled and declined events and sorts by start", () => {
     expect(
-      widgetEvents([
-        event("late"),
-        event("gone", { status: "cancelled" }),
-        event("no", { myResponse: "declined" }),
-        event("day", {
-          title: " Off ",
-          start: { date: "2026-12-24" },
-          end: { date: "2026-12-25" },
-          location: "Home",
-        }),
-      ]),
+      widgetEvents(
+        [
+          event("late"),
+          event("gone", { status: "cancelled" }),
+          event("no", { myResponse: "declined" }),
+          event("day", {
+            title: " Off ",
+            start: { date: "2026-12-24" },
+            end: { date: "2026-12-25" },
+            location: "Home",
+          }),
+        ],
+        calendar,
+        undefined,
+      ),
     ).toEqual([
       {
         id: "day",
@@ -101,6 +115,33 @@ describe("widgetEvents", () => {
         place: "",
       },
     ]);
+  });
+});
+
+describe("the colour of widget events", () => {
+  it("is only sent when it isn't the calendar's", () => {
+    const colors = {
+      several: true,
+      colors: [
+        { id: "Plain", name: "Plain" },
+        { id: "Team", name: "Team", color: "#4cb4e7" },
+      ],
+    };
+    const [none, own, category, unknown] = widgetEvents(
+      [
+        event("1"),
+        event("2", { colorIds: ["11"], color: "#d50000" }),
+        // The first category with a colour gives it.
+        event("3", { colorIds: ["Plain", "Team"] }),
+        event("4", { colorIds: ["Gone"] }),
+      ],
+      calendar,
+      colors,
+    );
+    expect(none).not.toHaveProperty("color");
+    expect(own?.color).toBe("#d50000");
+    expect(category?.color).toBe("#4cb4e7");
+    expect(unknown).not.toHaveProperty("color");
   });
 });
 

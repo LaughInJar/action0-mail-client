@@ -268,7 +268,13 @@ describe("the menu of a calendar event", () => {
     const { user } = renderApp({ hash: WEEK });
     await rightClick(user, await chip(/^Lunch with Sophie/));
     const own = await menu("Lunch with Sophie");
-    expect(entries(own)).toEqual(["Open", "Edit", "Delete"]);
+    expect(entries(own)).toEqual([
+      "Open",
+      "Edit",
+      "Colour…",
+      "Show as…",
+      "Delete",
+    ]);
     await user.click(entry(own, "Edit"));
     expect(
       await screen.findByRole("region", { name: "Edit event" }),
@@ -277,7 +283,15 @@ describe("the menu of a calendar event", () => {
 
     await rightClick(user, await chip(/^Design review/));
     const invitation = await menu("Design review");
-    expect(entries(invitation)).toEqual(["Open", "Accept", "Maybe", "Decline"]);
+    // Colour and busy/free are your own, also in other people's events.
+    expect(entries(invitation)).toEqual([
+      "Open",
+      "Colour…",
+      "Show as…",
+      "Accept",
+      "Maybe",
+      "Decline",
+    ]);
     await user.click(
       within(invitation).getByRole("menuitemradio", { name: "Accept" }),
     );

@@ -76,9 +76,9 @@ const en = {
     intro:
       "Google only lets registered apps read mail. Register this app once in your own Google Cloud project. It's free and takes about ten minutes; the README has the details.",
     steps: [
-      "Create a project, <gmailApi>enable the Gmail API</gmailApi>, for address suggestions <peopleApi>the People API</peopleApi> and, for the calendar, <calendarApi>the Google Calendar API</calendarApi>.",
+      "Create a project, <gmailApi>enable the Gmail API</gmailApi>, for address suggestions <peopleApi>the People API</peopleApi>, for the calendar <calendarApi>the Google Calendar API</calendarApi> and, for files in events, <driveApi>the Google Drive API</driveApi>.",
       "In the <authPlatform>Google Auth Platform</authPlatform>, enter an app name and your email. Under <audience>Audience</audience>, choose <em>External</em> and add every address you want to connect as a <em>test user</em>.",
-      "Under <dataAccess>Data access</dataAccess>, add the scopes <code>https://mail.google.com/</code>, <code>contacts.readonly</code>, <code>contacts.other.readonly</code>, <code>calendar.calendarlist.readonly</code> and <code>calendar.events</code>.",
+      "Under <dataAccess>Data access</dataAccess>, add the scopes <code>https://mail.google.com/</code>, <code>contacts.readonly</code>, <code>contacts.other.readonly</code>, <code>calendar.calendarlist.readonly</code>, <code>calendar.events</code> and <code>drive.file</code>.",
       "Under <clients>Clients</clients>, create a client of type <em>Web application</em>. Add this exact address under <em>Authorized JavaScript origins</em> and leave redirect URIs empty:<origin/>",
       "Copy the client ID and paste it here.",
     ],
@@ -166,9 +166,9 @@ const en = {
     intro:
       "Google only lets registered apps read mail. Register action0 once in your own Google Cloud project. It's free and takes about ten minutes; the README has the details.",
     steps: [
-      "Create a project, <gmailApi>enable the Gmail API</gmailApi>, for address suggestions <peopleApi>the People API</peopleApi> and, for the calendar, <calendarApi>the Google Calendar API</calendarApi>.",
+      "Create a project, <gmailApi>enable the Gmail API</gmailApi>, for address suggestions <peopleApi>the People API</peopleApi>, for the calendar <calendarApi>the Google Calendar API</calendarApi> and, for files in events, <driveApi>the Google Drive API</driveApi>.",
       "In the <authPlatform>Google Auth Platform</authPlatform>, enter an app name and your email. Under <audience>Audience</audience>, choose <em>External</em> and add every address you want to connect as a <em>test user</em>. To stay signed in for longer than 7 days, choose <em>Publish app</em> there too (it stays unverified, which is fine for your own use).",
-      "Under <dataAccess>Data access</dataAccess>, add the scopes <code>https://mail.google.com/</code>, <code>contacts.readonly</code>, <code>contacts.other.readonly</code>, <code>calendar.calendarlist.readonly</code> and <code>calendar.events</code>.",
+      "Under <dataAccess>Data access</dataAccess>, add the scopes <code>https://mail.google.com/</code>, <code>contacts.readonly</code>, <code>contacts.other.readonly</code>, <code>calendar.calendarlist.readonly</code>, <code>calendar.events</code> and <code>drive.file</code>.",
       "Under <clients>Clients</clients>, create a client of type <em>Desktop app</em>.",
       "Copy the client ID and the client secret right away (Google shows the secret only once) and paste them here.",
     ],
@@ -255,7 +255,7 @@ const en = {
     intro:
       "On Android, Google accounts sign in through Google Play services, which knows apps by their package name and signing key. Register action0 once in your Google Cloud project; the README has the details.",
     steps: [
-      "Use the Google Cloud project you set up for action0 (with the Gmail, People and Google Calendar APIs, the test users and the scopes), or create one as described in the README.",
+      "Use the Google Cloud project you set up for action0 (with the Gmail, People, Google Calendar and Google Drive APIs, the test users and the scopes), or create one as described in the README.",
       "Under <clients>Clients</clients>, create a client of type <em>Android</em> with the package name <package/> and this SHA-1 fingerprint:<sha1/>",
       "Nothing to paste here: come back and connect.",
     ],
@@ -423,9 +423,9 @@ const de: typeof en = {
     intro:
       "Google lässt nur registrierte Apps Mails lesen. Registriere diese App einmal in deinem eigenen Google-Cloud-Projekt. Das ist kostenlos und dauert etwa zehn Minuten; Details stehen im README.",
     steps: [
-      "Leg ein Projekt an, <gmailApi>aktiviere die Gmail API</gmailApi>, für Adressvorschläge <peopleApi>die People API</peopleApi> und, für den Kalender, <calendarApi>die Google Calendar API</calendarApi>.",
+      "Leg ein Projekt an, <gmailApi>aktiviere die Gmail API</gmailApi>, für Adressvorschläge <peopleApi>die People API</peopleApi>, für den Kalender <calendarApi>die Google Calendar API</calendarApi> und für Dateien an Terminen <driveApi>die Google Drive API</driveApi>.",
       "Gib in der <authPlatform>Google Auth Platform</authPlatform> einen App-Namen und deine E-Mail-Adresse ein. Wähl unter <audience>Zielgruppe (Audience)</audience> <em>Extern</em> und füge jede Adresse, die du verbinden willst, als <em>Testnutzer</em> hinzu.",
-      "Füge unter <dataAccess>Datenzugriff (Data access)</dataAccess> die Bereiche <code>https://mail.google.com/</code>, <code>contacts.readonly</code>, <code>contacts.other.readonly</code>, <code>calendar.calendarlist.readonly</code> und <code>calendar.events</code> hinzu.",
+      "Füge unter <dataAccess>Datenzugriff (Data access)</dataAccess> die Bereiche <code>https://mail.google.com/</code>, <code>contacts.readonly</code>, <code>contacts.other.readonly</code>, <code>calendar.calendarlist.readonly</code>, <code>calendar.events</code> und <code>drive.file</code> hinzu.",
       "Leg unter <clients>Clients</clients> einen Client vom Typ <em>Webanwendung</em> an. Trag genau diese Adresse unter <em>Autorisierte JavaScript-Quellen</em> ein und lass die Weiterleitungs-URIs leer:<origin/>",
       "Kopier die Client-ID und füge sie hier ein.",
     ],
@@ -512,9 +512,9 @@ const de: typeof en = {
     intro:
       "Google lässt nur registrierte Apps Mails lesen. Registriere action0 einmal in deinem eigenen Google-Cloud-Projekt. Das ist kostenlos und dauert etwa zehn Minuten; Details stehen im README.",
     steps: [
-      "Lege ein Projekt an und <gmailApi>aktiviere die Gmail API</gmailApi>, für Adressvorschläge <peopleApi>die People API</peopleApi> und für den Kalender <calendarApi>die Google Calendar API</calendarApi>.",
+      "Lege ein Projekt an und <gmailApi>aktiviere die Gmail API</gmailApi>, für Adressvorschläge <peopleApi>die People API</peopleApi>, für den Kalender <calendarApi>die Google Calendar API</calendarApi> und für Dateien an Terminen <driveApi>die Google Drive API</driveApi>.",
       "Gib in der <authPlatform>Google Auth Platform</authPlatform> einen App-Namen und deine E-Mail-Adresse ein. Wähle unter <audience>Zielgruppe</audience> <em>Extern</em> und füge jede Adresse, die du verbinden willst, als <em>Testnutzer</em> hinzu. Damit du länger als 7 Tage angemeldet bleibst, wähle dort auch <em>App veröffentlichen</em> (sie bleibt unbestätigt; für den eigenen Gebrauch passt das).",
-      "Füge unter <dataAccess>Datenzugriff</dataAccess> die Bereiche <code>https://mail.google.com/</code>, <code>contacts.readonly</code>, <code>contacts.other.readonly</code>, <code>calendar.calendarlist.readonly</code> und <code>calendar.events</code> hinzu.",
+      "Füge unter <dataAccess>Datenzugriff</dataAccess> die Bereiche <code>https://mail.google.com/</code>, <code>contacts.readonly</code>, <code>contacts.other.readonly</code>, <code>calendar.calendarlist.readonly</code>, <code>calendar.events</code> und <code>drive.file</code> hinzu.",
       "Lege unter <clients>Clients</clients> einen Client vom Typ <em>Desktop-App</em> an.",
       "Kopiere die Client-ID und gleich auch den Clientschlüssel (Google zeigt ihn nur einmal) und füge beide hier ein.",
     ],
@@ -601,7 +601,7 @@ const de: typeof en = {
     intro:
       "Auf Android melden sich Google-Konten über die Google-Play-Dienste an, die Apps an ihrem Paketnamen und Signaturschlüssel erkennen. Registriere action0 einmal in deinem Google-Cloud-Projekt; Details stehen im README.",
     steps: [
-      "Nimm das Google-Cloud-Projekt, das du für action0 eingerichtet hast (mit Gmail API, People API und Google Calendar API, den Testnutzern und den Bereichen), oder lege eines an, wie im README beschrieben.",
+      "Nimm das Google-Cloud-Projekt, das du für action0 eingerichtet hast (mit Gmail API, People API, Google Calendar API und Google Drive API, den Testnutzern und den Bereichen), oder lege eines an, wie im README beschrieben.",
       "Lege unter <clients>Clients</clients> einen Client vom Typ <em>Android</em> an, mit dem Paketnamen <package/> und diesem SHA-1-Fingerabdruck:<sha1/>",
       "Hier musst du nichts einfügen: Komm zurück und verbinde.",
     ],

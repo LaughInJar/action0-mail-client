@@ -9,16 +9,22 @@ import {
   type CalendarId,
   type CalendarProvider,
   type DateRange,
+  type DraftFile,
   type EditableEvent,
+  type EventAttachment,
+  type EventAttachments,
   type EventChange,
   type EventChanges,
+  type EventColors,
   type EventDraft,
   type RespondOptions,
   type Rsvp,
   type SeriesScope,
+  type ShowAs,
   type WriteOptions,
 } from "../../core/calendar";
 import { MailError } from "../../core/errors";
+import { CSS_COLORS } from "../../core/eventColors";
 import type { EmailAddress } from "../../core/model";
 import type { CalendarMail } from "../../core/provider";
 import {
@@ -29,6 +35,11 @@ import {
   splitRule,
   splitSeries,
 } from "../../core/recurrence";
+import {
+  attachmentData,
+  attachmentsOf,
+  encodeFiles,
+} from "../ical/attachments";
 import {
   absent,
   addZones,
@@ -92,6 +103,12 @@ import {
 import type { CalendarServerDirectory } from "./servers";
 import { DavStore } from "./store";
 
+/**
+ * Files of an event together: they're inside it, and go over the line with
+ * every sync.
+ */
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
 /** Colours for calendars that don't name one. */
 const PALETTE = ["#039be5", "#33b679", "#8e24aa", "#e67c73", "#f6bf26"];
 
@@ -152,6 +169,21 @@ export class CaldavCalendarProvider implements CalendarProvider {
   readonly canEdit = true;
   readonly maxReminders = 5;
   readonly setup = "server";
+  readonly showAsOptions: readonly ShowAs[] = ["busy", "free"];
+  readonly attachments: EventAttachments = {
+    maxBytes: MAX_FILE_BYTES,
+    list: async (event, signal) => {
+      const { occurrence, collection } = await this.#locate(
+        await loadIcal(),
+        event,
+        signal,
+      );
+      return attachmentsOf(occurrence.item.component).map((file) =>
+        onServer(file, collection.url),
+      );
+    },
+    load: (event, file, signal) => this.#file(event, file, signal),
+  };
   readonly #options: CaldavProviderOptions;
   readonly #now: () => number;
   #collections = new Map<string, Collection>();
@@ -245,6 +277,10 @@ export class CaldavCalendarProvider implements CalendarProvider {
     return calendars.map((calendar, index) =>
       index === primary ? { ...calendar, primary: true } : calendar,
     );
+  }
+
+  listColors(): Promise<EventColors> {
+    return Promise.resolve({ several: false, colors: CSS_COLORS });
   }
 
   async listEvents(
@@ -382,13 +418,19 @@ export class CaldavCalendarProvider implements CalendarProvider {
       signal,
     );
     const masterStart = master.getFirstPropertyValue("dtstart") as IcalTime;
+    const draft = draftOf(
+      occurrence,
+      master,
+      asCalendarId(collection.url),
+      this.#addresses(),
+    );
     return {
-      draft: draftOf(
-        occurrence,
-        master,
-        asCalendarId(collection.url),
-        this.#addresses(),
-      ),
+      draft: {
+        ...draft,
+        attachments: draft.attachments.map((file) =>
+          onServer(file, collection.url),
+        ),
+      },
       videoCallFixed: false,
       firstOccurrence:
         occurrence.recurrenceId === undefined ||
@@ -406,7 +448,11 @@ export class CaldavCalendarProvider implements CalendarProvider {
     if (collection.readOnly) throw readOnly();
     const uid = crypto.randomUUID();
     const url = `${collection.url}${uid}.ics`;
-    const root = newEventObject(this.#context(ICAL), draft, uid);
+    const root = newEventObject(
+      await this.#withFiles(ICAL, draft.attachments),
+      draft,
+      uid,
+    );
     let etag = await this.#put(
       collection,
       url,
@@ -437,7 +483,7 @@ export class CaldavCalendarProvider implements CalendarProvider {
     options: WriteOptions,
   ): Promise<EventChange> {
     const ICAL = await loadIcal();
-    const context = this.#context(ICAL);
+    const context = await this.#withFiles(ICAL, changes.attachments?.added);
     const located = await this.#locate(ICAL, event, options.signal);
     const { collection, url, root, master, occurrence } = located;
     if (collection.readOnly) throw readOnly();
@@ -677,6 +723,39 @@ export class CaldavCalendarProvider implements CalendarProvider {
   #context(ICAL: Ical): WriteContext {
     const me = this.#me();
     return { ICAL, now: this.#now(), ...(me ? { me } : {}) };
+  }
+
+  async #withFiles(
+    ICAL: Ical,
+    files: readonly DraftFile[] = [],
+  ): Promise<WriteContext> {
+    return { ...this.#context(ICAL), files: await encodeFiles(files) };
+  }
+
+  /** A file's bytes: from the event, or the server's own store (with the login). */
+  async #file(
+    event: CalendarEvent,
+    file: EventAttachment,
+    signal: AbortSignal | undefined,
+  ): Promise<Blob> {
+    const { occurrence, collection } = await this.#locate(
+      await loadIcal(),
+      event,
+      signal,
+    );
+    const { component } = occurrence.item;
+    const inside = attachmentData(component, file.id);
+    if (inside) return inside;
+    // Only addresses the event has, and only the calendar's own server.
+    const link = attachmentsOf(component).find(({ id }) => id === file.id)?.url;
+    if (link === undefined || hostOf(link) !== hostOf(collection.url))
+      throw new MailError("not-found", `No content for "${file.name}".`, {
+        reason: "noContent",
+        params: { name: file.name },
+      });
+    const answer = await this.#send({ method: "GET", url: link }, signal);
+    if (answer.status !== 200) throw httpError(answer);
+    return new Blob([answer.bytes ?? answer.body], { type: file.mimeType });
   }
 
   /** The server sends invitations and answers for this object itself. */
@@ -1173,8 +1252,32 @@ function hostOf(url: string): string {
   }
 }
 
+/** A file on the calendar's own server needs its login: action0 loads it itself. */
+function onServer(
+  { url, ...file }: EventAttachment,
+  calendarUrl: string,
+): EventAttachment {
+  return url === undefined || hostOf(url) === hostOf(calendarUrl)
+    ? file
+    : { ...file, url };
+}
+
 function httpError(answer: DavResponse): MailError {
   if (answer.status === 404 || answer.status === 410) return gone();
+  // The server takes less than action0 allows.
+  if (
+    answer.status === 413 ||
+    (answer.status === 403 &&
+      /max-(resource|attachment)-size/.test(answer.body))
+  )
+    return new MailError(
+      "provider",
+      "The server doesn't take events this big.",
+      {
+        status: answer.status,
+        reason: "eventFilesTooBig",
+      },
+    );
   if (answer.status === 403)
     return new MailError("unavailable", "The calendar server said no.", {
       status: 403,

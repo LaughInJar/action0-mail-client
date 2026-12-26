@@ -62,6 +62,7 @@ import { escapeHtml } from "../../lib/html";
 import { buildMessage } from "../mime/buildMessage";
 import { sendOneClickUnsubscribe } from "../oneClickUnsubscribe";
 import { SenderStore, type OwnAddress } from "../senderStore";
+import { uploadAttachment } from "./attachmentUpload";
 import {
   CATEGORIES_GROUP,
   categoryName,
@@ -115,15 +116,8 @@ import type {
   GraphMessage,
   GraphPage,
   GraphPerson,
-  GraphUploadSession,
   GraphUser,
 } from "./types";
-
-/** Files up to this size go up in one request; bigger ones use an upload session. */
-export const SMALL_ATTACHMENT_BYTES = 3 * 1024 * 1024;
-
-/** Upload session chunks: a multiple of 320 KiB, as Graph requires. */
-export const UPLOAD_CHUNK_BYTES = 12 * 320 * 1024;
 
 /** Live updates follow mail received in this many days (older mail: read state and moves only). */
 export const DELTA_WINDOW_DAYS = 30;
@@ -2367,69 +2361,17 @@ export class GraphProvider implements MailProvider {
     part: OutgoingAttachment,
     signal: AbortSignal | undefined,
   ): Promise<string | undefined> {
-    const blob = await this.#bytesOf(part, signal);
-    const options = { retry: false, ...(signal ? { signal } : {}) };
-    const inline =
-      part.contentId === undefined ? {} : { contentId: part.contentId };
-    const path = `me/messages/${enc(draftId)}/attachments`;
-    if (blob.size <= SMALL_ATTACHMENT_BYTES) {
-      const created = await this.#http.post<GraphAttachment>(
-        path,
-        {
-          "@odata.type": "#microsoft.graph.fileAttachment",
-          name: part.filename,
-          contentType: part.mimeType,
-          contentBytes: encodeBase64(new Uint8Array(await blob.arrayBuffer())),
-          isInline: part.contentId !== undefined,
-          ...inline,
-        },
-        options,
-      );
-      return created.id;
-    }
-    const session = await this.#http.post<GraphUploadSession>(
-      `${path}/createUploadSession`,
+    return uploadAttachment(
+      this.#http,
+      `me/messages/${enc(draftId)}/attachments`,
       {
-        AttachmentItem: {
-          attachmentType: "file",
-          name: part.filename,
-          size: blob.size,
-          contentType: part.mimeType,
-          isInline: part.contentId !== undefined,
-          ...inline,
-        },
+        filename: part.filename,
+        mimeType: part.mimeType,
+        content: await this.#bytesOf(part, signal),
+        ...(part.contentId === undefined ? {} : { contentId: part.contentId }),
       },
-      options,
+      signal,
     );
-    for (let start = 0; start < blob.size; start += UPLOAD_CHUNK_BYTES) {
-      try {
-        await this.#http.putChunk(
-          session.uploadUrl,
-          blob.slice(start, start + UPLOAD_CHUNK_BYTES),
-          { start, total: blob.size },
-          signal,
-        );
-      } catch (error) {
-        if (!isMailError(error, "network")) throw error;
-        // At the first chunk the browser may not be allowed to reach
-        // Outlook's upload server at all; later, the connection dropped.
-        throw new MailError(
-          "provider",
-          start === 0
-            ? `“${part.filename}” couldn’t be uploaded: Outlook’s upload server didn’t answer.`
-            : `The connection dropped while uploading “${part.filename}”.`,
-          {
-            cause: error,
-            reason:
-              start === 0
-                ? "attachmentUploadBlocked"
-                : "attachmentUploadInterrupted",
-            params: { name: part.filename },
-          },
-        );
-      }
-    }
-    return undefined;
   }
 
   /** An attachment's bytes: loaded already, or fetched from its message. */

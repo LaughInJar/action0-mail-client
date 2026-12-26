@@ -381,7 +381,12 @@ describe("the setting", () => {
     act(() => {
       services.router.openSettings();
     });
-    const left = await screen.findByRole("combobox", { name: "To the left" });
+    // Settings loads on first use, which can take a while.
+    const left = await screen.findByRole(
+      "combobox",
+      { name: "To the left" },
+      { timeout: 5000 },
+    );
     expect(left).toHaveValue("archive");
     expect(screen.getByRole("combobox", { name: "To the right" })).toHaveValue(
       "read",

@@ -373,6 +373,9 @@ describe("GraphCalendarProvider changes", () => {
         videoCall: true,
         repeat: { kind: "weekly", until: "2026-12-31" },
         reminders: [],
+        colorIds: [],
+        showAs: "busy",
+        attachments: [],
       },
       { notify: false },
     );
@@ -660,11 +663,262 @@ describe("GraphCalendarProvider changes", () => {
 });
 
 describe("Outlook's events in lists", () => {
-  it("ask whether they're tentative", () => {
-    expect(EVENT_SELECT.split(",")).toContain("showAs");
+  it("ask for their categories, busy/free and whether they have files", () => {
+    expect(EVENT_SELECT.split(",")).toEqual(
+      expect.arrayContaining(["showAs", "categories", "hasAttachments"]),
+    );
     expect(
-      toCalendarEvent("cal", { ...event, showAs: "tentative" }).status,
-    ).toBe("tentative");
+      toCalendarEvent("cal", {
+        ...event,
+        showAs: "tentative",
+        categories: ["Team"],
+        hasAttachments: true,
+      }),
+    ).toMatchObject({
+      status: "confirmed",
+      showAs: "tentative",
+      colorIds: ["Team"],
+      hasAttachments: true,
+    });
+    expect(toCalendarEvent("cal", { ...event, showAs: "oof" }).showAs).toBe(
+      "away",
+    );
+    expect(
+      toCalendarEvent("cal", { ...event, showAs: "busy" }),
+    ).not.toHaveProperty("showAs");
+  });
+
+  it("take their colours from the account's categories", async () => {
+    server.use(
+      http.get(url("me/outlook/masterCategories"), () =>
+        HttpResponse.json({
+          value: [
+            { id: "1", displayName: "Team", color: "preset7" },
+            { id: "2", displayName: "Plain", color: "none" },
+          ],
+        }),
+      ),
+    );
+    expect(await setup().provider.listColors()).toEqual({
+      several: true,
+      colors: [
+        {
+          id: "Team",
+          name: "Team",
+          color: expect.stringMatching(/^#[0-9a-f]{6}$/i) as unknown,
+        },
+        { id: "Plain", name: "Plain" },
+      ],
+    });
+  });
+});
+
+describe("Files of Outlook events", () => {
+  const cal = asCalendarId("cal");
+  const report = {
+    id: "new-1",
+    name: "Report.txt",
+    mimeType: "text/plain",
+    size: 5,
+    content: new Blob(["hello"], { type: "text/plain" }),
+  };
+  const draft = {
+    calendarId: cal,
+    title: "Planning",
+    start: { dateTime: "2026-10-22T13:00:00.000Z", timeZone: "Europe/Vienna" },
+    end: { dateTime: "2026-10-22T14:00:00.000Z", timeZone: "Europe/Vienna" },
+    location: "",
+    descriptionHtml: "",
+    guests: [{ address: "anna@contoso.com" }],
+    videoCall: false,
+    repeat: null,
+    reminders: [],
+    colorIds: ["Team"],
+    showAs: "elsewhere" as const,
+    attachments: [report],
+  };
+
+  /** Outlook with one event and its files; every write is noted in order. */
+  function serve(failUploads = false) {
+    const calls: { what: string; body?: Record<string, unknown> }[] = [];
+    const files = new Map<string, Record<string, unknown>>([
+      [
+        "f1",
+        {
+          "@odata.type": "#microsoft.graph.fileAttachment",
+          id: "f1",
+          name: "Agenda.pdf",
+          contentType: "application/pdf",
+          size: 3,
+          isInline: false,
+        },
+      ],
+      [
+        "link",
+        {
+          "@odata.type": "#microsoft.graph.referenceAttachment",
+          id: "link",
+          name: "Shared.docx",
+          size: 0,
+          isInline: false,
+        },
+      ],
+    ]);
+    let next = 0;
+    const own: GraphEvent = {
+      ...event,
+      isOrganizer: true,
+      categories: ["Team"],
+      showAs: "free",
+      hasAttachments: true,
+    };
+    const note = async (request: Request) => {
+      const text = await request.text();
+      const body = text
+        ? (JSON.parse(text) as Record<string, unknown>)
+        : undefined;
+      const { pathname } = new URL(request.url);
+      calls.push({
+        what: `${request.method} ${decodeURIComponent(pathname).replace("/v1.0/me/", "")}`,
+        ...(body ? { body } : {}),
+      });
+      return body ?? {};
+    };
+    server.use(
+      http.get(url("me/events/:id"), () => HttpResponse.json(own)),
+      http.get(url("me/events/:id/attachments"), () =>
+        HttpResponse.json({ value: [...files.values()] }),
+      ),
+      http.get(url("me/events/:id/attachments/:file/$value"), () =>
+        HttpResponse.arrayBuffer(new TextEncoder().encode("pdf").buffer),
+      ),
+      http.post(url("me/events/:id/attachments"), async ({ request }) => {
+        const body = await note(request);
+        if (failUploads)
+          return HttpResponse.json({ error: { code: "no" } }, { status: 400 });
+        next += 1;
+        const file = { ...body, id: `up-${String(next)}` };
+        files.set(file.id, file);
+        return HttpResponse.json(file);
+      }),
+      http.delete(
+        url("me/events/:id/attachments/:file"),
+        async ({ request, params }) => {
+          await note(request);
+          files.delete(String(params.file));
+          return new HttpResponse(null, { status: 204 });
+        },
+      ),
+      http.post(url("me/calendars/:cal/events"), async ({ request }) =>
+        HttpResponse.json({
+          ...own,
+          ...(await note(request)),
+          id: "created",
+          start: own.start,
+          end: own.end,
+        }),
+      ),
+      http.patch(url("me/events/:id"), async ({ request }) =>
+        HttpResponse.json({
+          ...own,
+          ...(await note(request)),
+          start: own.start,
+          end: own.end,
+        }),
+      ),
+      http.delete(url("me/events/:id"), async ({ request }) => {
+        await note(request);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    return { calls, files, own };
+  }
+
+  it("list what's attached; links to OneDrive only open", async () => {
+    const { own } = serve();
+    const { provider } = setup();
+    const files = await provider.attachments.list(toCalendarEvent("cal", own));
+    expect(files).toEqual([
+      { id: "f1", name: "Agenda.pdf", mimeType: "application/pdf", size: 3 },
+      expect.objectContaining({ id: "link", name: "Shared.docx", fixed: true }),
+    ]);
+    const [pdf] = files;
+    if (!pdf) throw new Error("No file");
+    const blob = await provider.attachments.load(
+      toCalendarEvent("cal", own),
+      pdf,
+    );
+    expect(await blob.text()).toBe("pdf");
+  });
+
+  it("reach a new event before its guests are invited", async () => {
+    const { calls } = serve();
+    const { event: created } = await setup().provider.createEvent(draft, {
+      notify: true,
+    });
+    expect(calls.map(({ what }) => what)).toEqual([
+      "POST calendars/cal/events",
+      "POST events/created/attachments",
+      "PATCH events/created",
+    ]);
+    expect(calls[0]?.body).toMatchObject({
+      attendees: [],
+      categories: ["Team"],
+      showAs: "workingElsewhere",
+    });
+    expect(calls[1]?.body).toMatchObject({
+      name: "Report.txt",
+      contentType: "text/plain",
+      contentBytes: btoa("hello"),
+    });
+    expect(calls[2]?.body).toMatchObject({
+      attendees: [{ emailAddress: { address: "anna@contoso.com" } }],
+    });
+    expect(created.hasAttachments).toBe(true);
+  });
+
+  it("take the new event away again when one can't be uploaded", async () => {
+    const { calls } = serve(true);
+    await expect(
+      setup().provider.createEvent(draft, { notify: true }),
+    ).rejects.toThrow();
+    expect(calls.at(-1)?.what).toBe("DELETE events/created");
+    expect(calls.some(({ what }) => what.startsWith("PATCH"))).toBe(false);
+  });
+
+  it("are added and removed before the update goes out, and undo puts them back", async () => {
+    const { calls, files, own } = serve();
+    const change = await setup().provider.updateEvent(
+      toCalendarEvent("cal", own),
+      { attachments: { added: [report], removed: ["f1"] } },
+      "all",
+      { notify: true },
+    );
+    expect(calls.map(({ what }) => what)).toEqual([
+      "POST events/AAMk-1/attachments",
+      "DELETE events/AAMk-1/attachments/f1",
+      "PATCH events/AAMk-1",
+    ]);
+    await change.undo({ notify: true });
+    expect([...files.values()].map(({ name }) => name)).toEqual([
+      "Shared.docx",
+      "Agenda.pdf",
+    ]);
+  });
+
+  it("changes categories and busy/free, and puts them back", async () => {
+    const { calls, own } = serve();
+    const change = await setup().provider.updateEvent(
+      toCalendarEvent("cal", own),
+      { colorIds: [], showAs: "away" },
+      "all",
+      { notify: false },
+    );
+    await change.undo({ notify: false });
+    expect(calls.map(({ body }) => body)).toEqual([
+      { categories: [], showAs: "oof" },
+      { categories: ["Team"], showAs: "free" },
+    ]);
   });
 });
 

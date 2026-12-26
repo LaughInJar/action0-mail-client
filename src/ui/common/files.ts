@@ -25,6 +25,13 @@ export function releaseObjectUrls(blobs: Iterable<Blob>): void {
   }
 }
 
+/** Whether files are being dragged (rather than text, or a mail). */
+export function dragsFiles(event: DragEvent): boolean {
+  // Synthetic drag events (tests, some browsers' internal drags) may lack types.
+  const types: readonly string[] | undefined = event.dataTransfer?.types;
+  return types?.includes("Files") === true;
+}
+
 /** How an attachment opens. */
 export type AttachmentKind = "image" | "pdf" | "download";
 

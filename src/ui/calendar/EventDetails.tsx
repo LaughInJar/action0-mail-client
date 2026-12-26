@@ -1,20 +1,31 @@
-import { useMemo, type CSSProperties } from "react";
+import { useMemo } from "react";
 import { isAllDay } from "../../core/calendar";
-import type { PlacedEvent } from "../../data/calendar";
+import {
+  useCalendarSources,
+  useEventColors,
+  useEventFiles,
+  useLoadEventFile,
+  type PlacedEvent,
+} from "../../data/calendar";
 import { useT } from "../../i18n/context";
 import { buildMailDocument } from "../../security/mailDocument";
 import { sanitizeMailHtml } from "../../security/sanitize";
+import { errorMessage } from "../common/errorMessage";
+import { FileList } from "../common/FileList";
 import { Icon } from "../common/Icon";
 import { IconButton } from "../common/IconButton";
 import { SafeHtmlFrame } from "../reader/SafeHtmlFrame";
-import { titleOf, whenText } from "./format";
+import { colorChoices } from "./colors";
+import { ColorDot } from "./EventColorField";
+import { eventColor, titleOf, whenText } from "./format";
 import { reminderLabel } from "./reminderLabels";
 import { RsvpButtons } from "./RsvpButtons";
 
 /**
  * An event in full: when (and the zone it was planned in), where, the
- * meeting link, the description (sanitized, in the mail frame), organizer
- * and guests with their answers, and the answer buttons for invitations.
+ * meeting link, the description (sanitized, in the mail frame), its files,
+ * organizer and guests with their answers, and the answer buttons for
+ * invitations.
  */
 export function EventDetails({
   placed,
@@ -45,12 +56,19 @@ export function EventDetails({
     [html],
   );
   const guests = event.attendees.filter((attendee) => !attendee.resource);
+  const colors = useEventColors(useCalendarSources()).get(source.key);
+  const categories =
+    colors?.several && event.colorIds
+      ? colorChoices(colors, event.colorIds, t).filter(({ id }) =>
+          event.colorIds?.includes(id),
+        )
+      : [];
 
   return (
     <article
       aria-label={title}
       className="flex h-full min-h-0 flex-col bg-white dark:bg-zinc-950"
-      style={{ "--event-color": calendar.color } as CSSProperties}
+      style={eventColor(placed)}
     >
       <div className="flex items-start gap-2 border-b border-zinc-200 p-3 dark:border-zinc-800">
         <span
@@ -92,8 +110,30 @@ export function EventDetails({
             {event.status === "tentative" && (
               <p className="text-xs text-zinc-500">{c.tentativeEvent}</p>
             )}
+            {event.showAs !== undefined && event.showAs !== "busy" && (
+              <p className="text-xs text-zinc-500">
+                {c.showAs.shownAs(c.showAs.options[event.showAs])}
+              </p>
+            )}
           </div>
         </div>
+
+        {categories.length > 0 && (
+          <div className="flex gap-3">
+            <Icon name="tag" className="mt-0.5 size-4 shrink-0 text-zinc-500" />
+            <ul
+              aria-label={c.eventColour.categories}
+              className="flex min-w-0 flex-wrap gap-x-3 gap-y-1"
+            >
+              {categories.map(({ id, name, color }) => (
+                <li key={id} className="flex min-w-0 items-center gap-1.5">
+                  <ColorDot color={color} />
+                  <span className="truncate">{name}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         {(event.reminders?.length ?? 0) > 0 && (
           <div className="flex gap-3">
@@ -196,6 +236,8 @@ export function EventDetails({
           </p>
         )}
 
+        {event.hasAttachments && <EventFiles placed={placed} />}
+
         <p className="flex items-center gap-2 text-xs text-zinc-500">
           <Icon name="calendar" className="size-3.5" />
           {c.calendarLine(calendar.name, source.label)}
@@ -213,5 +255,33 @@ export function EventDetails({
         )}
       </div>
     </article>
+  );
+}
+
+/** An event's files, loaded when its details open. */
+function EventFiles({ placed }: { placed: PlacedEvent }) {
+  const t = useT();
+  const c = t.calendar.files;
+  const { data: files, error } = useEventFiles(placed);
+  const load = useLoadEventFile(placed);
+  if (files?.length === 0) return null;
+  return (
+    <section aria-label={c.label} className="flex gap-3">
+      <Icon name="paperclip" className="mt-0.5 size-4 shrink-0 text-zinc-500" />
+      <div className="min-w-0 flex-1">
+        {files ? (
+          <FileList
+            files={files.map((file) => ({ ...file, filename: file.name }))}
+            load={load}
+          />
+        ) : error ? (
+          <p role="alert" className="text-red-700 dark:text-red-400">
+            {c.couldntLoad(errorMessage(error, t))}
+          </p>
+        ) : (
+          <p className="text-zinc-500">{c.loading}</p>
+        )}
+      </div>
+    </section>
   );
 }

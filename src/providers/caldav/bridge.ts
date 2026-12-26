@@ -36,6 +36,8 @@ export interface DavResponse {
   /** Lower-case names. */
   readonly headers: Readonly<Record<string, string>>;
   readonly body: string;
+  /** The body as it came, for files. */
+  readonly bytes?: Uint8Array<ArrayBuffer>;
 }
 
 /**

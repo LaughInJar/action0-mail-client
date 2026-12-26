@@ -7,9 +7,13 @@ import {
   type CalendarId,
   type CalendarProvider,
   type DateRange,
+  type DraftFile,
   type EditableEvent,
+  type EventAttachment,
+  type EventAttachments,
   type EventChange,
   type EventChanges,
+  type EventColors,
   type EventDraft,
   type EventTime,
   type ReminderSync,
@@ -18,9 +22,11 @@ import {
   type ResponseStatus,
   type Rsvp,
   type SeriesScope,
+  type ShowAs,
   type WriteOptions,
 } from "../../core/calendar";
 import { MailError } from "../../core/errors";
+import { GOOGLE_COLORS } from "../../core/eventColors";
 import type { EmailAddress } from "../../core/model";
 import {
   dayAfter,
@@ -55,6 +61,9 @@ export interface FakeEventTemplate {
   readonly uid?: string;
   /** Reminders, minutes before the start. */
   readonly reminders?: readonly number[];
+  readonly colorIds?: readonly string[];
+  readonly showAs?: ShowAs;
+  readonly attachments?: readonly DraftFile[];
 }
 
 /** In-memory content of a fake calendar source. */
@@ -64,6 +73,10 @@ export interface FakeCalendarData {
   readonly me: EmailAddress;
   /** "Now", to place the events around. */
   readonly now: number;
+  /** The events' colours: Google's (the default), or categories like Outlook's. */
+  readonly colors?: EventColors;
+  /** What events can show as (default: busy and free). */
+  readonly showAsOptions?: readonly ShowAs[];
 }
 
 /** A write the fake provider took, for tests. */
@@ -83,6 +96,9 @@ interface FakeFields {
   readonly guests: readonly EmailAddress[];
   readonly videoCall: boolean;
   readonly reminders: readonly number[];
+  readonly colorIds: readonly string[];
+  readonly showAs: ShowAs;
+  readonly files: readonly DraftFile[];
 }
 
 /** An event or series as the fake calendar stores it. */
@@ -175,6 +191,8 @@ export class FakeCalendarProvider implements CalendarProvider {
   readonly canEdit = true;
   readonly guestNotices: "ask" | "always";
   readonly maxReminders: number;
+  readonly showAsOptions: readonly ShowAs[];
+  readonly attachments: EventAttachments;
   readonly reminderSync?: ReminderSync;
   /** Dismissed or snoozed reminders (Outlook-like), by event id. */
   readonly #reminderState = new Map<
@@ -187,11 +205,14 @@ export class FakeCalendarProvider implements CalendarProvider {
   readonly #records = new Map<string, FakeRecord>();
   readonly #emitter = new Emitter();
   #access: CalendarAccess;
+  #driveAccess: CalendarAccess = "missing";
   #created = 0;
   /** Set to make answers and changes fail (to exercise rollback). */
   failWrites = false;
   /** Set to make mails to guests and organizers fail while changes go through. */
   failMails = false;
+  /** Guests files can't be shared with (with `filesInDrive`). */
+  unshareable: readonly string[] = [];
   /** Every write, oldest first (for tests). */
   readonly writes: FakeCalendarWrite[] = [];
 
@@ -203,9 +224,42 @@ export class FakeCalendarProvider implements CalendarProvider {
       guestNotices?: "ask" | "always";
       /** Keeps reminders itself like Outlook (one per event, synced snoozes). */
       syncedReminders?: boolean;
+      /** Files go to a drive like Google's, which has to be allowed first. */
+      filesInDrive?: boolean;
     } = {},
   ) {
     this.#data = data;
+    this.showAsOptions = data.showAsOptions ?? ["busy", "free"];
+    this.attachments = {
+      maxBytes: 25 * 1024 * 1024,
+      ...(options.filesInDrive
+        ? {
+            inDrive: true as const,
+            access: () => this.#driveAccess,
+            requestAccess: () => {
+              this.#driveAccess = "granted";
+              this.#emitter.emit();
+              return Promise.resolve();
+            },
+          }
+        : {}),
+      list: async (event, signal) => {
+        await this.#ready(signal);
+        return this.#files(event).map(withoutContent);
+      },
+      load: async (event, file, signal) => {
+        await this.#ready(signal);
+        const content = this.#files(event).find(
+          ({ id }) => id === file.id,
+        )?.content;
+        if (!content)
+          throw new MailError("not-found", `No content for "${file.name}".`, {
+            reason: "noContent",
+            params: { name: file.name },
+          });
+        return content;
+      },
+    };
     this.#latencyMs = options.latencyMs ?? 0;
     this.#access = options.access ?? "granted";
     this.guestNotices = options.guestNotices ?? "ask";
@@ -262,6 +316,16 @@ export class FakeCalendarProvider implements CalendarProvider {
   async listCalendars(signal?: AbortSignal): Promise<readonly Calendar[]> {
     await this.#ready(signal);
     return this.#data.calendars;
+  }
+
+  async listColors(signal?: AbortSignal): Promise<EventColors> {
+    await this.#ready(signal);
+    return this.#data.colors ?? { several: false, colors: GOOGLE_COLORS };
+  }
+
+  #files(event: CalendarEvent): readonly DraftFile[] {
+    const { record, day } = this.#find(event);
+    return this.#fields(record, day)?.files ?? [];
   }
 
   async listEvents(
@@ -342,6 +406,9 @@ export class FakeCalendarProvider implements CalendarProvider {
         videoCall: this.#fields(record, day)?.videoCall ?? false,
         repeat: repeat?.kind === "custom" || !repeat ? repeat : { ...repeat },
         reminders: event.reminders ?? [],
+        colorIds: event.colorIds ?? [],
+        showAs: event.showAs ?? "busy",
+        attachments: this.#files(event).map(withoutContent),
       },
       videoCallFixed: false,
       firstOccurrence: day === dayOfTime(record.start),
@@ -361,13 +428,17 @@ export class FakeCalendarProvider implements CalendarProvider {
       calendarId: draft.calendarId,
       uid: `${id}@demo.example`,
       exceptions: {},
-      ...fieldsOf(draft),
+      ...fieldsOf(
+        { ...draft, attachments: { added: draft.attachments, removed: [] } },
+        [],
+      ),
       repeat: draft.repeat?.kind === "custom" ? null : draft.repeat,
       ...(draft.videoCall ? { meetingUrl: `https://meet.example/${id}` } : {}),
     };
     this.#records.set(id, record);
     this.writes.push({ kind: "create", notify: options.notify });
     if (options.notify) this.#mail(options);
+    this.#share(draft.attachments, draft.guests, options);
     this.#emitter.emit();
     const event = this.#occurrence(record, dayOfTime(record.start));
     if (!event) throw new Error("A new event has its first occurrence.");
@@ -386,7 +457,9 @@ export class FakeCalendarProvider implements CalendarProvider {
     const before = new Map<string, FakeRecord | undefined>([
       [record.id, record],
     ]);
-    const fields = fieldsOf(changes);
+    const files =
+      (scope === "all" ? record : this.#fields(record, day))?.files ?? [];
+    const fields = fieldsOf(changes, files);
     const repeating = record.repeat !== null;
     const first = day === dayOfTime(record.start);
 
@@ -452,6 +525,11 @@ export class FakeCalendarProvider implements CalendarProvider {
     }
     this.writes.push({ kind: "update", scope, notify: options.notify });
     if (options.notify) this.#mail(options);
+    this.#share(
+      changes.attachments?.added ?? [],
+      changes.guests ?? event.attendees.map(({ address }) => address),
+      options,
+    );
     this.#emitter.emit();
     return { undo: this.#undoFor(before) };
   }
@@ -531,6 +609,25 @@ export class FakeCalendarProvider implements CalendarProvider {
     send().catch((error: unknown) => onUnsent?.({ error, resend: send }));
   }
 
+  /** "Shares" new files with the guests, as far as {@link unshareable} allows. */
+  #share(
+    files: readonly DraftFile[],
+    guests: readonly EmailAddress[],
+    { onFileProblem }: WriteOptions,
+  ) {
+    const refused = guests
+      .map(({ address }) => address)
+      .filter((address) => this.unshareable.includes(address));
+    if (refused.length === 0) return;
+    for (const { name } of files)
+      onFileProblem?.({
+        kind: "notShared",
+        name,
+        url: "https://drive.example/file",
+        guests: refused,
+      });
+  }
+
   #checkWrites() {
     if (this.failWrites)
       throw new MailError("provider", "The demo server refused the change.", {
@@ -577,6 +674,9 @@ export class FakeCalendarProvider implements CalendarProvider {
       guests: template.attendees ?? [],
       videoCall: template.meetingUrl !== undefined,
       reminders: template.reminders ?? [],
+      colorIds: template.colorIds ?? [],
+      showAs: template.showAs ?? "busy",
+      files: template.attachments ?? [],
       ...(template.invited ? { invited: template.invited } : {}),
       uid: template.uid ?? `${template.key}@demo.example`,
       repeat: !weekdays
@@ -641,6 +741,9 @@ export class FakeCalendarProvider implements CalendarProvider {
       ...(record.repeat !== null ? { seriesId: record.id } : {}),
       organizedByMe: mine,
       ...(fields.reminders.length > 0 ? { reminders: fields.reminders } : {}),
+      ...(fields.colorIds.length > 0 ? { colorIds: fields.colorIds } : {}),
+      ...(fields.showAs !== "busy" ? { showAs: fields.showAs } : {}),
+      ...(fields.files.length > 0 ? { hasAttachments: true as const } : {}),
       uid: record.uid,
     };
     const answer = this.#responses.get(id);
@@ -658,10 +761,22 @@ export class FakeCalendarProvider implements CalendarProvider {
   }
 }
 
-/** The stored fields of a draft or of changes. */
-function fieldsOf(changes: EventDraft): FakeFields;
-function fieldsOf(changes: EventChanges): Partial<FakeFields>;
-function fieldsOf(changes: EventChanges): Partial<FakeFields> {
+const withoutContent = ({ content: _, ...file }: DraftFile): EventAttachment =>
+  file;
+
+/** The stored fields of a draft or of changes to an event with these `files`. */
+function fieldsOf(
+  changes: Required<EventChanges>,
+  files: readonly DraftFile[],
+): FakeFields;
+function fieldsOf(
+  changes: EventChanges,
+  files: readonly DraftFile[],
+): Partial<FakeFields>;
+function fieldsOf(
+  changes: EventChanges,
+  files: readonly DraftFile[],
+): Partial<FakeFields> {
   return {
     ...(changes.title !== undefined ? { title: changes.title } : {}),
     ...(changes.start !== undefined ? { start: changes.start } : {}),
@@ -680,6 +795,18 @@ function fieldsOf(changes: EventChanges): Partial<FakeFields> {
       : {}),
     ...(changes.reminders !== undefined
       ? { reminders: changes.reminders }
+      : {}),
+    ...(changes.colorIds !== undefined ? { colorIds: changes.colorIds } : {}),
+    ...(changes.showAs !== undefined ? { showAs: changes.showAs } : {}),
+    ...(changes.attachments !== undefined
+      ? {
+          files: [
+            ...files.filter(
+              ({ id }) => !changes.attachments?.removed.includes(id),
+            ),
+            ...changes.attachments.added,
+          ],
+        }
       : {}),
   };
 }

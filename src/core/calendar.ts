@@ -7,6 +7,7 @@
  * persist them unchanged.
  */
 import { MailError } from "./errors";
+import type { PaletteKey } from "./eventColors";
 import type { Brand } from "./ids";
 import type { EmailAddress } from "./model";
 
@@ -57,6 +58,51 @@ export type EventTime =
   | { readonly dateTime: string; readonly timeZone?: string }
   | { readonly date: string };
 
+/**
+ * How an event's time shows to others: `busy` or `free` everywhere;
+ * Outlook also knows `tentative`, `away` (out of office) and `elsewhere`
+ * (working elsewhere).
+ */
+export type ShowAs = "busy" | "free" | "tentative" | "away" | "elsewhere";
+
+/** A colour an event can have: one of a palette, or a category (Outlook). */
+export interface EventColor {
+  /** Opaque; what {@link CalendarEvent.colorIds} names. */
+  readonly id: string;
+  /** A category's name; palette colours have a `key` instead. */
+  readonly name?: string;
+  /** Which palette colour it is (its name is the UI's). */
+  readonly key?: PaletteKey;
+  /** CSS colour (categories may have none). */
+  readonly color?: string;
+}
+
+/** The colours a source's events can have. */
+export interface EventColors {
+  /** An event can have several (categories); the first coloured one shows. */
+  readonly several: boolean;
+  readonly colors: readonly EventColor[];
+}
+
+/** A file attached to an event. */
+export interface EventAttachment {
+  /** Opaque. */
+  readonly id: string;
+  readonly name: string;
+  readonly mimeType: string;
+  /** Bytes, if known. */
+  readonly size?: number;
+  /** It opens in the browser (a file in Drive, a link) rather than being loaded. */
+  readonly url?: string;
+  /** It can't be taken off, since undo couldn't put it back (links to OneDrive). */
+  readonly fixed?: true;
+}
+
+/** An attachment in the editor: one the event has, or a new file (`content`). */
+export interface DraftFile extends EventAttachment {
+  readonly content?: Blob;
+}
+
 /** Someone invited to an event. */
 export interface Attendee {
   readonly address: EmailAddress;
@@ -91,6 +137,20 @@ export interface CalendarEvent {
   readonly organizedByMe: boolean;
   /** Its reminders: minutes before it starts (on-screen ones; none if absent). */
   readonly reminders?: readonly number[];
+  /** Its colour or categories, as {@link CalendarProvider.listColors} lists them. */
+  readonly colorIds?: readonly string[];
+  /**
+   * The CSS colour of `colorIds`, where the event says it (Google, calendar
+   * servers); otherwise the first coloured one counts.
+   */
+  readonly color?: string;
+  /** How its time shows to others (`busy` if absent). */
+  readonly showAs?: ShowAs;
+  /**
+   * It has files: {@link EventAttachments.list} says which (they never go
+   * into the event, which is cached in the browser).
+   */
+  readonly hasAttachments?: true;
   /** The iCalendar UID, which links invitation mails to the event. */
   readonly uid?: string;
   /** The event in the provider's own calendar app. */
@@ -157,10 +217,26 @@ export interface EventDraft {
   readonly repeat: Repeat | null;
   /** Minutes before it starts (at most the provider's `maxReminders`). */
   readonly reminders: readonly number[];
+  /** Its colour (at most one) or categories; none for the calendar's colour. */
+  readonly colorIds: readonly string[];
+  readonly showAs: ShowAs;
+  /** Every file it should have: those it keeps, and new ones with content. */
+  readonly attachments: readonly DraftFile[];
+}
+
+/**
+ * Files that are added to an event, and those (ids) taken off it: what was
+ * attached elsewhere meanwhile stays.
+ */
+export interface FileChanges {
+  readonly added: readonly DraftFile[];
+  readonly removed: readonly string[];
 }
 
 /** The fields of an event that change; the calendar can't. */
-export type EventChanges = Partial<Omit<EventDraft, "calendarId">>;
+export type EventChanges = Partial<
+  Omit<EventDraft, "calendarId" | "attachments">
+> & { readonly attachments?: FileChanges };
 
 /** Which occurrences of a repeating event a change is for. */
 export type SeriesScope = "this" | "following" | "all";
@@ -179,7 +255,26 @@ export interface WriteOptions {
    * schedule). The change isn't rejected then.
    */
   readonly onUnsent?: (unsent: UnsentMail) => void;
+  /**
+   * Called when the change went through, but some guests may not be able to
+   * open a file (Drive refused to share it with them without a mail of its
+   * own), or a file couldn't go along (links to OneDrive, when a series is
+   * split).
+   */
+  readonly onFileProblem?: (problem: FileProblem) => void;
 }
+
+/** What didn't work out with an event's files, while the event was saved. */
+export type FileProblem =
+  | {
+      readonly kind: "notShared";
+      readonly name: string;
+      /** Where it can be shared by hand. */
+      readonly url: string;
+      /** Addresses of the guests who can't open it. */
+      readonly guests: readonly string[];
+    }
+  | { readonly kind: "notCopied"; readonly names: readonly string[] };
 
 /** Mails about a change that couldn't be sent, while the change was saved. */
 export interface UnsentMail {
@@ -222,6 +317,30 @@ export interface ReminderSync {
   snooze(eventId: EventId, until: string): Promise<void>;
 }
 
+/** Files of events, for providers that have them. */
+export interface EventAttachments {
+  /** All files of an event together (bytes); 0: files can't be added. */
+  readonly maxBytes: number;
+  /** How many files an event can have, if there's a limit. */
+  readonly maxFiles?: number;
+  /** New files go to the user's Google Drive, and guests can read them there. */
+  readonly inDrive?: true;
+  /** Whether files can be added yet; without `access` they always can. */
+  readonly access?: () => CalendarAccess;
+  /** Asks the user for what adding files needs (a popup): call it from a click. */
+  readonly requestAccess?: () => Promise<void>;
+  list(
+    event: CalendarEvent,
+    signal?: AbortSignal,
+  ): Promise<readonly EventAttachment[]>;
+  /** The bytes of a file without a `url`. */
+  load(
+    event: CalendarEvent,
+    attachment: EventAttachment,
+    signal?: AbortSignal,
+  ): Promise<Blob>;
+}
+
 /** A change that went through, and how to take it back. */
 export interface EventChange {
   /** Takes the change back (Undo); rejects with a `MailError`. */
@@ -249,6 +368,10 @@ export interface CalendarProvider {
   readonly guestNotices: "ask" | "always" | "never";
   /** How many reminders an event can have (0: they can't be set). */
   readonly maxReminders: number;
+  /** What {@link EventDraft.showAs} can be. */
+  readonly showAsOptions: readonly ShowAs[];
+  /** Events' files, if the provider has any. */
+  readonly attachments?: EventAttachments;
   /** The provider keeps reminders (and their snoozes) itself. */
   readonly reminderSync?: ReminderSync;
   /**
@@ -272,6 +395,9 @@ export interface CalendarProvider {
     range: DateRange,
     signal?: AbortSignal,
   ): Promise<readonly CalendarEvent[]>;
+
+  /** The colours (or categories) its events can have. */
+  listColors(signal?: AbortSignal): Promise<EventColors>;
 
   /**
    * Answers an invitation; the organizer is told as the provider usually
@@ -321,6 +447,8 @@ export interface CalendarProvider {
 
   /**
    * Changes an event, or its series from this occurrence on, or all of it.
+   * `colorIds` and `showAs` are the user's own, so they can change on
+   * events of others too (`this` or `all`).
    * Time changes move a series by the same amount; "this and following"
    * ends the series before the occurrence and starts a new one.
    */
@@ -355,6 +483,16 @@ export function repeatFixedError(): MailError {
   return new MailError("unavailable", "This repeat can't move by days.", {
     reason: "repeatFixed",
   });
+}
+
+/** How a new event's time shows, as Google and Outlook have it: all-day ones as free. */
+export function defaultShowAs(allDay: boolean): ShowAs {
+  return allDay ? "free" : "busy";
+}
+
+/** Bytes of these files together. */
+export function filesSize(files: readonly EventAttachment[]): number {
+  return files.reduce((sum, file) => sum + (file.size ?? 0), 0);
 }
 
 /** Start of an event time as epoch ms (all-day dates at local midnight). */

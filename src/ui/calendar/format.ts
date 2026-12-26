@@ -140,9 +140,9 @@ export function viewTitle(
   }
 }
 
-/** Style variables of an event in its calendar's colour. */
+/** Style variables of an event in its colour. */
 export function eventColor(placed: PlacedEvent): Record<string, string> {
-  return { "--event-color": placed.calendar.color };
+  return { "--event-color": placed.color };
 }
 
 /** All-day first, then by start time. */

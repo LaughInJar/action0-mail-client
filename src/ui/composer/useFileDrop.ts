@@ -1,21 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { useUi } from "../../state/context";
+import { dragsFiles } from "../common/files";
 import type { ComposeActions } from "./useComposeActions";
-
-const hasFiles = (event: DragEvent) => {
-  // Synthetic drag events (tests, some browsers' internal drags) may lack types.
-  const types: readonly string[] | undefined = event.dataTransfer?.types;
-  return types?.includes("Files") === true;
-};
 
 /**
  * Files dropped on the app: they start a new mail (or, while a composer is
- * open, are attached to it). The browser never opens a dropped file in
- * place of the app. Returns whether to show the "drop to start a mail"
+ * open, are attached to it; while an event is being written, to that). The
+ * browser never opens a dropped file in place of the app. Returns whether to show the "drop to start a mail"
  * overlay (only while no composer is open).
  */
 export function useFileDrop(actions: ComposeActions): boolean {
   const composerOpen = useUi((state) => state.composer !== null);
+  const eventOpen = useUi((state) => state.eventForm !== null);
   const [dragging, setDragging] = useState(false);
   const attach = useRef(actions.attachFiles);
   useEffect(() => {
@@ -25,23 +21,23 @@ export function useFileDrop(actions: ComposeActions): boolean {
   useEffect(() => {
     let depth = 0;
     const onDragEnter = (event: DragEvent) => {
-      if (!hasFiles(event)) return;
+      if (!dragsFiles(event)) return;
       depth++;
       setDragging(true);
     };
     const onDragOver = (event: DragEvent) => {
-      if (hasFiles(event)) event.preventDefault();
+      if (dragsFiles(event)) event.preventDefault();
     };
     const onDragLeave = (event: DragEvent) => {
-      if (!hasFiles(event)) return;
+      if (!dragsFiles(event)) return;
       depth = Math.max(0, depth - 1);
       if (depth === 0) setDragging(false);
     };
     const onDrop = (event: DragEvent) => {
-      if (!hasFiles(event)) return;
+      if (!dragsFiles(event)) return;
       depth = 0;
       setDragging(false);
-      // The composer handles drops on itself first.
+      // The composer and the event editor handle their drops first.
       const handled = event.defaultPrevented;
       event.preventDefault();
       if (!handled) attach.current(Array.from(event.dataTransfer?.files ?? []));
@@ -58,5 +54,5 @@ export function useFileDrop(actions: ComposeActions): boolean {
     };
   }, []);
 
-  return dragging && !composerOpen && actions.canCompose;
+  return dragging && !composerOpen && !eventOpen && actions.canCompose;
 }

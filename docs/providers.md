@@ -72,16 +72,18 @@ Without a token it returns just a starting token. Each `MailChange` is `added` o
 
 `CalendarProvider` (`src/core/calendar.ts`) is the calendars of one source: an account, or an iCal subscription. The same rules apply (no caching, `MailError` on failure), with one exception: `requestAccess()` opens UI (a consent popup) and must be called from a click.
 
-| Member                                                     | Meaning                                                                                                                                                         |
-| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `canRespond`, `canEdit`                                    | Invitations can be answered; events can be created, changed and deleted                                                                                         |
-| `guestNotices`                                             | `ask` (guests hear about changes only when `WriteOptions.notify` is set) or `always`                                                                            |
-| `maxReminders`                                             | How many reminders an event can have (0: none can be set)                                                                                                       |
-| `reminderSync?`                                            | The provider keeps reminders and their snoozes itself: `list`, `dismiss`, `snooze`                                                                              |
-| `access`, `requestAccess`, `subscribe`                     | Calendar access (`granted` or `missing`), asking for it, and change notifications                                                                               |
-| `listCalendars`, `listEvents`                              | Calendars, and occurrences in a `DateRange` with repeating events expanded                                                                                      |
-| `respond`, `findInvitation`                                | Answering an invitation; the event an invitation mail is about (by UID)                                                                                         |
-| `loadForEdit`, `createEvent`, `updateEvent`, `deleteEvent` | Editing; every write resolves to an `EventChange` with an `undo`; `WriteOptions.onUnsent` hears about mails that couldn't be sent although the change was saved |
+| Member                                                     | Meaning                                                                                                                                                                                      |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `canRespond`, `canEdit`                                    | Invitations can be answered; events can be created, changed and deleted                                                                                                                      |
+| `guestNotices`                                             | `ask` (guests hear about changes only when `WriteOptions.notify` is set) or `always`                                                                                                         |
+| `maxReminders`                                             | How many reminders an event can have (0: none can be set)                                                                                                                                    |
+| `reminderSync?`                                            | The provider keeps reminders and their snoozes itself: `list`, `dismiss`, `snooze`                                                                                                           |
+| `showAsOptions`, `listColors`                              | What an event's time can show as; the colours (or categories) events can have                                                                                                                |
+| `attachments?`                                             | Files of events: limits, `list`, `load`, and access where they need their own (Drive)                                                                                                        |
+| `access`, `requestAccess`, `subscribe`                     | Calendar access (`granted` or `missing`), asking for it, and change notifications                                                                                                            |
+| `listCalendars`, `listEvents`                              | Calendars, and occurrences in a `DateRange` with repeating events expanded                                                                                                                   |
+| `respond`, `findInvitation`                                | Answering an invitation; the event an invitation mail is about (by UID)                                                                                                                      |
+| `loadForEdit`, `createEvent`, `updateEvent`, `deleteEvent` | Editing; every write resolves to an `EventChange` with an `undo`; `WriteOptions.onUnsent` hears about mails that couldn't be sent although the change was saved, `onFileProblem` about files |
 
 The calendar model itself is described in [Calendar model](domain-model.md#calendar-model).
 
@@ -219,21 +221,22 @@ For each account, `handleOf` calls the module's `createProvider` and, if present
 
 ## Gmail
 
-| File                                                        | Contents                                                                    |
-| ----------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `src/providers/gmail/GmailProvider.ts`                      | `MailProvider` for Gmail                                                    |
-| `src/providers/gmail/http.ts`                               | `GmailHttp`, the HTTP client (also used for the People and Calendar APIs)   |
-| `src/providers/gmail/labels.ts`                             | Labels to mailboxes, label colours                                          |
-| `src/providers/gmail/mappers.ts`, `mime.ts`, `addresses.ts` | Messages to summaries and full messages, MIME tree parsing, address headers |
-| `src/providers/gmail/calendar.ts`                           | `GoogleCalendarProvider` (see [Calendars](#calendars))                      |
-| `src/providers/gmail/contacts.ts`                           | `GoogleContactsProvider` (see [Contacts](#contacts))                        |
-| `src/providers/gmail/module.ts`                             | The `ProviderModule`: scopes, sign-in, wiring                               |
-| `src/providers/gmail/types.ts`                              | The shapes of Google's API answers that the adapter reads                   |
-| `src/providers/mime/buildMessage.ts`                        | Builds outgoing MIME messages                                               |
+| File                                                        | Contents                                                                         |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `src/providers/gmail/GmailProvider.ts`                      | `MailProvider` for Gmail                                                         |
+| `src/providers/gmail/http.ts`                               | `GmailHttp`, the HTTP client (also used for the People, Calendar and Drive APIs) |
+| `src/providers/gmail/labels.ts`                             | Labels to mailboxes, label colours                                               |
+| `src/providers/gmail/mappers.ts`, `mime.ts`, `addresses.ts` | Messages to summaries and full messages, MIME tree parsing, address headers      |
+| `src/providers/gmail/calendar.ts`                           | `GoogleCalendarProvider` (see [Calendars](#calendars))                           |
+| `src/providers/gmail/drive.ts`                              | `GoogleDrive`: the files of calendar events                                      |
+| `src/providers/gmail/contacts.ts`                           | `GoogleContactsProvider` (see [Contacts](#contacts))                             |
+| `src/providers/gmail/module.ts`                             | The `ProviderModule`: scopes, sign-in, wiring                                    |
+| `src/providers/gmail/types.ts`                              | The shapes of Google's API answers that the adapter reads                        |
+| `src/providers/mime/buildMessage.ts`                        | Builds outgoing MIME messages                                                    |
 
 ### Module and scopes
 
-`createGmailModule` (`src/providers/gmail/module.ts`) asks for the full-access scope `https://mail.google.com/` (`GMAIL_SCOPE`; needed for permanent deletion), the optional contacts scopes (`CONTACTS_SCOPES`, read only) and `gmail.settings.basic` (`SETTINGS_SCOPE`, for signatures), and on demand the calendar scopes and the contacts write scope (`CONTACTS_WRITE_SCOPE`). New accounts are asked for calendar access while connecting. A token response doesn't say whose token it is, so `connect` asks Gmail's `profile` endpoint for the address and builds the account id `gmail:<lowercased address>`. In the desktop app the module signs in natively instead (`nativeSignIn`) and asks for every scope at once except the contacts write scope, which `requestScopes` asks for later with a new sign-in; requests go through the native `fetch`.
+`createGmailModule` (`src/providers/gmail/module.ts`) asks for the full-access scope `https://mail.google.com/` (`GMAIL_SCOPE`; needed for permanent deletion), the optional contacts scopes (`CONTACTS_SCOPES`, read only) and `gmail.settings.basic` (`SETTINGS_SCOPE`, for signatures), and on demand the calendar scopes, the contacts write scope (`CONTACTS_WRITE_SCOPE`) and Drive (`DRIVE_SCOPE`). New accounts are asked for calendar access while connecting. A token response doesn't say whose token it is, so `connect` asks Gmail's `profile` endpoint for the address and builds the account id `gmail:<lowercased address>`. In the desktop app the module signs in natively instead (`nativeSignIn`) and asks for every scope at once except the contacts write scope and Drive, which `requestScopes` asks for later with a new sign-in; requests go through the native `fetch`.
 
 ### HTTP client
 
@@ -503,6 +506,9 @@ Each account module creates a calendar provider next to the mail provider (`crea
 | `guestNotices` | `ask`                             | `always`                                  | `always`                     | `always` (server schedules), `ask` (mails sent), `never` |
 | `maxReminders` | 5                                 | 1                                         | 0                            | 5                                                        |
 | `reminderSync` | none (marks kept in this browser) | Outlook's reminder list                   | none                         | none                                                     |
+| Colours        | Google's eleven                   | The account's categories, several         | shown                        | The same eleven as CSS names                             |
+| Busy/free      | busy, free                        | also tentative, away, elsewhere           | shown                        | busy, free                                               |
+| Files          | In Drive, 25 files, 25 MB         | In the event, 25 MB (20 MB personal)      | shown                        | In the event, 2 MB                                       |
 | Access         | Optional scopes, asked on demand  | Optional consent to `Calendars.ReadWrite` | Always granted               | `setup: "server"`: missing until the server is set up    |
 
 The CalDAV provider has its own document: [caldav.md](caldav.md).
@@ -515,6 +521,8 @@ The CalDAV provider has its own document: [caldav.md](caldav.md).
 - **Events:** `events.list` with `singleEvents=true`, so Google expands repeating events; cancelled ones are left out. Event ids are unique per calendar only, so the adapter's `EventId` is `<encoded calendar id>/<event id>`. Descriptions are HTML, the meeting link comes from the conference data or `hangoutLink`.
 - **Reminders:** only on-screen (`popup`) ones count. An event that uses the calendar's defaults gets the defaults from the event list's answer. Writing reminders keeps the event's email reminders (its own, or the calendar's default ones); they count towards Google's limit of five, so `loadForEdit` gives the event's own `maxReminders`.
 - **Writes** carry `sendUpdates=all` or `none` (from `WriteOptions.notify`) and `conferenceDataVersion=1`. New events get an id chosen by the client, so a repeated request can't create two (a 409 means an earlier attempt worked). Series are changed through their master event with RRULE lines (`src/core/recurrence.ts`); "this and following" inserts a new series and then ends the old one, counting earlier occurrences (`instances`) when the rule has a `COUNT`; if the second step fails, the new series is deleted again (`splitSeries`). Google merges a `PATCH` into what it has, so switching between all-day and timed clears the other kind of time with `null`.
+- **Colour and busy/free:** `colorId` and `transparency`. The app shows the colours Google Calendar's own interface shows, which aren't the ones `colors.get` returns.
+- **Files:** an event only links to files in Drive (`attachments[]`, written with `supportsAttachments=true`). `GoogleDrive` uploads new ones before the event is written, into a folder "action0" it marks as its own (`appProperties`), and lets every guest read them (`permissions`, without a mail from Drive, one after the other since Drive refuses parallel changes to one file); a guest added later can read the files that are there, too. The scope `drive.file` reaches only files action0 created, so files attached elsewhere are linked, not loaded. Guests Drive refuses are reported (`notShared`), the event stays saved. If the event can't be written, and on undo, the files go into Drive's trash. Without the permission `attachments.access()` is `missing`; a project without the Drive API fails as `driveApiDisabled`.
 - **Undo:** changes patch the old values back. A deleted event is restored by setting its status back to `confirmed` (Google keeps deleted events as cancelled for a while), or recreated as a copy if that fails.
 - **Answers:** `respond` sets your attendee status with `sendUpdates=all`. `findInvitation` searches the primary calendar by `iCalUID`.
 
@@ -524,10 +532,12 @@ The CalDAV provider has its own document: [caldav.md](caldav.md).
 
 - **Time zones:** events are read with `Prefer: outlook.timezone="UTC"` and converted to instants; all-day events become dates. Graph names zones the Windows way, so `zones.ts` translates: `ianaZone` maps Graph's `originalStartTimeZone` to IANA, `windowsZone` maps an IANA zone to the Windows name Graph accepts (zones CLDR doesn't list get the Windows zone with the same offsets all year, else "UTC"), and `usableZone` falls back to the browser's zone. The table comes from CLDR's `windowsZones.xml` (`windowsZones.ts`, Unicode License) and is loaded on first use (`loadZones`), outside the main bundle. Writes send the wall-clock time and the Windows zone name.
 - **Calendars:** `me/calendars`; every calendar is shown by default, read-only when `canEdit` is false, and offers Teams when `teamsForBusiness` is allowed. New events default to a 15-minute reminder.
-- **Events:** `calendarView` per calendar, which expands series. Cancelled events are left out; `showAs` tells tentative ones.
+- **Events:** `calendarView` per calendar, which expands series. Cancelled events are left out.
 - **Recurrence:** Graph's `patternedRecurrence` has its own converters (`src/providers/microsoft/recurrence.ts`: `repeatOfGraph`, `graphRecurrence`, `retimeGraph`, `splitGraph`), used the same way as the RRULE ones; `plannedBefore` counts what a numbered series had planned before a day, deleted occurrences included.
 - **Writes:** new events carry a `transactionId`, so Graph ignores a repeated request. Teams meetings (`isOnlineMeeting`) can't be taken off again (`videoCallFixed`), and Outlook's join text in their description stays out of the editor (`splitMeetingText`). Graph always notifies guests. Deleted events can't be brought back, so undo creates a copy (an occurrence comes back as an event of its own).
 - **Reminders:** one per event (`isReminderOn`, `reminderMinutesBeforeStart`). `reminderSync` lists due reminders from `reminderView` and dismisses and snoozes through `dismissReminder` and `snoozeReminder`, so the state is shared with Outlook on every device.
+- **Colour and busy/free:** `categories` (by name) and `showAs`. The category list needs `MailboxSettings.ReadWrite`, which the mail's token has and the calendar's hasn't, so `listColors` uses the mail's client. Outlook's `showAs: "tentative"` is about the user's time, not the event's `status`.
+- **Files** are in the event (`me/events/{id}/attachments`; `attachmentUpload.ts` is shared with mail: up to 3 MB in one request, bigger ones through an upload session). Outlook sends invitations as soon as an event has guests, so a new event with files is created without them, gets its files, then its guests; if a step fails, it's deleted again and nobody has heard of it. Changes add and remove files before the event itself is patched, so the update carries them; if nothing else changes, the text is written again as it is to make Outlook send one. Graph can't restore a file: removed ones stay in memory for undo. A split series gets copies of the files; links to OneDrive can't be copied or removed (`notCopied`, `fixed`).
 - **Answers:** `respond` posts `accept`, `tentativelyAccept` or `decline` with `sendResponse: true`. `findInvitation` searches `me/events` by `iCalUId`.
 
 ### iCal subscriptions
@@ -538,6 +548,7 @@ The CalDAV provider has its own document: [caldav.md](caldav.md).
 - In the web app the browser can only read servers that allow it (CORS). No answer at all becomes `icsBlocked`, an HTTP error `icsNotFound`, a file without `BEGIN:VCALENDAR` `icsUnreadable`, an address that isn't one `icsBadUrl`. The desktop app passes its native `fetch`, which has no CORS limits.
 - [ical.js](https://github.com/kewisch/ical.js) is loaded on first use. The provider registers the file's `VTIMEZONE`s and expands repeating events itself (at most 5000 occurrences per series in a range). Each occurrence's id is `<UID>/<start>`.
 - Reminders come from `VALARM`s with `DISPLAY` or `AUDIO` actions, relative to the start or end, or at a fixed time.
+- `COLOR` (a CSS colour name, RFC 7986) gives an event its colour (`cssColor`), `TRANSP:TRANSPARENT` makes it free, `ATTACH` its files (`src/providers/ical/attachments.ts`): content inside the file, or `http(s)` addresses, which only open; anything else is left out.
 - It is read-only: every change rejects with `readOnlyError()` (`calendarReadOnly`), and `respond` rejects too.
 
 ## Contacts
@@ -619,7 +630,7 @@ Its data can turn on `editSenders` (addresses managed in action0, as for IMAP an
 
 ### `FakeCalendarProvider`
 
-`FakeCalendarProvider` (`src/providers/fake/FakeCalendarProvider.ts`) builds events from templates placed relative to "now" (weekdays of a repeating event, or a day offset from this week's Monday). It supports answers, editing with series scopes and undo. Options: `access` (start as `missing` to test "Allow calendar"), `guestNotices` (`ask` like Google or `always` like Microsoft), `syncedReminders` (one reminder per event with an Outlook-like `reminderSync`; otherwise up to 5). Tests can set `failWrites` (changes fail) and `failMails` (changes go through, their mails don't: `onUnsent`), and read every write from `writes`.
+`FakeCalendarProvider` (`src/providers/fake/FakeCalendarProvider.ts`) builds events from templates placed relative to "now" (weekdays of a repeating event, or a day offset from this week's Monday). It supports answers, editing with series scopes and undo. Options: `access` (start as `missing` to test "Allow calendar"), `guestNotices` (`ask` like Google or `always` like Microsoft), `syncedReminders` (one reminder per event with an Outlook-like `reminderSync`; otherwise up to 5), `filesInDrive` (files need a permission first and are shared with the guests, like Google's). Its data says which colours or categories and busy/free options there are. Tests can set `unshareable` (guests a file can't be shared with), `failWrites` (changes fail) and `failMails` (changes go through, their mails don't: `onUnsent`), and read every write from `writes`.
 
 ### `FakeContactsProvider`
 
@@ -632,7 +643,7 @@ Its data can turn on `editSenders` (addresses managed in action0, as for IMAP an
 | Account                  | Data                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `demo:demo@example.com`  | Gmail-like (`createDemoData` in `demoData.ts`): about 200 messages with timestamps relative to now, made reproducible by a seeded random generator; labels, inbox categories, two send-as addresses with signatures, contacts, attachments (a PDF, pictures), newsletters that offer unsubscribing, and an invitation mail. A new message arrives every 2 minutes (`createDemoArrival`). Its calendar (`demoCalendar.ts`) has Work, Personal and Holidays calendars and the event the invitation mail is about (`DEMO_INVITATION_UID`). |
-| `demo:demo@work.example` | Outlook-like (`createWorkDemoData` in `demoWork.ts`): about 40 messages in folders (`folders: true`), with categories in Outlook's colours, timed between the first account's so All inboxes mixes them. Mail arrives every 3 minutes (`createWorkArrival`). Its calendar is empty.                                                                                                                                                                                                                                                     |
+| `demo:demo@work.example` | Outlook-like (`createWorkDemoData` in `demoWork.ts`): about 40 messages in folders (`folders: true`), with categories in Outlook's colours, timed between the first account's so All inboxes mixes them. Mail arrives every 3 minutes (`createWorkArrival`). Its calendar (`createWorkDemoCalendar`) is coloured by categories, tells guests by itself and keeps reminders like Outlook.                                                                                                                                                |
 
 Opening the app with `/?demo` adds the first account through `registry.add("demo")` and the second through `registry.addKnown` (`src/main.tsx`). Tests replace the data, clock, calendar, contacts and arrival interval through `DemoModuleOptions`.
 

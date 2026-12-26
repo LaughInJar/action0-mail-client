@@ -7,19 +7,28 @@ import {
   type CalendarProvider,
   type DateRange,
   type EditableEvent,
+  type EventAttachments,
   type EventChange,
+  type EventColors,
   type IcsSubscription,
+  type ShowAs,
   readOnlyError,
+  timeOf,
 } from "../../core/calendar";
 import { MailError } from "../../core/errors";
 import { waitFor } from "../../lib/shared";
+import { attachmentData, attachmentsOf } from "./attachments";
 import {
   expandEvents,
   loadIcal,
   readEvent,
   registerZones,
   type IcalComponent,
+  type Occurrence,
 } from "./icalendar";
+
+const eventIdOf = ({ item, start }: Occurrence) =>
+  asEventId(`${item.uid}/${start.toICALString()}`);
 
 /** Downloads are shared for this long, so several ranges loading at once fetch once. */
 const SHARE_MS = 60_000;
@@ -47,6 +56,25 @@ export class IcsCalendarProvider implements CalendarProvider {
   readonly canEdit = false;
   readonly guestNotices = "always";
   readonly maxReminders = 0;
+  readonly showAsOptions: readonly ShowAs[] = [];
+  /** Files are shown, never added. */
+  readonly attachments: EventAttachments = {
+    maxBytes: 0,
+    list: async (event, signal) => {
+      const component = await this.#component(event, signal);
+      return component ? attachmentsOf(component) : [];
+    },
+    load: async (event, file, signal) => {
+      const component = await this.#component(event, signal);
+      const data = component && attachmentData(component, file.id);
+      if (!data)
+        throw new MailError("not-found", `No content for "${file.name}".`, {
+          reason: "noContent",
+          params: { name: file.name },
+        });
+      return data;
+    },
+  };
   readonly #subscription: IcsSubscription;
   readonly #fetch: typeof fetch;
   readonly #now: () => number;
@@ -86,6 +114,35 @@ export class IcsCalendarProvider implements CalendarProvider {
   ): Promise<readonly CalendarEvent[]> {
     const calendarId = asCalendarId(this.#subscription.id);
     if (!calendarIds.includes(calendarId)) return [];
+    const occurrences = await this.#occurrences(
+      Date.parse(range.from),
+      Date.parse(range.to),
+      signal,
+    );
+    return occurrences.map((occurrence) =>
+      readEvent(occurrence, { id: eventIdOf(occurrence), calendarId }),
+    );
+  }
+
+  /** The iCal event an occurrence comes from. */
+  async #component(
+    event: CalendarEvent,
+    signal: AbortSignal | undefined,
+  ): Promise<IcalComponent | undefined> {
+    const occurrences = await this.#occurrences(
+      timeOf(event.start),
+      timeOf(event.end) + 1,
+      signal,
+    );
+    return occurrences.find((occurrence) => eventIdOf(occurrence) === event.id)
+      ?.item.component;
+  }
+
+  async #occurrences(
+    from: number,
+    to: number,
+    signal: AbortSignal | undefined,
+  ): Promise<readonly Occurrence[]> {
     const [text, ICAL] = await Promise.all([this.#text(signal), loadIcal()]);
     let root: IcalComponent;
     try {
@@ -97,19 +154,11 @@ export class IcsCalendarProvider implements CalendarProvider {
       });
     }
     registerZones(ICAL, root);
-    return expandEvents(
-      ICAL,
-      root,
-      Date.parse(range.from),
-      Date.parse(range.to),
-    ).map((occurrence) =>
-      readEvent(occurrence, {
-        id: asEventId(
-          `${occurrence.item.uid}/${occurrence.start.toICALString()}`,
-        ),
-        calendarId,
-      }),
-    );
+    return expandEvents(ICAL, root, from, to);
+  }
+
+  listColors(): Promise<EventColors> {
+    return Promise.resolve({ several: false, colors: [] });
   }
 
   respond(): Promise<CalendarEvent> {

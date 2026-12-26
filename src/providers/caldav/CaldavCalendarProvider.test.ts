@@ -90,6 +90,9 @@ const draft: EventDraft = {
   videoCall: false,
   repeat: null,
   reminders: [],
+  colorIds: [],
+  showAs: "busy",
+  attachments: [],
 };
 
 const titles = (events: readonly CalendarEvent[]) =>
@@ -226,6 +229,139 @@ describe("CaldavCalendarProvider", () => {
     const standup = after.find((e) => e.title === "Standup")!;
     await provider.deleteEvent(standup, "this", { notify: false });
     expect(server.text("personal", "standup.ics")).toContain("EXDATE");
+  });
+
+  it("keeps colour, free time and files, also in a series that's split", async () => {
+    const { provider, server } = await setup({
+      objects: { personal: { "standup.ics": weekly } },
+    });
+    await provider.listCalendars();
+    const third = (await provider.listEvents([PERSONAL], OCTOBER))[2]!;
+    const change = await provider.updateEvent(
+      third,
+      {
+        colorIds: ["crimson"],
+        showAs: "free",
+        attachments: {
+          added: [
+            {
+              id: "f1",
+              name: "Notes.txt",
+              mimeType: "text/plain",
+              size: 5,
+              content: new Blob(["hello"], { type: "text/plain" }),
+            },
+          ],
+          removed: [],
+        },
+      },
+      "following",
+      { notify: false },
+    );
+    const events = await provider.listEvents([PERSONAL], OCTOBER);
+    expect(events.map(({ showAs = "busy" }) => showAs)).toEqual([
+      "busy",
+      "busy",
+      "free",
+      "free",
+    ]);
+    const last = events.at(-1)!;
+    expect(last).toMatchObject({ color: "#d50000", hasAttachments: true });
+    const [file] = await provider.attachments.list(last);
+    expect(await (await provider.attachments.load(last, file!)).text()).toBe(
+      "hello",
+    );
+    const { draft: loaded } = await provider.loadForEdit(last);
+    expect(loaded).toMatchObject({
+      colorIds: ["crimson"],
+      showAs: "free",
+      attachments: [{ name: "Notes.txt" }],
+    });
+    await change.undo({ notify: false });
+    expect(server.text("personal", "standup.ics")).toBe(weekly);
+  });
+
+  it("loads files kept on the server itself, and only links to others", async () => {
+    const own = `${DAV_HOME}attachments/plan.pdf`;
+    const { provider, server } = await setup({
+      objects: {
+        personal: {
+          "lunch.ics": icsEvent({
+            uid: "lunch",
+            start: "20261014T100000Z",
+            end: "20261014T110000Z",
+            summary: "Lunch",
+            extra: [
+              `ATTACH;FMTTYPE=application/pdf;FILENAME=Plan.pdf;MANAGED-ID=1:${own}`,
+              "ATTACH:https://elsewhere.example/menu.pdf",
+            ],
+          }),
+        },
+      },
+    });
+    server.intercept((request) =>
+      request.method === "GET" && request.url === own
+        ? {
+            status: 200,
+            headers: {},
+            body: "",
+            bytes: new TextEncoder().encode("%PDF"),
+          }
+        : undefined,
+    );
+    await provider.listCalendars();
+    const [lunch] = await provider.listEvents([PERSONAL], OCTOBER);
+    const files = await provider.attachments.list(lunch!);
+    expect(files).toEqual([
+      { id: own, name: "Plan.pdf", mimeType: "application/pdf" },
+      expect.objectContaining({ url: "https://elsewhere.example/menu.pdf" }),
+    ]);
+    const plan = await provider.attachments.load(lunch!, files[0]!);
+    expect(await plan.text()).toBe("%PDF");
+    // The login goes nowhere else, whatever is asked for.
+    await expect(
+      provider.attachments.load(lunch!, files[1]!),
+    ).rejects.toMatchObject({ reason: "noContent" });
+  });
+
+  it("says when the server has no room for an event's files", async () => {
+    const { provider, server } = await setup();
+    await provider.listCalendars();
+    server.intercept((request) =>
+      request.method === "PUT"
+        ? { status: 413, headers: {}, body: "" }
+        : undefined,
+    );
+    await expect(
+      provider.createEvent(
+        {
+          ...draft,
+          attachments: [
+            {
+              id: "f1",
+              name: "Notes.txt",
+              mimeType: "text/plain",
+              content: new Blob(["hello"]),
+            },
+          ],
+        },
+        { notify: false },
+      ),
+    ).rejects.toMatchObject({ reason: "eventFilesTooBig" });
+  });
+
+  it("leaves a colour of your own out of the mails to guests", async () => {
+    const { provider, mails } = await setup();
+    await provider.listCalendars();
+    await provider.createEvent(
+      {
+        ...draft,
+        guests: [{ address: "anna@example.org" }],
+        colorIds: ["gold"],
+      },
+      { notify: true },
+    );
+    expect(mails[0]?.calendar.ics).not.toContain("COLOR");
   });
 
   it("refuses to overwrite a change made elsewhere and says so", async () => {

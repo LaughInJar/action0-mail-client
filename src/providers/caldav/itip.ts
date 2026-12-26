@@ -116,9 +116,13 @@ function message(
 ): IcalComponent {
   const copy = ICAL.Component.fromString(root.toString());
   copy.updatePropertyWithValue("method", method);
-  for (const vevent of copy.getAllSubcomponents("vevent"))
+  for (const vevent of copy.getAllSubcomponents("vevent")) {
     for (const attendee of vevent.getAllProperties("attendee"))
       attendee.removeParameter(ANSWERED);
+    // The colour is the user's own; only guests who are invited need files.
+    vevent.removeAllProperties("color");
+    if (method !== "REQUEST") vevent.removeAllProperties("attach");
+  }
   return copy;
 }
 
