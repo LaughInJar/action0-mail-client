@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A note in a list: an account to reconnect, more unread mail. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/action0_widget_row"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="?android:attr/selectableItemBackground"
+    android:minHeight="@dimen/action0_widget_touch"
+    android:paddingHorizontal="16dp">
+
+    <TextView
+        android:id="@+id/action0_widget_note"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_vertical"
+        android:ellipsize="end"
+        android:maxLines="2"
+        android:paddingVertical="4dp"
+        android:textColor="@color/action0_widget_accent"
+        android:textSize="13sp"
+        android:textStyle="normal" />
+</FrameLayout>

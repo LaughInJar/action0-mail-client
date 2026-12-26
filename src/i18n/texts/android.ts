@@ -21,6 +21,11 @@ const en = {
     "Only new unread Inbox mail. Android checks for it about every 15 minutes, or less often to save battery, while action0 isn't open.",
   notificationsBlocked:
     "Notifications are off for action0 in Android's settings (Apps → action0 → Notifications).",
+  widgets: "Home screen widgets",
+  widgetsHint:
+    "Your newest mail or the next days’ events on the home screen. You also find them in the list of widgets, with a long press on the home screen. What they show is kept encrypted on this phone, until the last widget is gone.",
+  addInboxWidget: "Add Inbox widget",
+  addAgendaWidget: "Add Agenda widget",
 };
 
 const de: typeof en = {
@@ -45,6 +50,11 @@ const de: typeof en = {
     "Nur neue ungelesene E-Mails im Posteingang. Android sieht etwa alle 15 Minuten nach, um Akku zu sparen auch seltener, solange action0 nicht offen ist.",
   notificationsBlocked:
     "Benachrichtigungen für action0 sind in den Android-Einstellungen aus (Apps → action0 → Benachrichtigungen).",
+  widgets: "Widgets für den Startbildschirm",
+  widgetsHint:
+    "Deine neuesten E-Mails oder die Termine der nächsten Tage auf dem Startbildschirm. Du findest sie auch in der Liste der Widgets, wenn du lange auf den Startbildschirm drückst. Was sie zeigen, bleibt verschlüsselt auf diesem Handy, bis das letzte Widget weg ist.",
+  addInboxWidget: "Posteingang-Widget hinzufügen",
+  addAgendaWidget: "Agenda-Widget hinzufügen",
 };
 
 /** The Android app's own texts. */

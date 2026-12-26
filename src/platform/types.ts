@@ -133,10 +133,117 @@ export interface SharedContent {
   readonly files: readonly File[];
 }
 
-/** A link that opened the app at an account or one of its messages. */
-export interface OpenTarget {
-  readonly accountId: string;
-  readonly messageId?: string;
+/** Where a tap on a notification or a widget opens the app. */
+export type OpenTarget =
+  | {
+      readonly kind: "message";
+      readonly accountId: string;
+      readonly messageId: string;
+      /** From a list of all inboxes: Back leads there. */
+      readonly all?: true;
+    }
+  /** An account's Inbox, or without one all inboxes. */
+  | { readonly kind: "inbox"; readonly accountId?: string }
+  | {
+      readonly kind: "event";
+      /** The calendar source's key (see `CalendarSource`). */
+      readonly source: string;
+      readonly eventId: string;
+      /** The day it was listed on, "YYYY-MM-DD". */
+      readonly date: string;
+    }
+  | { readonly kind: "day"; readonly date: string }
+  /** A new mail (from that account), a new event. */
+  | { readonly kind: "compose"; readonly accountId?: string }
+  | { readonly kind: "newEvent" };
+
+/** A home screen widget of the Android app. */
+export type WidgetKind = "mail" | "agenda";
+
+/** Which home screen widgets there are. */
+export interface WidgetsPresent {
+  readonly mail: boolean;
+  readonly agenda: boolean;
+  /** The launcher lets action0 offer one. */
+  readonly canPin: boolean;
+}
+
+/** A message as the Inbox widget shows it. */
+export interface WidgetMail {
+  readonly id: string;
+  /** The sender's name, else address. */
+  readonly from: string;
+  readonly subject: string;
+  readonly snippet: string;
+  /** Epoch ms. */
+  readonly received: number;
+  readonly unread: boolean;
+}
+
+/** An event as the Agenda widget shows it. */
+export interface WidgetEvent {
+  readonly id: string;
+  readonly title: string;
+  /** Epoch ms, or the day of an all-day event ("YYYY-MM-DD"; an end is exclusive). */
+  readonly start: number | string;
+  readonly end: number | string;
+  readonly place: string;
+}
+
+/**
+ * What the widgets show and need to fill themselves while the app isn't
+ * open. `null` content isn't loaded: what the widgets have stays.
+ */
+export interface WidgetFeed {
+  readonly look: { readonly language: string; readonly theme: string };
+  /** Every account, in the app's order. */
+  readonly mail: readonly {
+    readonly key: string;
+    readonly email: string;
+    /** "#rrggbb". */
+    readonly color: string;
+    /** Its Inbox is split (Outlook's Focused Inbox): only Focused counts. */
+    readonly focused: boolean;
+    readonly unread: number;
+    /** The newest Inbox mail, newest first. */
+    readonly rows: readonly WidgetMail[] | null;
+    /** It needs reconnecting. */
+    readonly signIn: boolean;
+  }[];
+  /** The ticked calendars. */
+  readonly calendars: readonly {
+    readonly source: string;
+    readonly label: string;
+    readonly id: string;
+    readonly color: string;
+    /** Who loads its events while the app isn't open (`app`: nobody). */
+    readonly loader: "google" | "microsoft" | "app";
+    readonly events: readonly WidgetEvent[] | null;
+    readonly signIn: boolean;
+  }[];
+}
+
+/** A calendar source whose calendars aren't known right now. */
+export interface WaitingSource {
+  readonly source: string;
+  readonly signIn: boolean;
+}
+
+/** The Android app's home screen widgets. */
+export interface WidgetControls {
+  readonly present: () => Promise<WidgetsPresent>;
+  /** One came, went or shows something else. */
+  readonly onChange: (listener: () => void) => () => void;
+  /**
+   * Hands over what the app shows; it's kept only for widgets there are.
+   * Known calendars of `waiting` sources stay.
+   */
+  readonly feed: (
+    feed: WidgetFeed,
+    waiting: readonly WaitingSource[],
+  ) => Promise<void>;
+  /** Android asks whether to put one on the home screen. */
+  readonly pin: (kind: WidgetKind) => Promise<void>;
 }
 
 /** A newer version of the Android app, to download from its release page. */
@@ -199,6 +306,7 @@ export interface MobileControls {
     accountId: string,
     known: readonly string[],
   ) => Promise<void>;
+  readonly widgets: WidgetControls;
 }
 
 /** Whether the sign-ins of earlier starts can be read. */
@@ -257,7 +365,7 @@ export interface Platform {
   readonly onCompose: (listener: (mailto: string) => void) => () => void;
   /** Content another app shared, to write a mail with (Android). */
   readonly onShare?: (listener: (shared: SharedContent) => void) => () => void;
-  /** A link opened the app at a message (Android's notifications). */
+  /** A notification or a widget opened the app somewhere (Android). */
   readonly onOpen?: (listener: (target: OpenTarget) => void) => () => void;
   /** The desktop app's own controls. */
   readonly desktop?: DesktopControls;

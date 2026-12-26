@@ -421,11 +421,14 @@ function useSourceStates(
   );
 }
 
-/**
- * Everything the calendar shows for a range: each source's state and
- * calendars, and the events of the ticked calendars.
- */
-export function useCalendarData(range: DateRange) {
+/** A ticked calendar with where it comes from. */
+export interface ShownCalendar {
+  readonly source: CalendarSource;
+  readonly calendar: Calendar;
+}
+
+/** Each source's state and calendars, and which of them are ticked. */
+export function useShownCalendars() {
   const sources = useCalendarSources();
   const states = useSourceStates(sources);
   const choices = useUi((state) => state.settings.calendarChoices);
@@ -444,14 +447,27 @@ export function useCalendarData(range: DateRange) {
     })),
   });
 
-  const shown = sources.flatMap((source, index) =>
+  const shown = sources.flatMap((source, index): ShownCalendar[] =>
     ready(index)
       ? (lists[index]?.data ?? [])
           .filter((calendar) => isShown(choices, source, calendar))
           .map((calendar) => ({ source, calendar }))
       : [],
   );
-  const eventQueries = useQueries({
+  const statuses = sources.map((source, index): SourceStatus => ({
+    source,
+    signedIn: states[index]?.signedIn ?? false,
+    access: states[index]?.access ?? "granted",
+    calendars: lists[index]?.data,
+    error: lists[index]?.error ?? null,
+    pending: ready(index) && lists[index]?.isPending === true,
+  }));
+  return { statuses, shown };
+}
+
+/** The events of each of these calendars in a range (one query per calendar). */
+export function useEventsOf(shown: readonly ShownCalendar[], range: DateRange) {
+  return useQueries({
     queries: shown.map(({ source, calendar }) => ({
       queryKey: queryKeys.events(source.key, calendar.id, range),
       queryFn: ({ signal }: { signal: AbortSignal }) =>
@@ -461,6 +477,15 @@ export function useCalendarData(range: DateRange) {
       meta: { persist: true },
     })),
   });
+}
+
+/**
+ * Everything the calendar shows for a range: each source's state and
+ * calendars, and the events of the ticked calendars.
+ */
+export function useCalendarData(range: DateRange) {
+  const { statuses: sources, shown } = useShownCalendars();
+  const eventQueries = useEventsOf(shown, range);
 
   const events: PlacedEvent[] = shown.flatMap(({ source, calendar }, index) =>
     (eventQueries[index]?.data ?? []).map((event) => ({
@@ -469,22 +494,18 @@ export function useCalendarData(range: DateRange) {
       event,
     })),
   );
-  const statuses: SourceStatus[] = sources.map((source, index) => {
+  const statuses = sources.map((status): SourceStatus => {
     const own = shown
       .map((entry, at) => ({ entry, query: eventQueries[at] }))
-      .filter(({ entry }) => entry.source === source);
+      .filter(({ entry }) => entry.source === status.source);
     return {
-      source,
-      signedIn: states[index]?.signedIn ?? false,
-      access: states[index]?.access ?? "granted",
-      calendars: lists[index]?.data,
+      ...status,
       error:
-        lists[index]?.error ??
+        status.error ??
         own.find(({ query }) => query?.error)?.query?.error ??
         null,
       pending:
-        (ready(index) && lists[index]?.isPending === true) ||
-        own.some(({ query }) => query?.isPending === true),
+        status.pending || own.some(({ query }) => query?.isPending === true),
     };
   });
   return {

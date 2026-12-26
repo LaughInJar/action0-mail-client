@@ -16,6 +16,7 @@ mod shell;
 #[cfg(desktop)]
 mod spelling;
 mod vault;
+mod widgets;
 
 use tauri::Manager;
 
@@ -178,6 +179,9 @@ pub fn run() {
         mobile::mobile_configure_background,
         mobile::mobile_synced,
         mobile::mobile_schedule_sends,
+        mobile::mobile_widgets,
+        mobile::mobile_feed_widgets,
+        mobile::mobile_pin_widget,
         mobile::mobile_set_theme,
         mobile::mobile_print,
     ]);

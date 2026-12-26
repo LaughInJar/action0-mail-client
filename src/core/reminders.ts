@@ -113,13 +113,16 @@ export function liveMarks(
   );
 }
 
-/** How far ahead events are looked at for reminders: Google allows four weeks before. */
-const DAYS_AHEAD = 30;
+/**
+ * How far ahead events are looked at: for reminders (Google allows four
+ * weeks before) and for the Android app's Agenda widget (today and 30 days).
+ */
+const DAYS_AHEAD = 31;
 
 /**
- * Events to look at for reminders: from yesterday (events still on) to
- * {@link DAYS_AHEAD}, in whole local days so the range only changes once a
- * day.
+ * The events coming up, for reminders and widgets: from yesterday (events
+ * still on) to {@link DAYS_AHEAD}, in whole local days so the range only
+ * changes once a day.
  */
 export function upcomingRange(now: number): DateRange {
   const today = new Date(now);

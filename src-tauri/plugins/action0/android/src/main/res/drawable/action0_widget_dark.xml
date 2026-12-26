@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The widgets' background when action0 is set to dark. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#FF09090B" />
+    <corners android:radius="@dimen/action0_widget_radius" />
+</shape>

@@ -3,6 +3,7 @@ package app.action0.plugin
 import android.Manifest
 import android.accounts.Account
 import android.app.Activity
+import android.appwidget.AppWidgetManager
 import android.content.ActivityNotFoundException
 import android.content.ContentResolver
 import android.content.Intent
@@ -104,6 +105,12 @@ class ScheduleSendArgs {
 }
 
 @InvokeArg
+class PinArgs {
+  /** "mail" or "agenda". */
+  var kind: String = ""
+}
+
+@InvokeArg
 class PrintArgs {
   var title: String = "action0"
 }
@@ -118,7 +125,8 @@ class ThemeArgs {
 /**
  * action0's Android side. Rust calls most commands (sign-in, the vault key,
  * files, notifications); the UI calls `pending` and listens for `incoming`
- * (`mailto:` links, shares and notification taps that opened the app).
+ * (`mailto:` links, shares, and taps on notifications and widgets that
+ * opened the app) and `widgets` (one came, went or is set differently).
  */
 @TauriPlugin(
   permissions = [
@@ -161,6 +169,7 @@ class Action0Plugin(private val activity: Activity) : Plugin(activity) {
       insets
     }
     ViewCompat.requestApplyInsets(content)
+    Widgets.onChange = { trigger("widgets", JSObject()) }
     handle(activity.intent)
   }
 
@@ -606,6 +615,42 @@ class Action0Plugin(private val activity: Activity) : Plugin(activity) {
   fun scheduleSend(invoke: Invoke) {
     val args = invoke.parseArgs(ScheduleSendArgs::class.java)
     Background.scheduleSend(activity, args.at)
+    invoke.resolve()
+  }
+
+  // The home screen widgets.
+
+  /** Which there are, and whether action0 may offer them. */
+  @Command
+  fun widgets(invoke: Invoke) {
+    invoke.resolve(
+      JSObject()
+        .put("mail", Widgets.has(activity, WidgetKind.MAIL))
+        .put("agenda", Widgets.has(activity, WidgetKind.AGENDA))
+        .put("unread", Widgets.hasUnread(activity))
+        .put("canPin", Widgets.canPin(activity))
+    )
+  }
+
+  /** Draws them again: what they show has changed. */
+  @Command
+  fun drawWidgets(invoke: Invoke) {
+    val context = activity.applicationContext
+    Thread {
+      Widgets.draw(context)
+      invoke.resolve()
+    }.start()
+  }
+
+  /** Android asks whether to put one on the home screen. */
+  @Command
+  fun pinWidget(invoke: Invoke) {
+    val kind =
+      if (invoke.parseArgs(PinArgs::class.java).kind == "agenda") WidgetKind.AGENDA else WidgetKind.MAIL
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Widgets.canPin(activity)) {
+      AppWidgetManager.getInstance(activity)
+        .requestPinAppWidget(kind.component(activity), null, null)
+    }
     invoke.resolve()
   }
 }

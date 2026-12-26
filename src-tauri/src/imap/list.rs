@@ -506,6 +506,34 @@ pub async fn summaries<S: Transport>(
         .collect())
 }
 
+/// The rows of `uids` in `folder` by arrival (oldest first) with their
+/// INTERNALDATE, for whoever looks once and has no [`Account`].
+pub async fn newest_rows<S: Transport>(
+    session: &mut ImapSession<S>,
+    folder: &SnapFolder,
+    uids: &[u32],
+) -> Result<Vec<(i64, Summary)>, MailServerError> {
+    if uids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let scheme = Scheme::of(&session.capabilities);
+    let rows = fetch(session, uids, &row_items(scheme, false)).await?;
+    let mut rows: Vec<&Row> = rows.values().filter(|row| !row.deleted).collect();
+    rows.sort_by_key(|row| (row.date, row.uid));
+    let mut snippets = snippets(session, &rows).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let id = row
+                .server
+                .message_id()
+                .unwrap_or_else(|| ids::local_id(&row.location(&folder.path, folder.validity)));
+            let snippet = snippets.remove(&row.uid).unwrap_or_default();
+            (row.date, summary_of(row, id, &folder.path, snippet))
+        })
+        .collect())
+}
+
 /// A list's messages in order, taken when its first page was asked for.
 #[derive(Debug, Default)]
 pub struct Snapshot {

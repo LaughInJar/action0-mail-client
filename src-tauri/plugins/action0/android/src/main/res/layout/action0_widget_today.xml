@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Today in the agenda. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/action0_widget_row"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="?android:attr/selectableItemBackground"
+    android:minHeight="32dp"
+    android:paddingHorizontal="16dp">
+
+    <TextView
+        android:id="@+id/action0_widget_day"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:paddingVertical="4dp"
+        android:textColor="@color/action0_widget_accent"
+        android:textSize="13sp"
+        android:textStyle="bold" />
+</FrameLayout>

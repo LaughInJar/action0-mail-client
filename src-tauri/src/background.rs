@@ -230,6 +230,7 @@ struct NewMail {
 /// Where the providers are (tests use a local server).
 pub struct Apis {
     pub gmail: String,
+    pub google_calendar: String,
     pub graph: String,
     pub microsoft_token: String,
 }
@@ -238,6 +239,7 @@ impl Default for Apis {
     fn default() -> Self {
         Self {
             gmail: "https://gmail.googleapis.com/gmail/v1/users/me/".into(),
+            google_calendar: "https://www.googleapis.com/calendar/v3/".into(),
             graph: "https://graph.microsoft.com/v1.0/me/".into(),
             microsoft_token: Provider::Microsoft.token_endpoint().into(),
         }
@@ -472,21 +474,17 @@ struct ImapChecked {
     back: Run,
 }
 
-/// An IMAP account: due scheduled mail sent, snoozed mail brought back,
-/// and unread Inbox mail with UIDs after the last check's (the newest
-/// [`MAX_PER_CHECK`]). Yahoo/AOL get an access token first; a refresh token
-/// that rotated is kept in the vault. Drafts that must not be sent again
-/// are noted in `seen`.
-async fn imap_check(
+/// What an IMAP account signs in with, and whether it's a bearer token:
+/// its password, or for Yahoo/AOL a new access token (a refresh token that
+/// rotated is kept in the vault).
+pub(crate) async fn imap_secret(
     http: &reqwest::Client,
     vault: Option<&Vault<ImapAccount>>,
     key: &str,
     account: &ImapAccount,
-    seen: &mut Seen,
-    work: ImapWork<'_>,
-) -> Result<ImapChecked, imap::MailServerError> {
-    let (secret, bearer) = match &account.auth {
-        ImapAuth::Password { password } => (password.clone(), false),
+) -> Result<(String, bool), imap::MailServerError> {
+    match &account.auth {
+        ImapAuth::Password { password } => Ok((password.clone(), false)),
         ImapAuth::OAuth { .. } => {
             let tokens = imap::renew_access(http, account).await?;
             if let (Some(rotated), Some(vault)) = (tokens.refresh_token, vault) {
@@ -496,9 +494,24 @@ async fn imap_check(
                     }
                 });
             }
-            (tokens.access_token, true)
+            Ok((tokens.access_token, true))
         }
-    };
+    }
+}
+
+/// An IMAP account: due scheduled mail sent, snoozed mail brought back,
+/// and unread Inbox mail with UIDs after the last check's (the newest
+/// [`MAX_PER_CHECK`]). Drafts that must not be sent again are noted in
+/// `seen`.
+async fn imap_check(
+    http: &reqwest::Client,
+    vault: Option<&Vault<ImapAccount>>,
+    key: &str,
+    account: &ImapAccount,
+    seen: &mut Seen,
+    work: ImapWork<'_>,
+) -> Result<ImapChecked, imap::MailServerError> {
+    let (secret, bearer) = imap_secret(http, vault, key, account).await?;
     let secret = if bearer {
         Secret::Bearer(&secret)
     } else {
@@ -601,7 +614,7 @@ fn notices_for(key: &str, email: &str, mail: &[NewMail], texts: &Texts) -> Vec<N
 }
 
 /// A sender as a notification shows it: the name, else the address.
-fn sender(name: Option<&str>, address: &str) -> String {
+pub(crate) fn sender(name: Option<&str>, address: &str) -> String {
     match name.map(str::trim).filter(|name| !name.is_empty()) {
         Some(name) => name.trim_matches('"').to_string(),
         None => address.to_string(),
@@ -609,14 +622,14 @@ fn sender(name: Option<&str>, address: &str) -> String {
 }
 
 /// `"Anna Berger" <anna@example.org>` → `Anna Berger`.
-fn from_header(value: &str) -> String {
+pub(crate) fn from_header(value: &str) -> String {
     match value.split_once('<') {
         Some((name, address)) => sender(Some(name), address.trim_end_matches('>')),
         None => value.trim().to_string(),
     }
 }
 
-async fn get_json<T: serde::de::DeserializeOwned>(
+pub(crate) async fn get_json<T: serde::de::DeserializeOwned>(
     http: &reqwest::Client,
     url: &str,
     token: &str,
@@ -624,7 +637,7 @@ async fn get_json<T: serde::de::DeserializeOwned>(
     send_json(http.get(url).bearer_auth(token)).await
 }
 
-async fn send_json<T: serde::de::DeserializeOwned>(
+pub(crate) async fn send_json<T: serde::de::DeserializeOwned>(
     request: reqwest::RequestBuilder,
 ) -> Result<T, String> {
     let response = request.send().await.map_err(|e| e.to_string())?;
@@ -703,7 +716,7 @@ async fn gmail_new(
 /// A Microsoft access token from the refresh token in the vault. (The new
 /// refresh token Microsoft hands out isn't kept: the app keeps its own, and
 /// earlier ones stay valid until they expire.)
-async fn microsoft_token(
+pub(crate) async fn microsoft_token(
     http: &reqwest::Client,
     apis: &Apis,
     account: &StoredAccount,
@@ -805,7 +818,7 @@ async fn graph_new(
 
 /// The JNI entry points the Kotlin side's background job calls.
 #[cfg(target_os = "android")]
-mod jni_entry {
+pub(crate) mod jni_entry {
     use std::collections::HashMap;
     use std::path::PathBuf;
 
@@ -818,24 +831,24 @@ mod jni_entry {
 
     use crate::vault::{FixedKey, Vault};
 
-    fn text(env: &mut JNIEnv, value: &JString) -> String {
+    pub(crate) fn text(env: &mut JNIEnv, value: &JString) -> String {
         env.get_string(value).map(Into::into).unwrap_or_default()
     }
 
-    fn answer(env: &mut JNIEnv, json: String) -> jstring {
+    pub(crate) fn answer(env: &mut JNIEnv, json: String) -> jstring {
         env.new_string(json)
             .map(|value| value.into_raw())
             .unwrap_or(std::ptr::null_mut())
     }
 
-    fn vault(dir: &str, key: &str) -> Option<Vault> {
+    pub(crate) fn vault(dir: &str, key: &str) -> Option<Vault> {
         let key = STANDARD.decode(key).ok()?;
         let vault = Vault::open(PathBuf::from(dir).join("accounts.vault"), &FixedKey(key));
         vault.persistent().then_some(vault)
     }
 
     /// The IMAP accounts' vault, with the same key.
-    fn imap_vault(dir: &str, key: &str) -> Option<Vault<crate::imap::ImapAccount>> {
+    pub(crate) fn imap_vault(dir: &str, key: &str) -> Option<Vault<crate::imap::ImapAccount>> {
         let key = STANDARD.decode(key).ok()?;
         let vault = Vault::open(PathBuf::from(dir).join("imap.vault"), &FixedKey(key));
         vault.persistent().then_some(vault)
@@ -987,6 +1000,7 @@ mod tests {
     fn apis(server: &MockServer) -> Apis {
         Apis {
             gmail: format!("{}/gmail/", server.uri()),
+            google_calendar: format!("{}/calendar/", server.uri()),
             graph: format!("{}/graph/", server.uri()),
             microsoft_token: format!("{}/token", server.uri()),
         }

@@ -105,7 +105,7 @@ describe("due reminders", () => {
     const range = upcomingRange(NOW);
     const days =
       (Date.parse(range.to) - Date.parse(range.from)) / (24 * 60 * MIN);
-    expect(Math.round(days)).toBe(31);
+    expect(Math.round(days)).toBe(32);
     expect(Date.parse(range.from)).toBeLessThan(NOW - 24 * 60 * MIN + 1);
     expect(upcomingRange(NOW + 60 * MIN)).toEqual(range);
   });

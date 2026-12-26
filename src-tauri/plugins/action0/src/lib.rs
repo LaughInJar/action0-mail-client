@@ -1,8 +1,9 @@
 //! action0's Android side, in Kotlin (`android/`): Google sign-in through
 //! Play services, the browser tab for other sign-ins, the vault's key in
-//! the Android Keystore, opening, sharing and saving files, printing, notifications,
-//! incoming links and shares, and the background mail check. This crate is
-//! the Rust API the app calls it through; on other platforms it's empty.
+//! the Android Keystore, opening, sharing and saving files, printing,
+//! notifications, incoming links and shares, the background mail check and
+//! the home screen widgets. This crate is the Rust API the app calls it
+//! through; on other platforms it's empty.
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tauri::{
@@ -89,6 +90,18 @@ pub struct Notice<'a> {
     pub title: &'a str,
     pub body: &'a str,
     pub url: &'a str,
+}
+
+/// The home screen widgets there are.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Widgets {
+    pub mail: bool,
+    pub agenda: bool,
+    /// An Inbox widget shows only unread mail.
+    pub unread: bool,
+    /// The launcher lets apps add widgets (Android 8+, most launchers).
+    pub can_pin: bool,
 }
 
 /// The Kotlin side, from Rust.
@@ -203,6 +216,21 @@ impl<R: Runtime> Action0<R> {
     /// or cancels it (`None`).
     pub fn schedule_send(&self, at: Option<u64>) -> Result<()> {
         self.call("scheduleSend", serde_json::json!({ "at": at }))
+    }
+
+    /// The home screen widgets there are.
+    pub fn widgets(&self) -> Result<Widgets> {
+        self.call("widgets", ())
+    }
+
+    /// Draws the widgets again: what they show has changed.
+    pub fn draw_widgets(&self) -> Result<()> {
+        self.call("drawWidgets", ())
+    }
+
+    /// Offers to put a widget (`mail` or `agenda`) on the home screen.
+    pub fn pin_widget(&self, kind: &str) -> Result<()> {
+        self.call("pinWidget", serde_json::json!({ "kind": kind }))
     }
 }
 

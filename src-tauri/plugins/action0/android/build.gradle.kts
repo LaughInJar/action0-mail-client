@@ -38,4 +38,7 @@ dependencies {
     implementation("com.google.android.gms:play-services-auth:21.4.0")
     implementation("com.fasterxml.jackson.core:jackson-databind:2.15.3")
     implementation(project(":tauri-android"))
+    // The widgets' logic (org.json is part of Android, but not of the JVM).
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
 }

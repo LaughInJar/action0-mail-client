@@ -378,24 +378,28 @@ impl<T: Entry> Vault<T> {
 
     fn write(&self, state: &State<T>) {
         let Some(key) = &state.key else { return };
-        let bytes = encrypt(key, &state.entries);
-        if let Some(parent) = self.path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        // Write a sibling and rename it, so a crash never leaves half a file.
-        let temporary = self.path.with_extension("tmp");
-        if std::fs::write(&temporary, bytes).is_ok() {
-            restrict(&temporary);
-            let _ = std::fs::rename(&temporary, &self.path);
-        }
+        let _ = write(&self.path, key, &state.entries);
     }
 }
 
-/// The entries in the file at `path`, if `key` opens it.
-fn read<T: DeserializeOwned>(path: &Path, key: &[u8]) -> Option<BTreeMap<String, T>> {
+/// What's in the file at `path`, if `key` opens it.
+pub(crate) fn read<T: DeserializeOwned>(path: &Path, key: &[u8]) -> Option<T> {
     std::fs::read(path)
         .ok()
         .and_then(|bytes| decrypt(key, &bytes))
+}
+
+/// Writes `content` to the file at `path`, encrypted with `key`: a sibling
+/// first that's then renamed, so a crash never leaves half a file.
+pub(crate) fn write<T: Serialize>(path: &Path, key: &[u8], content: &T) -> std::io::Result<()> {
+    let bytes = encrypt(key, content);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, bytes)?;
+    restrict(&temporary);
+    std::fs::rename(&temporary, path)
 }
 
 /// Whether what earlier starts kept can be read.
@@ -487,18 +491,19 @@ fn restrict(path: &std::path::Path) {
 #[cfg(not(unix))]
 fn restrict(_path: &std::path::Path) {}
 
-fn encrypt<T: Serialize>(key: &[u8], entries: &BTreeMap<String, T>) -> Vec<u8> {
+/// `content` as a vault file's bytes.
+fn encrypt<T: Serialize>(key: &[u8], content: &T) -> Vec<u8> {
     let cipher = XChaCha20Poly1305::new_from_slice(key).expect("32-byte key");
     let mut nonce = [0u8; NONCE];
     rand::rng().fill_bytes(&mut nonce);
-    let plain = serde_json::to_vec(entries).expect("entries serialize");
+    let plain = serde_json::to_vec(content).expect("content serializes");
     let sealed = cipher
         .encrypt(XNonce::from_slice(&nonce), plain.as_slice())
         .expect("encryption works");
     [MAGIC.as_slice(), &nonce, &sealed].concat()
 }
 
-fn decrypt<T: DeserializeOwned>(key: &[u8], bytes: &[u8]) -> Option<BTreeMap<String, T>> {
+fn decrypt<T: DeserializeOwned>(key: &[u8], bytes: &[u8]) -> Option<T> {
     let rest = bytes.strip_prefix(MAGIC.as_slice())?;
     if rest.len() < NONCE {
         return None;

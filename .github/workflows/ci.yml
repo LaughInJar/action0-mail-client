@@ -72,3 +72,7 @@ jobs:
           cargo clippy --target aarch64-linux-android --locked -- -D warnings
       - name: Debug APK
         run: npm run tauri android build -- --debug --apk --target aarch64
+      # After the build, which writes the Gradle settings with the plugins.
+      - name: Kotlin tests
+        working-directory: src-tauri/gen/android
+        run: ./gradlew :tauri-plugin-action0:testDebugUnitTest

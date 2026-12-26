@@ -3,17 +3,19 @@
 //! kept by the Kotlin side in the Android Keystore.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::Serialize;
 use tauri::ipc::{Request, Response};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_action0::{Action0, Action0Ext, FileRequest, Notice};
+use tauri_plugin_action0::{Action0, Action0Ext, FileRequest, Notice, Widgets};
 
 use crate::background;
 use crate::files;
-use crate::vault::{KeyError, KeyStore};
+use crate::vault::{KeyError, KeyStore, SharedKey};
+use crate::widgets;
 
 /// Calls the Kotlin side. It may wait for the user, so not on an async
 /// worker; and never on the main thread, which it answers on.
@@ -222,6 +224,56 @@ pub async fn mobile_schedule_sends(app: AppHandle, sends: Vec<u64>) -> Result<()
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let next = background::set_sends(&dir, sends, crate::oauth::now_ms())?;
     kotlin(&app, move |side| side.schedule_send(next))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The home screen widgets there are, and whether the launcher lets
+/// action0 add one.
+#[tauri::command]
+pub async fn mobile_widgets(app: AppHandle) -> Result<Widgets, String> {
+    kotlin(&app, |side| side.widgets())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// What the app shows, for the widgets (see `crate::widgets`); they're
+/// drawn again if it changed.
+#[tauri::command]
+pub async fn mobile_feed_widgets(
+    app: AppHandle,
+    feed: widgets::Feed,
+    waiting: Vec<widgets::Waiting>,
+) -> Result<(), String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let there = mobile_widgets(app.clone()).await?;
+    let present = widgets::Present {
+        mail: there.mail,
+        agenda: there.agenda,
+        unread: there.unread,
+    };
+    let keys = app.state::<Arc<SharedKey>>().inner().clone();
+    let changed = tauri::async_runtime::spawn_blocking(move || {
+        // Without the Keystore nothing is kept, so the widgets stay empty.
+        let Ok(Some(key)) = keys.load() else {
+            return Ok(false);
+        };
+        widgets::put(&dir, &key, feed, &waiting, present, crate::oauth::now_ms())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if changed && (present.mail || present.agenda) {
+        kotlin(&app, |side| side.draw_widgets())
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Offers to put a widget (`mail` or `agenda`) on the home screen.
+#[tauri::command]
+pub async fn mobile_pin_widget(app: AppHandle, kind: String) -> Result<(), String> {
+    kotlin(&app, move |side| side.pin_widget(&kind))
         .await
         .map_err(|e| e.to_string())
 }

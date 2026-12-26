@@ -1,6 +1,6 @@
 # IMAP and SMTP accounts
 
-"Other mail server" accounts work with any provider that offers IMAP and SMTP: GMX, web.de, iCloud, Yahoo, Fastmail, mailbox.org, Posteo, your own server. Browsers can't open IMAP or SMTP connections, so they exist only in the desktop and Android apps, whose native side (Rust) talks to the servers; the web app's wizard shows the card greyed out with "In the desktop and Android apps". There's no proxy and no mail on disk: everything loads from the server and is cached in memory, like the other account types.
+"Other mail server" accounts work with any provider that offers IMAP and SMTP: GMX, web.de, iCloud, Yahoo, Fastmail, mailbox.org, Posteo, your own server. Browsers can't open IMAP or SMTP connections, so they exist only in the desktop and Android apps, whose native side (Rust) talks to the servers; the web app's wizard shows the card greyed out with "In the desktop and Android apps". There's no proxy and no mail on disk: everything loads from the server and is cached in memory, like the other account types (only what Android's home screen widgets show is kept, encrypted).
 
 - [Pieces](#pieces)
 - [Adding an account](#adding-an-account)

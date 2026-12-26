@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Inbox widget: home screen only (Android before 16 has no other place). -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:configure="app.action0.plugin.InboxWidgetSettings"
+    android:description="@string/action0_widget_inbox_description"
+    android:initialLayout="@layout/action0_widget"
+    android:minWidth="250dp"
+    android:minHeight="180dp"
+    android:minResizeWidth="130dp"
+    android:minResizeHeight="110dp"
+    android:previewLayout="@layout/action0_widget_inbox_preview"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellWidth="4"
+    android:targetCellHeight="3"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen"
+    android:widgetFeatures="reconfigurable|configuration_optional" />

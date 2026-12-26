@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The widgets' colours (the app's, light) and sizes. -->
+<resources>
+    <color name="action0_widget_background">#FFFFFFFF</color>
+    <color name="action0_widget_text">#FF18181B</color>
+    <color name="action0_widget_muted">#FF52525B</color>
+    <color name="action0_widget_accent">#FF1D4ED8</color>
+    <dimen name="action0_widget_touch">48dp</dimen>
+    <dimen name="action0_widget_radius">16dp</dimen>
+
+    <!-- "What this Inbox widget shows", as a dialog. -->
+    <style name="Action0WidgetSettings" parent="Theme.AppCompat.DayNight.Dialog">
+        <item name="colorAccent">@color/action0_widget_accent</item>
+        <item name="android:windowMinWidthMajor">80%</item>
+        <item name="android:windowMinWidthMinor">90%</item>
+    </style>
+</resources>
