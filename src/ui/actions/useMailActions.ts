@@ -110,6 +110,15 @@ export interface MailActions {
     keys?: readonly MessageKey[],
     options?: ExactOption,
   ) => void;
+  /**
+   * Whether a row would leave the list shown: archived or put in the Trash
+   * (restored from it), or unstarred. A mail that isn't in the Inbox, or a
+   * list of all mail, says no.
+   */
+  readonly leavesList: (
+    action: "archive" | "trash" | "unstar",
+    key: MessageKey,
+  ) => boolean;
   /** Opens the move or label picker for `keys`, or the targets. */
   readonly openPicker: (
     mode: PickerState["mode"],
@@ -341,12 +350,8 @@ export function useMailActions(): MailActions {
       });
     };
 
-    /**
-     * Rows that leave the current list drop out of the selection; if the
-     * cursor was on one, it moves to the next row below (or above at the end).
-     */
-    const stepAway = (planned: readonly Planned[]) => {
-      if (!route) return;
+    /** The rows that leave the current list. */
+    const rowsRemoved = (planned: readonly Planned[]): Set<MessageKey> => {
       const removed = new Set<MessageKey>();
       for (const { group, changes } of planned) {
         const { scope, isolating } = group.source;
@@ -360,6 +365,16 @@ export function useMailActions(): MailActions {
         ))
           removed.add(key);
       }
+      return removed;
+    };
+
+    /**
+     * Rows that leave the current list drop out of the selection; if the
+     * cursor was on one, it moves to the next row below (or above at the end).
+     */
+    const stepAway = (planned: readonly Planned[]) => {
+      if (!route) return;
+      const removed = rowsRemoved(planned);
       if (removed.size === 0) return;
       const state = store.getState();
       const { afterRemove } = state.settings;
@@ -388,19 +403,14 @@ export function useMailActions(): MailActions {
       }
     };
 
-    /**
-     * Preview → step away → mutate (per account) → one undo toast.
-     * `intentOf` gives an account's intent for its rows (whole
-     * conversations in conversation view, unless `exact`); undefined skips
-     * that account (it can't do it).
-     */
-    const perform = (
+    type IntentOf = (group: Group) => MailIntent | undefined;
+
+    /** Per account what an action would do; accounts that can't do it are left out. */
+    const plan = (
       keys: readonly MessageKey[],
-      intentOf: (group: Group) => MailIntent | undefined,
-      options: PerformOptions,
-      exact = false,
+      intentOf: IntentOf,
+      exact: boolean,
     ) => {
-      const { showToast } = store.getState();
       const wanted = groupsOf(keys).flatMap((group) => {
         const rowIntent = intentOf(group);
         return rowIntent && rowIntent.ids.length > 0
@@ -414,9 +424,26 @@ export function useMailActions(): MailActions {
         const { changes } = preview({ accountId: group.accountId, intent });
         return changes.length > 0 ? [{ group, intent, changes }] : [];
       });
+      return { possible: wanted.length > 0, planned };
+    };
+
+    /**
+     * Preview → step away → mutate (per account) → one undo toast.
+     * `intentOf` gives an account's intent for its rows (whole
+     * conversations in conversation view, unless `exact`); undefined skips
+     * that account (it can't do it).
+     */
+    const perform = (
+      keys: readonly MessageKey[],
+      intentOf: IntentOf,
+      options: PerformOptions,
+      exact = false,
+    ) => {
+      const { showToast } = store.getState();
+      const { possible, planned } = plan(keys, intentOf, exact);
       if (planned.length === 0) {
         // Quiet when no account can do it at all.
-        if (wanted.length > 0 && options.nothing)
+        if (possible && options.nothing)
           showToast({ message: options.nothing, tone: "info" });
         return;
       }
@@ -517,6 +544,17 @@ export function useMailActions(): MailActions {
 
     const trashIn = (group: Group) => group.source.scope?.role === "trash";
     const spamIn = (group: Group) => group.source.scope?.role === "junk";
+    const archiving: IntentOf = ({ accountId, ids }) =>
+      capabilitiesOf(accountId)?.archive ? { kind: "archive", ids } : undefined;
+    const trashing: IntentOf = (group) =>
+      capabilitiesOf(group.accountId)?.trash
+        ? { kind: trashIn(group) ? "untrash" : "trash", ids: group.ids }
+        : undefined;
+    const unstarring: IntentOf = ({ ids }) => ({
+      kind: "set-flags",
+      ids,
+      flags: { flagged: false },
+    });
 
     const toggleStar = (
       explicit?: readonly MessageKey[],
@@ -600,10 +638,7 @@ export function useMailActions(): MailActions {
       archive: (explicit, { exact = false } = {}) => {
         perform(
           keysOf(explicit),
-          (group) =>
-            capabilitiesOf(group.accountId)?.archive
-              ? { kind: "archive", ids: group.ids }
-              : undefined,
+          archiving,
           {
             done: (what) => a.archived(what),
             failure: a.couldntArchive,
@@ -632,6 +667,17 @@ export function useMailActions(): MailActions {
       },
 
       toggleStar,
+
+      leavesList: (action, key) => {
+        const intentOf = {
+          archive: archiving,
+          trash: trashing,
+          unstar: unstarring,
+        };
+        return rowsRemoved(plan([key], intentOf[action], false).planned).has(
+          key,
+        );
+      },
 
       moveTo: (to, explicit, { exact = false } = {}) => {
         const keys = keysOf(explicit);
@@ -969,10 +1015,7 @@ export function useMailActions(): MailActions {
         const restoring = groups.length > 0 && groups.every(trashIn);
         perform(
           keys,
-          (group) =>
-            capabilitiesOf(group.accountId)?.trash
-              ? { kind: trashIn(group) ? "untrash" : "trash", ids: group.ids }
-              : undefined,
+          trashing,
           restoring
             ? { done: (what) => a.restored(what), failure: a.couldntRestore }
             : {

@@ -13,6 +13,7 @@ import { SignatureSettings } from "./SignatureSettings";
 import { TemplateSettings } from "../templates/TemplateSettings";
 import { FocusedInboxSettings } from "./FocusedInboxSettings";
 import { SpellingSettings } from "./SpellingSettings";
+import { SwipeSettings } from "./SwipeSettings";
 import { AiSettings } from "../ai/AiSettings";
 import { FilterSettings } from "../filters/FilterSettings";
 import { takeSectionScroll, useSettingsSections } from "./sections";
@@ -141,6 +142,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 },
               ]}
             />
+            <SwipeSettings />
           </SettingsSection>
 
           <SettingsSection id="settings-reading" title={s.reading}>

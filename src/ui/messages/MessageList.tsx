@@ -25,7 +25,9 @@ import { useAccountColors } from "../accounts/accountColors";
 import { useCoarsePointer } from "../layout/useBreakpoint";
 import { MessageRow } from "./MessageRow";
 import { rowView, type RowContext } from "./rowView";
+import type { SwipeItem } from "./swipeActions";
 import { useLongPress } from "./useLongPress";
+import { useRowSwipe, type SwipeSide } from "./useRowSwipe";
 import { useT } from "../../i18n/context";
 
 /** The row with a key (keys hold opaque ids, so no CSS selector built from them). */
@@ -73,6 +75,8 @@ export interface MessageListProps {
   readonly enterOpens: boolean;
   /** Toggles the star of one message (click on a row's star). Omit if starring isn't supported. */
   readonly onToggleStar?: (key: MessageKey) => void;
+  /** What swiping a row to a side does (touch); undefined: it doesn't move. */
+  readonly swipeOf: (key: MessageKey, side: SwipeSide) => SwipeItem | undefined;
 }
 
 /** A small badge as drag image ("3 messages"); removed right after the drag starts. */
@@ -95,7 +99,9 @@ function dragBadge(text: string): HTMLElement {
  *
  * - Click/tap: show the message (and drop any multi-selection).
  * - Ctrl/Cmd-click: toggle. Shift-click: select a range.
- * - Long press (touch): start selecting; further taps toggle.
+ * - Long press (touch): the row's menu, whose first entry starts selecting;
+ *   further taps toggle.
+ * - Swipe sideways (touch): the action set for that side.
  * - Drag (mouse): rows are drag sources for the mailbox tree. Dragging a
  *   selected row drags the whole selection.
  */
@@ -115,6 +121,7 @@ export function MessageList({
   onOpen,
   enterOpens,
   onToggleStar,
+  swipeOf,
 }: MessageListProps) {
   const coarse = useCoarsePointer();
   const store = useUiStore();
@@ -226,14 +233,21 @@ export function MessageList({
     setContextMenu({ kind: "rows", keys, at });
   };
 
+  const swipe = useRowSwipe({
+    itemOf: swipeOf,
+    enabled: () => store.getState().selectedIds.size === 0,
+  });
+
   // A long press opens the menu (its first entry starts selecting).
   const longPress = useLongPress((target, at) => {
+    swipe.cancel();
     const id = idFromTarget(target);
     if (id !== undefined) openMenu(id, atPointer(at));
   });
 
   const onClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (longPress.consumeClick()) return;
+    const swiped = swipe.consumeClick();
+    if (longPress.consumeClick() || swiped) return;
     const id = idFromTarget(event.target);
     if (id === undefined) return;
     if (onToggleStar && (event.target as HTMLElement).closest("[data-star]")) {
@@ -351,10 +365,20 @@ export function MessageList({
         onPointerDown={(event) => {
           pointerType.current = event.pointerType;
           longPress.onPointerDown(event);
+          swipe.onPointerDown(event);
         }}
-        onPointerMove={longPress.onPointerMove}
-        onPointerUp={longPress.onPointerUp}
-        onPointerCancel={longPress.onPointerCancel}
+        onPointerMove={(event) => {
+          longPress.onPointerMove(event);
+          swipe.onPointerMove(event);
+        }}
+        onPointerUp={(event) => {
+          longPress.onPointerUp();
+          swipe.onPointerUp(event);
+        }}
+        onPointerCancel={() => {
+          longPress.onPointerCancel();
+          swipe.cancel();
+        }}
         onContextMenu={(event) => {
           const id = idFromTarget(event.target);
           // Touch: the long press opens the menu. Shift keeps the browser's.
@@ -374,10 +398,11 @@ export function MessageList({
           store.getState().setDragging(null);
         }}
         onScroll={onScroll}
-        className="relative h-full overflow-y-auto overscroll-contain [overflow-anchor:none] focus:outline-none"
+        className="relative h-full touch-pan-y touch-pinch-zoom overflow-y-auto overscroll-contain [overflow-anchor:none] focus:outline-none"
       >
         {views.map((view, index) => {
           const focused = view.key === focusedId;
+          const swiping = swipe.swipes.get(view.key);
           return (
             <MessageRow
               key={view.key}
@@ -389,6 +414,7 @@ export function MessageList({
               draggable={allowDrag && !coarse}
               starrable={onToggleStar !== undefined}
               compact={compact}
+              {...(swiping ? { swipe: swiping } : {})}
             />
           );
         })}

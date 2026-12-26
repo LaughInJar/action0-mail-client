@@ -6,8 +6,6 @@ import {
 } from "../schedule/useScheduleActions";
 import { printItems, printJob, usePrint } from "../print/printing";
 import type { MessageKey } from "../../core/ids";
-import type { MessageSummary } from "../../core/model";
-import type { ListRow } from "../../data/listRows";
 import { useT } from "../../i18n/context";
 import { usePlatform } from "../../platform/context";
 import { useRouter, useUi, useUiStore } from "../../state/context";
@@ -23,6 +21,7 @@ import { routeUrl } from "../common/routeUrl";
 import { useComposeActions } from "../composer/useComposeActions";
 import { useBreakpoint, useCoarsePointer } from "../layout/useBreakpoint";
 import { answerItems } from "../reader/answerItems";
+import { isArchivable, summaryOf } from "./rowActions";
 import { routeOfRow, useCurrentList } from "./useCurrentList";
 import { originalItems, useOriginalActions } from "../original/originalActions";
 import { filterItems, useFilterLinkActions } from "../filters/filterLink";
@@ -34,19 +33,6 @@ export interface RowMenuProps {
   readonly keys: readonly MessageKey[];
   readonly at: MenuPosition;
   readonly onClose: () => void;
-}
-
-/** A conversation as one message: read if all are, starred if any is. */
-function summaryOf(row: ListRow): MessageSummary {
-  const { thread, summary } = row;
-  if (!thread) return summary;
-  return {
-    ...summary,
-    flags: {
-      seen: thread.messages.every((message) => message.flags.seen),
-      flagged: thread.messages.some((message) => message.flags.flagged),
-    },
-  };
 }
 
 /**
@@ -77,17 +63,9 @@ export function RowMenu({ keys, at, onClose }: RowMenuProps) {
   if (!route || chosen.length === 0) return null;
   const [single] = chosen.length === 1 ? chosen : [];
   const source = single ? sources.get(single.accountId) : undefined;
-  const inboxOf = (row: ListRow) =>
-    sources.get(row.accountId)?.mailboxes?.find((mb) => mb.role === "inbox")
-      ?.id;
-  const archivable = chosen.some((row) => {
-    const inbox = inboxOf(row);
-    const messages = row.thread?.messages ?? [row.summary];
-    return (
-      inbox !== undefined &&
-      messages.some((message) => message.mailboxIds.includes(inbox))
-    );
-  });
+  const archivable = chosen.some((row) =>
+    isArchivable(row, sources.get(row.accountId)),
+  );
 
   const opening: MenuEntry[] = [];
   const answering: MenuEntry[] = [];

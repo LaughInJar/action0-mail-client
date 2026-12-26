@@ -13,12 +13,30 @@ import type { LanguageSetting } from "../i18n/locale";
 /** Undo-send periods the settings offer, in seconds (0: send right away). */
 export const UNDO_SEND_CHOICES = [0, 5, 10, 20, 30] as const;
 
+/** What swiping a message row sideways can do (touch screens). */
+export const SWIPE_ACTIONS = [
+  "archive",
+  "trash",
+  "read",
+  "star",
+  "snooze",
+  "move",
+  "none",
+] as const;
+
+/** One of {@link SWIPE_ACTIONS}. */
+export type SwipeAction = (typeof SWIPE_ACTIONS)[number];
+
 /** Settings of this browser. */
 export interface AppSettings {
   /** Two lines per message, or one (compact). */
   readonly density: "comfortable" | "compact";
   /** Where the cursor goes when the open message leaves the list (archive, delete, …). */
   readonly afterRemove: "below" | "above" | "list";
+  /** What swiping a message row to the left does. */
+  readonly swipeLeft: SwipeAction;
+  /** What swiping a message row to the right does. */
+  readonly swipeRight: SwipeAction;
   /** When an opened message counts as read. */
   readonly markRead: "immediately" | "delay" | "manual";
   /** Remote images in HTML mail: ask, always load, or ask unless the sender is trusted. */
@@ -94,6 +112,8 @@ export type AiPlace = "reader" | "composer";
 export const DEFAULT_SETTINGS: AppSettings = {
   density: "comfortable",
   afterRemove: "below",
+  swipeLeft: "archive",
+  swipeRight: "read",
   markRead: "delay",
   remoteImages: "ask",
   trustedSenders: [],
@@ -140,6 +160,7 @@ const oneOf =
 
 const isDensity = oneOf(["comfortable", "compact"] as const);
 const isAfterRemove = oneOf(["below", "above", "list"] as const);
+const isSwipeAction = oneOf(SWIPE_ACTIONS);
 const isMarkRead = oneOf(["immediately", "delay", "manual"] as const);
 const isRemoteImages = oneOf(["ask", "always", "trusted"] as const);
 const isUndoSend = oneOf(UNDO_SEND_CHOICES);
@@ -267,6 +288,8 @@ export function parseSettings(value: unknown): AppSettings {
     afterRemove: isAfterRemove(raw.afterRemove)
       ? raw.afterRemove
       : d.afterRemove,
+    swipeLeft: isSwipeAction(raw.swipeLeft) ? raw.swipeLeft : d.swipeLeft,
+    swipeRight: isSwipeAction(raw.swipeRight) ? raw.swipeRight : d.swipeRight,
     markRead: isMarkRead(raw.markRead) ? raw.markRead : d.markRead,
     remoteImages: isRemoteImages(raw.remoteImages)
       ? raw.remoteImages
