@@ -26,6 +26,37 @@ export function isExpiringSoon(
   );
 }
 
+/** Keys that don't count as a gesture for browsers, or only as half of one. */
+const NO_GESTURE = new Set([
+  "Alt",
+  "AltGraph",
+  "CapsLock",
+  "Control",
+  "Escape",
+  "Fn",
+  "Meta",
+  "NumLock",
+  "Shift",
+]);
+
+/**
+ * Whether a popup may open on this event: a press of a mouse button or of a
+ * real key. (Browsers count a finger only once it's lifted, and by then it
+ * may have scrolled; touch gets the reconnect bar.)
+ */
+function mayOpenPopup(event: Event): boolean {
+  if ("key" in event && NO_GESTURE.has(event.key as string)) return false;
+  if (
+    "pointerType" in event &&
+    (event.pointerType === "touch" || event.pointerType === "pen")
+  )
+    return false;
+  // Not known everywhere; where it is, it's the browser's own answer.
+  return (
+    (navigator.userActivation as UserActivation | undefined)?.isActive !== false
+  );
+}
+
 /**
  * Refreshes tokens that are about to expire on the user's next click or key
  * press, because only a user gesture may open the sign-in popup. With an
@@ -49,7 +80,8 @@ export function installRefreshOnInteraction(
   } = options;
   const lastAttempt = new WeakMap<AuthSession, number>();
 
-  const onInteraction = () => {
+  const onInteraction = (event: Event) => {
+    if (!mayOpenPopup(event)) return;
     const time = now();
     const session = getSessions().find(
       (candidate) =>

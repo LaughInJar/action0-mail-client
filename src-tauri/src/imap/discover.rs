@@ -258,7 +258,8 @@ async fn mx_config(
             better: Some(Better::Gmail),
         };
     }
-    if host.ends_with(".mail.protection.outlook.com") {
+    // Newer Microsoft 365 domains have their mail server at mx.microsoft.
+    if host.ends_with(".mail.protection.outlook.com") || host.ends_with(".mx.microsoft") {
         return ByMx {
             found: None,
             better: Some(Better::Microsoft),
@@ -848,16 +849,16 @@ mod tests {
         assert_eq!(found.source, Source::Mx);
         assert_eq!(found.settings.unwrap().username, "max@company.example");
 
-        let found = discover_with(
-            &http,
-            &places(&server),
-            &*mx(&["company-example.mail.protection.outlook.com."]),
-            "max@company.example",
-        )
-        .await
-        .unwrap();
-        assert_eq!(found.better, Some(Better::Microsoft));
-        assert_eq!(found.settings, None);
+        for hosts in [
+            &["company-example.mail.protection.outlook.com."],
+            &["company-example.r-v1.mx.microsoft."],
+        ] {
+            let found = discover_with(&http, &places(&server), &*mx(hosts), "max@company.example")
+                .await
+                .unwrap();
+            assert_eq!(found.better, Some(Better::Microsoft), "{hosts:?}");
+            assert_eq!(found.settings, None);
+        }
     }
 
     #[tokio::test]

@@ -133,6 +133,19 @@ describe("the web platform with the installable app", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
+  it("goes where a notification from before a reload leads", () => {
+    const { pwa, post } = fakePwa();
+    createWebPlatform(pwa);
+    post({
+      type: "notification-click",
+      tag: "a0-m1",
+      url: "/#/acct/inbox/m1",
+    });
+    expect(window.location.hash).toBe("#/acct/inbox/m1");
+    post({ type: "notification-click", tag: "a0-reminder", url: "/" });
+    expect(window.location.hash).toBe("#/acct/inbox/m1");
+  });
+
   it("puts the unread count on the app's icon", () => {
     const setAppBadge = vi.fn(() => Promise.resolve());
     const clearAppBadge = vi.fn(() => Promise.resolve());

@@ -44,7 +44,11 @@ async function addAccount(user: User) {
   });
   await user.click(screen.getByText("Accounts"));
   await user.click(screen.getByRole("button", { name: "Add account" }));
-  const wizard = await dialog("Add account");
+  await fillIn(user, await dialog("Add account"));
+}
+
+/** Goes through the wizard: a mail server account at GMX. */
+async function fillIn(user: User, wizard: HTMLElement) {
   await user.click(
     within(wizard).getByRole("button", { name: /^Other mail server/ }),
   );
@@ -76,7 +80,9 @@ describe("calendars of mail server accounts", () => {
     // The mail password went nowhere yet.
     expect(dav.connected).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Show them" }));
-    expect(await toastText("Connected me@gmx.at")).toBeInTheDocument();
+    expect(
+      await toastText("Calendars of me@gmx.at are shown"),
+    ).toBeInTheDocument();
     expect(dav.connected).toEqual([
       {
         key: "imap:me@gmx.at",
@@ -119,6 +125,67 @@ describe("calendars of mail server accounts", () => {
     expect(
       await screen.findByRole("button", { name: /^Team lunch/ }),
     ).toBeInTheDocument();
+  });
+
+  it("are offered over the Inbox, for the very first account too", async () => {
+    const dav = fakeDavServer();
+    const imap = fakeImapBridge({
+      discovery: GMX,
+      messages: [imapMessage("m1", "f:INBOX", { subject: "First mail" })],
+    });
+    const { user } = renderApp({
+      imap: imap.bridge,
+      caldav: dav.bridge,
+      signedIn: false,
+    });
+    await fillIn(
+      user,
+      await screen.findByRole("region", { name: "Add account" }),
+    );
+    // Connected, whatever comes of the calendars.
+    await toastText("Connected me@gmx.at");
+    const step = await dialog("me@gmx.at");
+    expect(
+      await screen.findByRole("option", { name: /First mail/, hidden: true }),
+    ).toBeInTheDocument();
+    await user.click(
+      await within(step).findByRole("button", { name: "Show them" }),
+    );
+    await toastText("Calendars of me@gmx.at are shown");
+    expect(
+      screen.queryByRole("dialog", { name: "me@gmx.at" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("are forgotten again when the question was closed while it connected", async () => {
+    const dav = fakeDavServer();
+    const imap = fakeImapBridge({ discovery: GMX });
+    let go: () => void = () => undefined;
+    const waiting = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    const remove = vi.fn(dav.bridge.remove);
+    const { user } = renderApp({
+      imap: imap.bridge,
+      caldav: {
+        ...dav.bridge,
+        connect: async (setup) => {
+          await waiting;
+          return dav.bridge.connect(setup);
+        },
+        remove,
+      },
+    });
+    await addAccount(user);
+    await user.click(await screen.findByRole("button", { name: "Show them" }));
+    await user.click(screen.getByRole("button", { name: "Not now" }));
+    expect(
+      screen.queryByRole("dialog", { name: "me@gmx.at" }),
+    ).not.toBeInTheDocument();
+    go();
+    await waitFor(() => {
+      expect(remove).toHaveBeenCalledWith("imap:me@gmx.at");
+    });
   });
 
   it("skip the question when no server is found", async () => {
@@ -348,7 +415,7 @@ describe("contacts on the calendar server", () => {
       ),
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Show them" }));
-    await toastText("Connected me@gmx.at");
+    await toastText("Calendars of me@gmx.at are shown");
     await user.keyboard("c");
     const compose = await dialog("New message");
     await user.type(within(compose).getByLabelText("To"), "ann");
@@ -393,7 +460,7 @@ describe("CardDAV contacts in the contacts", () => {
     const { user } = renderApp({ imap: imap.bridge, caldav: dav.bridge });
     await addAccount(user);
     await user.click(await screen.findByRole("button", { name: "Show them" }));
-    await toastText("Connected me@gmx.at");
+    await toastText("Calendars of me@gmx.at are shown");
     await user.keyboard("gp");
     const section = await screen.findByRole("region", { name: "me@gmx.at" });
     await user.click(

@@ -1,6 +1,6 @@
 import { printWindow } from "./print";
 import type { Pwa } from "./pwa";
-import { clickedTag } from "./pwa";
+import { clickedNotice } from "./pwa";
 import type { Platform, SharedContent } from "./types";
 
 const COARSE_POINTER = "(pointer: coarse)";
@@ -83,12 +83,17 @@ export function createWebPlatform(pwa?: Pwa, win: Window = window): Platform {
   /** onClick of notices shown through the worker, by tag. */
   const clicks = new Map<string, () => void>();
   pwa?.onMessage((data) => {
-    const tag = clickedTag(data);
-    const onClick = tag === undefined ? undefined : clicks.get(tag);
-    if (!onClick) return;
-    clicks.delete(tag ?? "");
+    const clicked = clickedNotice(data);
+    if (!clicked) return;
     win.focus();
-    onClick();
+    const onClick = clicks.get(clicked.tag);
+    if (onClick) {
+      clicks.delete(clicked.tag);
+      onClick();
+      return;
+    }
+    // Shown before a reload, or by another tab: its address says where to.
+    if (clicked.route !== undefined) win.location.hash = clicked.route;
   });
   const throughWorker = () => pwa?.controlled() === true;
 
@@ -110,11 +115,11 @@ export function createWebPlatform(pwa?: Pwa, win: Window = window): Platform {
       return (file) => {
         if (!file) {
           tab?.close();
-          return;
+          return Promise.resolve();
         }
         if (!tab) {
           downloadBlob(file.blob, file.name);
-          return;
+          return Promise.resolve();
         }
         // The type is forced: whatever the file really is, it shows as that.
         const url = URL.createObjectURL(
@@ -124,6 +129,7 @@ export function createWebPlatform(pwa?: Pwa, win: Window = window): Platform {
         setTimeout(() => {
           URL.revokeObjectURL(url);
         }, 60_000);
+        return Promise.resolve();
       };
     },
     notifications: {

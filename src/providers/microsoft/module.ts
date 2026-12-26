@@ -19,6 +19,7 @@ import {
 } from "../../auth/microsoft/msal";
 import type { MailErrorReason } from "../../core/errors";
 import { asAccountId } from "../../core/ids";
+import { readJson, writeJson } from "../../lib/storage";
 import type { Account } from "../../core/model";
 import { SenderStore } from "../senderStore";
 import { GraphHttp } from "./http";
@@ -60,8 +61,44 @@ type ScopedTokenSession = AuthSession &
     tokenFor(
       scopes: readonly string[],
       reason?: MailErrorReason,
+      rejected?: string,
     ): Promise<string>;
   };
+
+/** localStorage key of the accounts known to be personal ones. */
+export const PERSONAL_ACCOUNTS_KEY = "a0.settings.microsoftPersonal";
+
+/**
+ * Which accounts are personal ones (Outlook.com): only their sign-in says
+ * so, and they may have any address. Remembered for the next start.
+ */
+class PersonalAccounts {
+  readonly #storage: Storage | undefined;
+  readonly #ids: Set<string>;
+
+  constructor(storage: Storage | undefined) {
+    this.#storage = storage;
+    const kept = readJson(storage, PERSONAL_ACCOUNTS_KEY);
+    this.#ids = new Set(
+      Array.isArray(kept)
+        ? kept.filter((id): id is string => typeof id === "string")
+        : [],
+    );
+  }
+
+  has(id: string): boolean {
+    return this.#ids.has(id);
+  }
+
+  /** Learns an account's tenant; undefined forgets the account. */
+  note(id: string, tenantId: string | null | undefined): void {
+    const personal = tenantId === PERSONAL_TENANT_ID;
+    if (personal === this.#ids.has(id)) return;
+    if (personal) this.#ids.add(id);
+    else this.#ids.delete(id);
+    writeJson(this.#storage, PERSONAL_ACCOUNTS_KEY, [...this.#ids]);
+  }
+}
 
 /** Wires Microsoft sign-in (MSAL) and the Graph provider into the account registry. */
 export function createMicrosoftModule({
@@ -73,7 +110,7 @@ export function createMicrosoftModule({
 }: MicrosoftModuleOptions): ProviderModule {
   const net = fetch ? { fetch } : {};
   /** Personal accounts, by account id (their attachment limit is lower). */
-  const personal = new Set<string>();
+  const personal = new PersonalAccounts(settings);
   const isPersonal = (account: Account) =>
     personal.has(account.id) ||
     /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(account.email);
@@ -83,7 +120,8 @@ export function createMicrosoftModule({
       return new GraphCalendarProvider(
         new GraphHttp({
           auth,
-          token: () => session.tokenFor(CALENDAR_SCOPES),
+          token: (rejected) =>
+            session.tokenFor(CALENDAR_SCOPES, "calendarAccessNeeded", rejected),
           ...net,
         }),
         session,
@@ -104,8 +142,8 @@ export function createMicrosoftModule({
       return new GraphContactsProvider(
         new GraphHttp({
           auth,
-          token: () =>
-            session.tokenFor(CONTACTS_SCOPES, "contactsAccessNeeded"),
+          token: (rejected) =>
+            session.tokenFor(CONTACTS_SCOPES, "contactsAccessNeeded", rejected),
           ...net,
         }),
         session,
@@ -123,12 +161,28 @@ export function createMicrosoftModule({
 
   const msal = msalLoader(clientId);
 
-  const sessionFor = (account: Account) =>
-    new MicrosoftAuthSession({
+  /** The latest session of each account, by address. */
+  const sessions = new Map<string, MicrosoftAuthSession>();
+  const sessionFor = (account: Account) => {
+    const store = sessionAccountStore(account.id, sessionStorage);
+    const session = new MicrosoftAuthSession({
       loginHint: account.email,
       msal,
-      accountStore: sessionAccountStore(account.id, sessionStorage),
+      accountStore: {
+        ...store,
+        clear: () => {
+          store.clear();
+          personal.note(account.id, undefined);
+        },
+      },
+      sessionOf: (email) => sessions.get(email.toLowerCase()),
+      onTenant: (tenantId) => {
+        personal.note(account.id, tenantId);
+      },
     });
+    sessions.set(account.email.toLowerCase(), session);
+    return session;
+  };
 
   return {
     type: "microsoft",
@@ -163,8 +217,7 @@ export function createMicrosoftModule({
       sessionAccountStore(account.id, sessionStorage).save(
         result.account.homeAccountId,
       );
-      if (result.account.tenantId === PERSONAL_TENANT_ID)
-        personal.add(account.id);
+      personal.note(account.id, result.account.tenantId);
       return { account, auth: sessionFor(account) };
     },
 
@@ -177,7 +230,7 @@ export function createMicrosoftModule({
 function nativeSignIn(
   native: NativeSignIn,
   clientId: string,
-  personal: Set<string>,
+  personal: PersonalAccounts,
 ): Pick<ProviderModule, "connect" | "restore"> {
   const request = {
     provider: "microsoft",
@@ -198,7 +251,8 @@ function nativeSignIn(
       providerName: "Microsoft",
     });
   for (const known of native.accounts.values())
-    if (known.tenant === PERSONAL_TENANT_ID) personal.add(known.key);
+    if (known.key.startsWith("microsoft:"))
+      personal.note(known.key, known.tenant);
   return {
     async connect() {
       const signedIn = await connectNative(
@@ -211,7 +265,7 @@ function nativeSignIn(
         type: "microsoft",
         email: signedIn.email,
       };
-      if (signedIn.tenant === PERSONAL_TENANT_ID) personal.add(account.id);
+      personal.note(account.id, signedIn.tenant);
       return { account, auth: sessionFor(account, signedIn.scopes) };
     },
     restore: (account) => sessionFor(account),

@@ -64,19 +64,21 @@ export class NativeAuthSession implements AuthSession, ScopedSession {
   readonly subscribe = (listener: () => void): (() => void) =>
     this.#emitter.subscribe(listener);
 
-  async getAccessToken(): Promise<string> {
-    return (await this.#token([])).accessToken;
+  async getAccessToken(rejected?: string): Promise<string> {
+    return (await this.#token([], undefined, rejected)).accessToken;
   }
 
   /**
    * A token for scopes asked for on demand (calendar or contacts access);
-   * without them it rejects as `unavailable` with `reason`.
+   * without them it rejects as `unavailable` with `reason`. `rejected`: see
+   * {@link getAccessToken}.
    */
   async tokenFor(
     scopes: readonly string[],
     reason: MailErrorReason = "calendarAccessNeeded",
+    rejected?: string,
   ): Promise<string> {
-    return (await this.#token(scopes, reason)).accessToken;
+    return (await this.#token(scopes, reason, rejected)).accessToken;
   }
 
   hasScopes(scopes: readonly string[]): boolean {
@@ -108,9 +110,17 @@ export class NativeAuthSession implements AuthSession, ScopedSession {
     this.#setStatus("expired");
   }
 
-  async #token(scopes: readonly string[], reason?: MailErrorReason) {
+  async #token(
+    scopes: readonly string[],
+    reason?: MailErrorReason,
+    rejected?: string,
+  ) {
     try {
-      const token = await this.#options.bridge.token(this.#options.key, scopes);
+      const token = await this.#options.bridge.token(
+        this.#options.key,
+        scopes,
+        rejected,
+      );
       if (this.#status === "expired") this.#setStatus("signed-in");
       return token;
     } catch (error) {

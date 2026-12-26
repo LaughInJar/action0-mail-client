@@ -48,18 +48,19 @@ The Android app is the desktop app's Tauri project with an Android target: the s
 
 Commands only the Android app registers:
 
-| Command                          | What it does                                                                                       |
-| -------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `mobile_info`                    | Version, OS, package, signing certificate's base64 SHA-1 and Microsoft's redirect for it           |
-| `mobile_open_file`               | Writes the file to the cache and opens it with another app (`openFile`)                            |
-| `mobile_share_file`              | The same, offered to other apps (`shareFile`, the share sheet)                                     |
-| `mobile_save_file`               | The same, saved where the user picks (`saveFile`, "Save to…"); false if cancelled                  |
-| `mobile_read_shared`             | Hands over a file another app shared (copied into `cache/shared/` by Kotlin) once, then deletes it |
-| `mobile_notify`                  | Shows a notification whose tap opens an `action0://open` link                                      |
-| `mobile_notification_permission` | `granted`, `denied` or `prompt`; with `ask`, asks first (Android 13+)                              |
-| `mobile_configure_background`    | Saves the background check's on/off and texts, and schedules or cancels it                         |
-| `mobile_set_theme`               | Status and navigation bar icons, and the window background below the page, follow the theme        |
-| `mobile_print`                   | Prints the page through Android's print service (`print`; its dialog also saves a PDF)             |
+| Command                          | What it does                                                                                        |
+| -------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `mobile_info`                    | Version, OS, package, signing certificate's base64 SHA-1 and Microsoft's redirect for it            |
+| `mobile_open_file`               | Writes the file to the cache and opens it with another app (`openFile`)                             |
+| `mobile_share_file`              | The same, offered to other apps (`shareFile`, the share sheet)                                      |
+| `mobile_save_file`               | The same, saved where the user picks (`saveFile`, "Save to…"); false if cancelled                   |
+| `mobile_read_shared`             | Hands over a file another app shared (copied into `cache/shared/` by Kotlin) once, then deletes it  |
+| `mobile_notify`                  | Shows a notification whose tap opens an `action0://open` link                                       |
+| `mobile_notification_permission` | `granted`, `denied` or `prompt`; with `ask`, asks first (Android 13+)                               |
+| `mobile_configure_background`    | Saves the background check's on/off and texts, and schedules or cancels it                          |
+| `mobile_synced`                  | Notes the unread Inbox messages an account shows in the app, so the check doesn't notify about them |
+| `mobile_set_theme`               | Status and navigation bar icons, and the window background below the page, follow the theme         |
+| `mobile_print`                   | Prints the page through Android's print service (`print`; its dialog also saves a PDF)              |
 
 ## The Kotlin plugin
 
@@ -99,7 +100,7 @@ If the kept key can't be opened (the app's data came back without the Keystore's
 1. Does nothing while the app is in front (`AppState.foreground`): the UI's own sync covers it.
 2. Reads the vault's key (`VaultKey`), loads the Rust library and asks `Native.accounts()` for the accounts (keys, providers, addresses, scopes; no tokens).
 3. Gets each Google account's token from Play services, silently; an account that needs the user is skipped until the app is opened.
-4. Calls `Native.check()`, which runs `background::check()` on a one-off Tokio runtime: per account, unread Inbox mail received since its last check (minus 5 minutes for clock differences), at most 10, not notified before. Gmail: `messages.list` with `in:inbox is:unread after:` and a metadata fetch per message; Graph: `mailFolders/inbox/messages` filtered on `receivedDateTime gt … and isRead eq false` (plus `inferenceClassification eq 'focused'` for accounts whose Inbox is split, which `mobile_configure_background` passes along as `focused`), with an access token from the vault's refresh token (the rotated refresh token isn't kept: the app keeps its own, and earlier ones stay valid). IMAP accounts (from `imap.vault`, opened with the same key): log in (a Yahoo/AOL access token first, keeping a refresh token that rotated), `EXAMINE INBOX`, `UID SEARCH UNSEEN UID <last UID + 1>:*`, and the sender and subject of the newest 10 (`imap::new_unread()`); their ids are the ones the app uses (`e:`, `g:` or `l:f:INBOX:…`), so tapping opens the message. An account seen for the first time only starts counting (an IMAP account notes the Inbox's UIDVALIDITY and last UID); one whose check fails tries again from where it was.
+4. Calls `Native.check()`, which runs `background::check()` on a one-off Tokio runtime: per account, unread Inbox mail received since its last check (minus 5 minutes for clock differences), at most 10, not notified before. Gmail: `messages.list` with `in:inbox is:unread after:` and a metadata fetch per message; Graph: `mailFolders/inbox/messages` filtered on `receivedDateTime gt … and isRead eq false` (plus `inferenceClassification eq 'focused'` for accounts whose Inbox is split, which `mobile_configure_background` passes along as `focused`), with an access token from the vault's refresh token (the rotated refresh token isn't kept: the app keeps its own, and earlier ones stay valid). IMAP accounts (from `imap.vault`, opened with the same key): log in (a Yahoo/AOL access token first, keeping a refresh token that rotated), `EXAMINE INBOX`, `UID SEARCH UNSEEN UID <last UID + 1>:*`, and the sender and subject of the newest 10 (`imap::new_unread()`); their ids are the ones the app uses (`e:`, `g:` or `l:f:INBOX:…`), so tapping opens the message. Graph is asked for immutable ids, the ones the app uses. An account seen for the first time only starts counting (an IMAP account notes the Inbox's UIDVALIDITY and last UID); one whose check fails tries again from where it was.
 5. Shows the notifications it returns: one per message (sender, subject), or one per account for more than three ("5 new messages").
 
 Send later: mail that waits in Drafts (Gmail, personal Outlook, IMAP) also goes out while the app isn't open. `AndroidIntegration` hands the times it's due to `mobile_schedule_sends`, which keeps them in `background.json` and sets a one-time WorkManager job (`action0-send-later`, `Background.scheduleSend()`) for the earliest. The job runs `MailCheckWorker` too: while times are due, `background::check()` sends the due drafts (`crate::scheduled`: Gmail's raw draft without the marker through `drafts/send`, Graph's draft through `…/send` with its property cut down to the time, IMAP's through `imap::send_due()` over SMTP with a Sent copy), whether new mail is notified or not, and notifies "Sent your scheduled mail …". One mail's trouble doesn't keep the others: each is tried on its own. An SMTP server whose answer got lost may have sent the mail, so its draft loses the time (or, if that fails, is remembered as settled in `background.json`) and the notification says to check. Afterwards `Native.nextSend()` sets the job for the next time; a due time stays, tried ever more rarely (2 minutes at first), until a run got through every account without trouble, a day at most. Mail more than 30 minutes late is left for the app, which asks first. Exchange holds work accounts' mail itself.
@@ -107,6 +108,8 @@ Send later: mail that waits in Drafts (Gmail, personal Outlook, IMAP) also goes 
 Snooze uses the same job: `AndroidIntegration` adds every snoozed message's return time to the times it hands over, so the job runs when one is due. `background::check()` then also brings due snoozed mail back (`crate::scheduled::gmail_wake_due`, `graph_wake_due`, `imap::wake_due`): into the Inbox, unread and marked as back, exactly as the app does, and notifies "Back from snooze: …". The app shows it at the top of the Inbox when it's opened next.
 
 The regular check and the job for scheduled mail can start at the same time, so `check()` runs one at a time. It keeps nothing of `background.json` from its start: at the end the file is read again and only the check's own parts are changed, so what the app set meanwhile stays. The file is replaced as a whole (written next to it, then renamed).
+
+What the app showed isn't notified again: after every check of its own, and when it's left, `AndroidIntegration` hands the account's unread Inbox messages (the newest 100 of the cached lists) to `mobile_synced`, which adds them to the notified ones and moves the account's last check to now. A check that's running meanwhile keeps them.
 
 `background.json` holds per account the last check time, up to 200 notified message ids and, for IMAP accounts, the Inbox's UIDVALIDITY and highest UID seen; no content. Accounts that are gone are dropped. Android has no IMAP IDLE: the app checks while open, the background check otherwise.
 
@@ -121,7 +124,7 @@ The regular check and the job for scheduled mail can start at the same time, so 
 
 ## The Platform
 
-`src/platform/native/android.ts` implements `Platform` with `kind: "android"`: `saveFile` (Save to…), `openFileLater` (open with another app), notifications (the permission; `show` does nothing, since the background check notifies and the app itself doesn't, so nothing comes twice), `print` (`mobile_print`; the print service renders the page while its dialog is open and says nothing when it closes, so `printNatively` in `src/platform/print.ts` resolves once the user is back in the page), `onCompose`, `onShare`, `onOpen`, and `mobile` (version, package and signature hash for the wizard, `share`, `checkForUpdate` against GitHub's latest release, `setTheme`, `configureBackground`). Shared helpers (`invoke`, link handling, waiting for the first listener, file requests) are in `common.ts`.
+`src/platform/native/android.ts` implements `Platform` with `kind: "android"`: `saveFile` (Save to…), `openFileLater` (open with another app), notifications (the permission; `show` does nothing, since the background check notifies and the app itself doesn't, so nothing comes twice), `print` (`mobile_print`; the print service renders the page while its dialog is open and says nothing when it closes, so `printNatively` in `src/platform/print.ts` resolves once the user is back in the page), `onCompose`, `onShare`, `onOpen`, and `mobile` (version, package and signature hash for the wizard, `share`, `checkForUpdate` against GitHub's latest release, `setTheme`, `configureBackground`, `synced`), and `vault` like the desktop app's ([desktop-app.md](desktop-app.md#vault-and-keychain)). Shared helpers (`invoke`, link handling, waiting for the first listener, file requests) are in `common.ts`.
 
 In the UI, `AndroidIntegration` (`src/ui/android/`), the Settings section `AndroidSettings`, the attachments' Share button, and the Android texts of the Add account wizard (`googleAndroid`, `microsoftAndroid`) use it.
 

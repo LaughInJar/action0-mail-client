@@ -13,6 +13,7 @@ dependencies = [
  "hickory-resolver",
  "jni 0.21.1",
  "keyring",
+ "keyring-core",
  "mail-parser",
  "objc2-foundation",
  "percent-encoding",
@@ -46,6 +47,7 @@ dependencies = [
  "webpki-roots",
  "wiremock",
  "x509-parser",
+ "zbus-secret-service-keyring-store",
 ]
 
 [[package]]

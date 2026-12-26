@@ -42,6 +42,8 @@ export function AppProviders({
     };
   }, [commands]);
 
+  useEffect(() => services.watchOtherTabs(), [services]);
+
   // Refresh expiring tokens on interaction, except on touch devices, where
   // the sign-in popup would open as a new tab (they get a reconnect bar).
   useEffect(() => {

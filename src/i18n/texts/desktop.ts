@@ -49,6 +49,8 @@ const en = {
   checkUpdates: "Check for updates",
   checking: "Checking…",
   upToDate: "action0 is up to date.",
+  checkFailed: (why: string) =>
+    `action0 couldn’t check for a newer version: ${why}`,
 
   // A newer version.
   updateAvailable: (version: string) => `action0 ${version} is available.`,
@@ -57,14 +59,19 @@ const en = {
   updateFailed: (why: string) => `The update couldn’t be installed: ${why}`,
   later: "Later",
 
-  // Quitting (or restarting for an update) while mail would be lost.
+  // Quitting, restarting for an update or reloading while mail would be lost.
   leaving: {
     unsentTitle: (subject: string) => `“${subject}” hasn’t been sent yet`,
     unsentTitleMany: (n: number) => `${String(n)} mails haven’t been sent yet`,
-    send: { quit: "Send now and quit", update: "Send now and restart" },
+    send: {
+      quit: "Send now and quit",
+      update: "Send now and restart",
+      reload: "Send now and reload",
+    },
     draft: {
       quit: "Keep as draft and quit",
       update: "Keep as draft and restart",
+      reload: "Keep as draft and reload",
     },
     unsavedTitle: "Your draft couldn’t be saved",
     unsavedMessage: (why: string) =>
@@ -74,7 +81,11 @@ const en = {
       `“${subject}” isn’t scheduled any more`,
     unscheduledMessage: (why: string) =>
       `${why} If you leave now, it stays in Drafts and doesn’t go out.`,
-    anyway: { quit: "Quit anyway", update: "Restart anyway" },
+    anyway: {
+      quit: "Quit anyway",
+      update: "Restart anyway",
+      reload: "Reload anyway",
+    },
   },
 };
 
@@ -125,6 +136,8 @@ const de: typeof en = {
   checkUpdates: "Nach Updates suchen",
   checking: "Wird gesucht …",
   upToDate: "action0 ist auf dem neuesten Stand.",
+  checkFailed: (why) =>
+    `action0 konnte nicht nach einer neueren Version suchen: ${why}`,
 
   updateAvailable: (version) => `action0 ${version} ist verfügbar.`,
   installUpdate: "Installieren und neu starten",
@@ -138,10 +151,12 @@ const de: typeof en = {
     send: {
       quit: "Jetzt senden und beenden",
       update: "Jetzt senden und neu starten",
+      reload: "Jetzt senden und neu laden",
     },
     draft: {
       quit: "Als Entwurf behalten und beenden",
       update: "Als Entwurf behalten und neu starten",
+      reload: "Als Entwurf behalten und neu laden",
     },
     unsavedTitle: "Dein Entwurf konnte nicht gespeichert werden",
     unsavedMessage: (why) =>
@@ -149,7 +164,11 @@ const de: typeof en = {
     unscheduledTitle: (subject) => `„${subject}“ ist nicht mehr geplant`,
     unscheduledMessage: (why) =>
       `${why} Wenn du jetzt gehst, bleibt sie in den Entwürfen und geht nicht raus.`,
-    anyway: { quit: "Trotzdem beenden", update: "Trotzdem neu starten" },
+    anyway: {
+      quit: "Trotzdem beenden",
+      update: "Trotzdem neu starten",
+      reload: "Trotzdem neu laden",
+    },
   },
 };
 

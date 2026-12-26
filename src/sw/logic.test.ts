@@ -3,6 +3,7 @@ import {
   cacheName,
   handlingOf,
   isMessage,
+  outdatedCaches,
   readShare,
   SHARE_PATH,
 } from "./logic";
@@ -21,6 +22,8 @@ describe("the service worker's requests", () => {
       handlingOf(request(url, method, mode), ORIGIN, files);
     expect(handling(`${ORIGIN}/assets/main-abc.js`)).toBe("cached");
     expect(handling(`${ORIGIN}/theme.js?v=2`)).toBe("cached");
+    // A page opened with the version before may still ask for its files.
+    expect(handling(`${ORIGIN}/assets/Composer-old.js`)).toBe("cached");
     expect(handling(`${ORIGIN}/`, "GET", "navigate")).toBe("page");
     expect(handling(`${ORIGIN}/?mailto=x`, "GET", "navigate")).toBe("page");
     expect(handling(`${ORIGIN}${SHARE_PATH}`, "POST", "navigate")).toBe(
@@ -40,6 +43,17 @@ describe("the service worker's requests", () => {
 
   it("names its caches by version", () => {
     expect(cacheName("1.2.3-abc")).toBe("a0-shell-1.2.3-abc");
+  });
+
+  it("keeps the files of the version before, and nobody else's caches out of it", () => {
+    const current = cacheName("3");
+    expect(outdatedCaches([current], current)).toEqual([]);
+    expect(outdatedCaches(["other", cacheName("2"), current], current)).toEqual(
+      [],
+    );
+    expect(
+      outdatedCaches([cacheName("1"), cacheName("2"), current], current),
+    ).toEqual([cacheName("1")]);
   });
 });
 

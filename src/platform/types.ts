@@ -109,7 +109,7 @@ export interface DesktopControls {
     readonly set: (on: boolean) => Promise<void>;
   };
   readonly makeDefaultMailApp: () => Promise<DefaultMailAppResult>;
-  /** A newer version, if there is one (null if not, or offline). */
+  /** A newer version, or null if there's none; rejects if it can't tell. */
   readonly checkForUpdate: () => Promise<AppUpdate | null>;
   /**
    * Tells the shell whether quitting would lose mail. While it would, the
@@ -171,7 +171,7 @@ export interface MobileControls {
   readonly microsoftRedirect: string;
   /** Offers a file to other apps (the share sheet). */
   readonly share: (blob: Blob, name: string) => Promise<void>;
-  /** A newer release, if there is one (null if not, or offline). */
+  /** A newer release, or null if there's none; rejects if it can't tell. */
   readonly checkForUpdate: () => Promise<AvailableRelease | null>;
   /** The system bars follow the app's theme (`background`: "#rrggbb"). */
   readonly setTheme: (dark: boolean, background: string) => void;
@@ -191,6 +191,35 @@ export interface MobileControls {
    * back (epoch ms): a background job does it then if the app isn't open.
    */
   readonly scheduleSends: (sends: readonly number[]) => Promise<void>;
+  /**
+   * The app checked an account for new mail; `known` are the unread Inbox
+   * messages it has. The background check doesn't notify about them.
+   */
+  readonly synced: (
+    accountId: string,
+    known: readonly string[],
+  ) => Promise<void>;
+}
+
+/** Whether the sign-ins of earlier starts can be read. */
+export interface VaultState {
+  /** The system's keychain can't be read, so neither can they. */
+  readonly locked: boolean;
+  /** The keychain doesn't answer (yet): asking again opens no dialog. */
+  readonly waiting: boolean;
+}
+
+/** The vault with the sign-ins, whose key is in the system's keychain. */
+export interface VaultControls {
+  /** How it was when the app started. */
+  readonly state: VaultState;
+  /**
+   * Asks the keychain again. `quiet`: only if it didn't answer before, so
+   * its dialog doesn't come back after the user closed it.
+   */
+  readonly unlock: (quiet: boolean) => Promise<VaultState>;
+  /** Starts the interface over, with the accounts of an unlocked vault. */
+  readonly restart: () => void;
 }
 
 /** See the module docs. */
@@ -216,8 +245,9 @@ export interface Platform {
   /**
    * Starts opening a file: call it inside the click (popup blockers), then
    * hand over the file once it's loaded, or `null` if loading failed.
+   * That rejects if nothing can open the file.
    */
-  readonly openFileLater: () => (file: OpenedFile | null) => void;
+  readonly openFileLater: () => (file: OpenedFile | null) => Promise<void>;
   readonly notifications: NotificationsPort;
   /** The unread count of all inboxes, for the app's icons (`label` describes it). */
   readonly setUnreadCount: (count: number, label: string) => void;
@@ -233,6 +263,8 @@ export interface Platform {
   readonly desktop?: DesktopControls;
   /** The Android app's own controls. */
   readonly mobile?: MobileControls;
+  /** The kept sign-ins (the native apps). */
+  readonly vault?: VaultControls;
   /** The installable web app's own controls (the web app). */
   readonly pwa?: PwaControls;
   /**

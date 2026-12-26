@@ -43,8 +43,9 @@ pub fn run() {
         let keys = Box::new(mobile::KeystoreKey(app.handle().clone()));
         // The accounts, IMAP accounts, calendar servers and the AI
         // assistant's keys: four files, one key.
-        let keys: std::sync::Arc<dyn vault::KeyStore> =
-            std::sync::Arc::new(vault::SharedKey::new(keys));
+        let shared = std::sync::Arc::new(vault::SharedKey::new(keys));
+        let keys: std::sync::Arc<dyn vault::KeyStore> = shared.clone();
+        app.manage(shared);
         app.manage(oauth::Auth::new(
             http.clone(),
             vault::LazyVault::new(data.join("accounts.vault"), keys.clone()),
@@ -77,6 +78,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             net::net_fetch,
             net::net_abort,
+            vault::vault_state,
+            vault::vault_unlock,
             oauth::auth_accounts,
             oauth::auth_connect,
             oauth::auth_sign_in,
@@ -128,6 +131,8 @@ pub fn run() {
     let app = app.invoke_handler(tauri::generate_handler![
         net::net_fetch,
         net::net_abort,
+        vault::vault_state,
+        vault::vault_unlock,
         oauth::auth_accounts,
         oauth::auth_connect,
         oauth::auth_sign_in,
@@ -171,6 +176,7 @@ pub fn run() {
         mobile::mobile_notify,
         mobile::mobile_notification_permission,
         mobile::mobile_configure_background,
+        mobile::mobile_synced,
         mobile::mobile_schedule_sends,
         mobile::mobile_set_theme,
         mobile::mobile_print,

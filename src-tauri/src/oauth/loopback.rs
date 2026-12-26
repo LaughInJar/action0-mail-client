@@ -3,9 +3,14 @@
 //! `localhost` to it) at a random port.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
+
+/// How long a connection may take to say what it wants.
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The texts of the page the browser shows afterwards.
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -54,21 +59,29 @@ impl Loopback {
 
     /// Waits for the browser to come back to `path` with `required` (or an
     /// `error`) in the query, and answers it. Returns the query parameters.
+    /// Connections are read side by side: browsers open some ahead and send
+    /// nothing on them.
     pub async fn wait_for(
         &self,
         path: &str,
         required: &str,
         answer: Answer<'_>,
     ) -> std::io::Result<HashMap<String, String>> {
+        let mut reading = JoinSet::new();
         loop {
-            let (mut stream, _) = match &self.v6 {
-                Some(v6) => tokio::select! {
-                    accepted = self.v4.accept() => accepted?,
-                    accepted = v6.accept() => accepted?,
-                },
-                None => self.v4.accept().await?,
+            let read = tokio::select! {
+                accepted = self.accept() => {
+                    let mut stream = accepted?;
+                    reading.spawn(async move {
+                        let target =
+                            tokio::time::timeout(READ_TIMEOUT, read_target(&mut stream)).await;
+                        (stream, target.ok().flatten())
+                    });
+                    continue;
+                }
+                Some(read) = reading.join_next() => read,
             };
-            let Some(target) = read_target(&mut stream).await else {
+            let Ok((mut stream, Some(target))) = read else {
                 continue;
             };
             match callback_params(&target, path, required) {
@@ -86,6 +99,20 @@ impl Loopback {
                 None => respond(&mut stream, "404 Not Found", "").await,
             }
         }
+    }
+}
+
+impl Loopback {
+    /// The next connection, on either address.
+    async fn accept(&self) -> std::io::Result<TcpStream> {
+        let (stream, _) = match &self.v6 {
+            Some(v6) => tokio::select! {
+                accepted = self.v4.accept() => accepted?,
+                accepted = v6.accept() => accepted?,
+            },
+            None => self.v4.accept().await?,
+        };
+        Ok(stream)
     }
 }
 
@@ -208,6 +235,35 @@ mod tests {
         let answer = browser.await.unwrap();
         assert!(answer.starts_with("HTTP/1.1 302"));
         assert!(answer.contains("Location: msauth://app/ai?done\r\n"));
+    }
+
+    #[tokio::test]
+    async fn isnt_held_up_by_a_connection_that_says_nothing() {
+        let loopback = Loopback::bind().await.unwrap();
+        let port = loopback.port;
+        // Opened ahead, like Chrome does, and never used.
+        let silent = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let browser = tokio::spawn(async move {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            stream
+                .write_all(b"GET /?code=c&state=s HTTP/1.1\r\nHost: x\r\n\r\n")
+                .await
+                .unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).await.unwrap();
+            answer
+        });
+        let texts = PageTexts {
+            done: "Signed in".into(),
+            failed: "No".into(),
+        };
+        let params = tokio::time::timeout(Duration::from_secs(5), loopback.wait("/", &texts))
+            .await
+            .expect("answered at once")
+            .unwrap();
+        assert_eq!(params["code"], "c");
+        assert!(browser.await.unwrap().contains("Signed in"));
+        drop(silent);
     }
 
     #[test]

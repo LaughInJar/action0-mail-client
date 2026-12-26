@@ -1,6 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { objectUrlBlobs } from "../test/objectUrls";
+import { fakeDesktopPlatform } from "../test/desktopPlatform";
 import { demoHash, renderApp } from "../test/renderApp";
 
 const subject = (name: string) =>
@@ -119,6 +120,24 @@ describe("received attachments", () => {
       expect(tab.location.href).toMatch(/^blob:/);
     });
     expect(objectUrlBlobs.get(tab.location.href)?.type).toBe("application/pdf");
+  });
+
+  it("says when no app opens a PDF", async () => {
+    const desktop = fakeDesktopPlatform();
+    desktop.platform.openFileLater.mockReturnValue(
+      vi.fn(() => Promise.reject(new Error("no program for PDF files"))),
+    );
+    const { user } = renderApp({
+      platform: desktop.platform,
+      hash: demoHash("inbox", "invoice"),
+    });
+    await subject("Your invoice 2026-1043");
+    await user.click(
+      screen.getByRole("button", { name: "Open invoice-2026-1043.pdf" }),
+    );
+    expect(
+      await screen.findByText(/no program for PDF files/),
+    ).toBeInTheDocument();
   });
 });
 

@@ -126,4 +126,43 @@ describe("AccountRegistry", () => {
     expect(registry.list().map((h) => h.account)).toEqual([jane]);
     expect(listener).toHaveBeenCalled();
   });
+
+  it("keeps accounts another tab added, and takes over its changes", async () => {
+    const max: Account = {
+      id: asAccountId("gmail:max@example.com"),
+      type: "gmail",
+      email: "max@example.com",
+    };
+    const storage = new MemoryStorage();
+    const module = gmailLikeModule();
+    const onRemove = vi.fn();
+    const here = new AccountRegistry({ modules: [module], storage, onRemove });
+    const there = new AccountRegistry({
+      modules: [gmailLikeModule(max)],
+      storage,
+    });
+    await there.add("gmail");
+    // Hasn't heard of Max yet.
+    await here.add("gmail");
+    expect(loadAccounts(storage)).toEqual([max, jane]);
+
+    const [handle] = here.list();
+    here.adoptStored();
+    expect(here.list().map((h) => h.account)).toEqual([max, jane]);
+    expect(here.list()[1]).toBe(handle);
+
+    // Removed there: gone here too, with its session and cached mail.
+    there.restore();
+    await there.remove(jane.id);
+    here.adoptStored();
+    expect(here.list().map((h) => h.account)).toEqual([max]);
+    expect(onRemove).toHaveBeenCalledWith(jane.id);
+    expect(module.sessions[0]?.status).toBe("signed-out");
+
+    // Nothing changed: nothing re-renders.
+    const listener = vi.fn();
+    here.subscribe(listener);
+    here.adoptStored();
+    expect(listener).not.toHaveBeenCalled();
+  });
 });

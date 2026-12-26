@@ -13,7 +13,7 @@ use tauri_plugin_action0::{Action0, Action0Ext, FileRequest, Notice};
 
 use crate::background;
 use crate::files;
-use crate::vault::KeyStore;
+use crate::vault::{KeyError, KeyStore};
 
 /// Calls the Kotlin side. It may wait for the user, so not on an async
 /// worker; and never on the main thread, which it answers on.
@@ -34,17 +34,21 @@ pub async fn kotlin<T: Send + 'static>(
 pub struct KeystoreKey(pub AppHandle);
 
 impl KeyStore for KeystoreKey {
-    fn load(&self) -> Result<Option<Vec<u8>>, String> {
-        let key = self.0.action0().vault_key().map_err(|e| e.to_string())?;
-        key.map(|key| STANDARD.decode(key).map_err(|e| e.to_string()))
+    fn load(&self) -> Result<Option<Vec<u8>>, KeyError> {
+        let key = self
+            .0
+            .action0()
+            .vault_key()
+            .map_err(|_| KeyError::Unavailable)?;
+        key.map(|key| STANDARD.decode(key).map_err(|_| KeyError::Unavailable))
             .transpose()
     }
 
-    fn save(&self, key: &[u8]) -> Result<(), String> {
+    fn save(&self, key: &[u8]) -> Result<(), KeyError> {
         self.0
             .action0()
             .save_vault_key(&STANDARD.encode(key))
-            .map_err(|e| e.to_string())
+            .map_err(|_| KeyError::Unavailable)
     }
 }
 
@@ -203,16 +207,20 @@ pub async fn mobile_configure_background(
         .map_err(|e| e.to_string())
 }
 
+/// The app looked at an account's mail: `known` are the unread Inbox
+/// messages it shows, which the background check needn't notify.
+#[tauri::command]
+pub async fn mobile_synced(app: AppHandle, key: String, known: Vec<String>) -> Result<(), String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    background::synced(&dir, &key, known, crate::oauth::now_ms())
+}
+
 /// When scheduled mail (Send later) is due, epoch ms: a background job
 /// sends it then if the app isn't open.
 #[tauri::command]
 pub async fn mobile_schedule_sends(app: AppHandle, sends: Vec<u64>) -> Result<(), String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or_default();
-    let next = background::set_sends(&dir, sends, now)?;
+    let next = background::set_sends(&dir, sends, crate::oauth::now_ms())?;
     kotlin(&app, move |side| side.schedule_send(next))
         .await
         .map_err(|e| e.to_string())

@@ -3,7 +3,13 @@ import { useMemo } from "react";
 import { useAccountRegistry } from "../accounts/context";
 import type { AccountRegistry } from "../accounts/AccountRegistry";
 import { focusViews, inboxListOf } from "../core/focus";
-import type { AccountId, MailboxId, SyncToken, ThreadId } from "../core/ids";
+import type {
+  AccountId,
+  MailboxId,
+  MessageId,
+  SyncToken,
+  ThreadId,
+} from "../core/ids";
 import type {
   Mailbox,
   Message,
@@ -60,6 +66,50 @@ export interface MailSync {
    * still on its way.
    */
   readonly check: (accountId: AccountId) => Promise<Arrivals | undefined>;
+  /** Hears of every check that got through, with the new mail it found. */
+  readonly onChecked: (
+    listener: (accountId: AccountId, arrivals: Arrivals | undefined) => void,
+  ) => () => void;
+}
+
+/** At most this many messages count as known (see {@link unreadInbox}). */
+const MAX_KNOWN = 100;
+
+/** The unread Inbox messages of an account in the cached lists, oldest first (the newest 100). */
+export function unreadInbox(
+  queryClient: QueryClient,
+  accountId: AccountId,
+): MessageId[] {
+  const account = queryKeys.account(accountId);
+  const inbox = queryClient
+    .getQueryData<readonly Mailbox[]>(queryKeys.mailboxes(accountId))
+    ?.find((mailbox) => mailbox.role === "inbox");
+  if (!inbox) return [];
+  const listed = [
+    ...queryClient
+      .getQueriesData<MessageListData>({ queryKey: [...account, "messages"] })
+      .flatMap(([, data]) => data?.pages.flatMap((page) => page.items) ?? []),
+    ...queryClient
+      .getQueriesData<ThreadListData>({ queryKey: [...account, "threads"] })
+      .flatMap(
+        ([, data]) =>
+          data?.pages.flatMap((page) =>
+            page.items.flatMap((thread) => thread.messages),
+          ) ?? [],
+      ),
+  ];
+  const unread = new Map(
+    listed
+      .filter(
+        (message) =>
+          !message.flags.seen && message.mailboxIds.includes(inbox.id),
+      )
+      .map((message) => [message.id, Date.parse(message.receivedAt)] as const),
+  );
+  return [...unread]
+    .sort(([, a], [, b]) => a - b)
+    .slice(-MAX_KNOWN)
+    .map(([id]) => id);
 }
 
 const instances = new WeakMap<QueryClient, MailSync>();
@@ -153,6 +203,7 @@ export function createMailSync(
 ): MailSync {
   const tokens = new Map<AccountId, SyncToken>();
   const running = new Map<AccountId, Promise<Arrivals | undefined>>();
+  const listeners = new Set<Parameters<MailSync["onChecked"]>[0]>();
 
   const apply = (
     accountId: AccountId,
@@ -296,7 +347,9 @@ export function createMailSync(
       // One came and went: what was read may be from before it. Read again.
       if (changesMade(queryClient, accountId) !== before) continue;
       tokens.set(accountId, set.token);
-      return apply(accountId, set, whole);
+      const arrivals = apply(accountId, set, whole);
+      for (const listener of [...listeners]) listener(accountId, arrivals);
+      return arrivals;
     }
     return undefined;
   };
@@ -310,6 +363,10 @@ export function createMailSync(
       });
       running.set(accountId, next);
       return next;
+    },
+    onChecked: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
   };
 }

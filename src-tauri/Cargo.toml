@@ -60,7 +60,11 @@ hickory-resolver = { version = "0.26", default-features = false, features = ["sy
 
 # Spell checking in the web view: WebKitGTK's context (the same crate as
 # wry's), and the app's defaults on macOS.
+# `keyring`'s own store for the Secret Service: started again when the
+# service wasn't running yet at the first try.
 [target.'cfg(target_os = "linux")'.dependencies]
+keyring-core = "1"
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

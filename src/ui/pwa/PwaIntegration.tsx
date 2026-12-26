@@ -1,7 +1,7 @@
-import { useState } from "react";
 import { useT } from "../../i18n/context";
 import { usePlatform } from "../../platform/context";
 import { useUi } from "../../state/context";
+import { useLater } from "../common/useLater";
 import { useBreakpoint } from "../layout/useBreakpoint";
 import { usePwaState } from "./usePwaState";
 
@@ -25,25 +25,19 @@ export function PwaIntegration() {
   const offered = useUi((state) => state.settings.installOffered);
   const update = useUi((state) => state.updateSettings);
   const phone = useBreakpoint() === "narrow";
-  const [later, setLater] = useState(false);
+  const { hidden, later } = useLater("new-version");
   const t = useT();
   const p = t.pwa;
   if (!pwa) return null;
 
-  if (updateReady && !later)
+  if (updateReady && !hidden)
     return (
       <div role="status" className={BAR}>
         <span className="min-w-0 flex-1">{p.updateReady}</span>
         <button type="button" onClick={pwa.reload} className={PRIMARY}>
           {p.reload}
         </button>
-        <button
-          type="button"
-          onClick={() => {
-            setLater(true);
-          }}
-          className={QUIET}
-        >
+        <button type="button" onClick={later} className={QUIET}>
           {p.later}
         </button>
       </div>

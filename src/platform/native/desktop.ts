@@ -17,10 +17,12 @@ import { printNatively, printWindow } from "../print";
 import type { Platform } from "../types";
 import { createAuthBridge, type SignedInPage } from "./authBridge";
 import {
+  asError,
   catchLinks,
   fileRequest,
   invoke,
   linkFollower,
+  startVault,
   waiting,
   type NativeStart,
 } from "./common";
@@ -97,11 +99,12 @@ export async function startDesktop(
 ): Promise<NativeStart> {
   const auth = createAuthBridge(invoke, page);
   const imap = createNativeImapBridge(invoke, page);
-  const [info, kept, compose, imapKept] = await Promise.all([
+  const [info, kept, compose, imapKept, vault] = await Promise.all([
     invoke<{ os: string; version: string }>("shell_info"),
     auth.kept(),
     invoke<string[]>("shell_take_compose"),
     imap.accounts().catch(() => ({ persistent: true, accounts: [] })),
+    startVault(invoke),
   ]);
 
   let notificationsGranted = await isPermissionGranted().catch(() => false);
@@ -142,10 +145,17 @@ export async function startDesktop(
       if (path === null) return;
       await writeFile(path, new Uint8Array(await blob.arrayBuffer()));
     },
-    openFileLater: () => (file) => {
+    openFileLater: () => async (file) => {
       if (!file) return;
-      void fileRequest(file.blob, file.name, file.type).then(
-        ([bytes, options]) => invoke("shell_open_file", bytes, options),
+      const [bytes, options] = await fileRequest(
+        file.blob,
+        file.name,
+        file.type,
+      );
+      await invoke("shell_open_file", bytes, options).catch(
+        (error: unknown) => {
+          throw asError(error);
+        },
       );
     },
     notifications: {
@@ -188,6 +198,7 @@ export async function startDesktop(
       };
     },
     onCompose: composing.subscribe,
+    vault,
     desktop: {
       version: info.version,
       os: info.os,
@@ -207,12 +218,16 @@ export async function startDesktop(
       },
       makeDefaultMailApp: () => invoke("shell_default_mail_app"),
       checkForUpdate: async () => {
-        const update = await check().catch(() => null);
+        const update = await check().catch((error: unknown) => {
+          throw asError(error);
+        });
         return update
           ? {
               version: update.version,
               install: async (ready) => {
-                await update.download();
+                await update.download().catch((error: unknown) => {
+                  throw asError(error);
+                });
                 // On Windows installing ends the app, so ask before it.
                 if (!(await ready())) return false;
                 await update.install();

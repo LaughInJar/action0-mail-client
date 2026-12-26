@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import type { Platform } from "../platform/types";
+import type { Platform, VaultState } from "../platform/types";
 
 /**
  * A desktop {@link Platform} for UI tests: everything is a spy, and the
@@ -11,6 +11,7 @@ export function fakeDesktopPlatform({
   os = "linux",
   dictionaries = ["de-AT", "de-DE", "en-GB", "en-US"],
   loads = true,
+  vault = { locked: false, waiting: false },
 }: {
   readonly keychain?: boolean;
   readonly os?: "linux" | "windows" | "macos";
@@ -18,7 +19,11 @@ export function fakeDesktopPlatform({
   readonly dictionaries?: readonly string[];
   /** Whether the dictionaries load (else none does). */
   readonly loads?: boolean;
+  /** The keychain at the start (default: open). */
+  readonly vault?: VaultState;
 } = {}) {
+  let vaultNow: VaultState = { locked: false, waiting: false };
+
   const polls = new Set<() => void>();
   const composes = new Set<(mailto: string) => void>();
   const closings = new Set<() => void>();
@@ -43,7 +48,7 @@ export function fakeDesktopPlatform({
     }),
     print: vi.fn(() => Promise.resolve()),
     saveFile: vi.fn(() => Promise.resolve()),
-    openFileLater: vi.fn(() => vi.fn()),
+    openFileLater: vi.fn(() => vi.fn(() => Promise.resolve())),
     notifications: {
       supported: () => true,
       allowed: () => true,
@@ -54,6 +59,13 @@ export function fakeDesktopPlatform({
     setUnreadCount: vi.fn(),
     onPollRequest: subscribe(polls),
     onCompose: subscribe(composes),
+    vault: {
+      state: vault,
+      unlock: vi.fn<(quiet: boolean) => Promise<VaultState>>(() =>
+        Promise.resolve(vaultNow),
+      ),
+      restart: vi.fn(),
+    },
     desktop: {
       version: "0.1.0",
       os,
@@ -83,6 +95,10 @@ export function fakeDesktopPlatform({
   } satisfies Platform;
   return {
     platform,
+    /** What the keychain says when it's asked again (default: open). */
+    setVault: (state: VaultState) => {
+      vaultNow = state;
+    },
     poll: () => {
       for (const listener of polls) listener();
     },

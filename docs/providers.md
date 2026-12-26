@@ -122,7 +122,7 @@ Every write resolves to a `ContactWrite`: the contact as it is now, and an `undo
 
 ### `AuthSession`
 
-`AuthSession` (`src/auth/types.ts`) is the credentials of one account. Providers only call `getAccessToken()` and, on HTTP 401, `markExpired()`.
+`AuthSession` (`src/auth/types.ts`) is the credentials of one account. Providers only call `getAccessToken()` and, on HTTP 401, `markExpired()`. Both HTTP clients go through `withToken()` (`src/providers/withToken.ts`): a 401 asks the session once for another token, naming the refused one, and repeats the request; only a second 401 marks the session expired.
 
 ```ts
 export type AuthStatus = "signed-in" | "expired" | "signed-out";
@@ -131,8 +131,11 @@ export interface AuthSession {
   readonly status: AuthStatus;
   /** Expiry of the current access token (epoch ms); undefined for sessions that renew silently. */
   readonly expiresAt: number | undefined;
-  /** Never opens UI: rejects with `MailError("auth-required")` if interaction is needed. */
-  getAccessToken(): Promise<string>;
+  /**
+   * Never opens UI: rejects with `MailError("auth-required")` if interaction is needed.
+   * `rejected`: a token the provider just refused; never handed out again.
+   */
+  getAccessToken(rejected?: string): Promise<string>;
   /** What signing in again takes: the browser (default) or a password the UI asks for. */
   readonly reauth?: "browser" | "password";
   /** Interactive (re-)authentication, from a user gesture. */
@@ -209,6 +212,7 @@ A `ProviderSetup` (same file) lets the user configure a provider at runtime, suc
 - `add(type, input?)` connects a new account through the module, from a user gesture; `input` is what the user entered for it (the IMAP wizard's settings and password). Re-adding a known account replaces its session.
 - `addKnown(account)` adds an account whose session the module can restore without signing in (the second demo account).
 - `remove(id)` forgets the account, calls `onRemove` (the composition root drops its cached data) and signs out.
+- `adoptStored()` takes over the stored list after another tab changed it ([architecture.md](architecture.md#several-tabs)).
 - `list()`, `get(id)`, `availableModules()` and `subscribe(listener)` read it.
 
 For each account, `handleOf` calls the module's `createProvider` and, if present, `createCalendar`, `createFilters` and `createContacts`.
@@ -238,7 +242,7 @@ For each account, `handleOf` calls the module's `createProvider` and, if present
 - Adds the bearer token from the `AuthSession` to every request.
 - Limits concurrency per account (10 requests in flight by default), because Gmail enforces per-user quotas.
 - Retries up to 3 attempts: network errors, HTTP 429, 5xx, and 403s whose reason is `rateLimitExceeded` or `userRateLimitExceeded`, with exponential backoff (500 ms doubling, plus jitter) or the `Retry-After` header. Uploads that create something (a new draft, sending) pass `retry: false` and are then not repeated after a network error or 5xx, because the first attempt may have succeeded; 429 is always repeated (it means "not processed"). `post` is only used for requests that are safe to repeat (new calendar events carry their own id for that reason).
-- Translates failures: 401 calls `auth.markExpired()` and rejects as `auth-required` (`tokenRejected`), 404 as `not-found`, rate limits that ran out as `rate-limited`, no response as `network` (`unreachable`), anything else as `provider` with Google's message.
+- Translates failures: a 401 that stays after a new token calls `auth.markExpired()` and rejects as `auth-required` (`tokenRejected`), 404 as `not-found`, rate limits that ran out as `rate-limited`, no response as `network` (`unreachable`), anything else as `provider` with Google's message.
 - `upload` sends a raw RFC 5322 message with JSON metadata: as one `multipart/related` request, or for messages over 5 MiB (`RESUMABLE_UPLOAD_BYTES`) as a resumable upload session. If the session URL can't be read (CORS), it falls back to the single request.
 
 ### Labels
@@ -335,7 +339,7 @@ Outgoing mail is a raw MIME message built by `buildMessage` (`src/providers/mime
 
 ### Module
 
-`createMicrosoftModule` signs in with an MSAL popup (`acquireTokenPopup`) for `GRAPH_SCOPES` (`Mail.ReadWrite`, `Mail.Send`, `People.Read`, `User.Read`, `MailboxSettings.ReadWrite`, `offline_access`; `src/auth/microsoft/msal.ts`) and asks for consent to `Calendars.ReadWrite` and `Contacts.ReadWrite` in the same popup (`extraScopesToConsent`; the apps ask for them at sign-in). The account id is `microsoft:<lowercased sign-in name>`. Personal accounts (the personal tenant id, or an outlook/hotmail/live/msn address) get the lower attachment limit. Signatures, further From addresses and catch-all domains are stored in localStorage (`SenderStore`, see [IMAP's senders](#senders-and-signatures)), because Graph can't read or write Outlook's signatures or list "send as" addresses.
+`createMicrosoftModule` signs in with an MSAL popup (`acquireTokenPopup`) for `GRAPH_SCOPES` (`Mail.ReadWrite`, `Mail.Send`, `People.Read`, `User.Read`, `MailboxSettings.ReadWrite`, `offline_access`; `src/auth/microsoft/msal.ts`) and asks for consent to `Calendars.ReadWrite` and `Contacts.ReadWrite` in the same popup (`extraScopesToConsent`; the apps ask for them at sign-in). The account id is `microsoft:<lowercased sign-in name>`. Personal accounts (the personal tenant id, or an outlook/hotmail/live/msn address) get the lower attachment limit; a personal account with an address of its own is remembered by its tenant once signed in (`PersonalAccounts`, `a0.settings.microsoftPersonal`). Signatures, further From addresses and catch-all domains are stored in localStorage (`SenderStore`, see [IMAP's senders](#senders-and-signatures)), because Graph can't read or write Outlook's signatures or list "send as" addresses.
 
 ### HTTP client
 
@@ -347,7 +351,7 @@ Outgoing mail is a raw MIME message built by `buildMessage` (`src/providers/mime
 - `batch(requests)` runs requests through `$batch`, 20 per call (`BATCH_LIMIT`). Throttled requests inside a batch are repeated after their `Retry-After`; other failures come back as results, not exceptions, so callers decide what a partial failure means (`bodiesOrThrow` in the provider throws the first).
 - `get` also takes a full URL (an `@odata.nextLink` used as a cursor) and rejects anything that isn't below `https://graph.microsoft.com/v1.0/`.
 - `putChunk` uploads a piece of an upload session to Microsoft's pre-authorized URL, without a token.
-- Failures become `MailError`s like Gmail's (401 marks the session expired); `graphErrorCode(error)` reads Graph's own code (`ErrorItemNotFound`, …) from the cause.
+- Failures become `MailError`s like Gmail's (a 401 that stays after a new token marks the session expired, inside a batch too); `graphErrorCode(error)` reads Graph's own code (`ErrorItemNotFound`, …) from the cause.
 
 ### Folders, views and categories
 

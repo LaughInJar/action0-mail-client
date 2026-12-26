@@ -158,6 +158,47 @@ describe("the Android app", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("tells the background check which new mail is on screen already", async () => {
+    const android = fakeAndroidPlatform();
+    renderApp({ platform: android.platform });
+    await subject("Welcome to the demo");
+    const { synced } = android.platform.mobile;
+    await waitFor(() => {
+      expect(synced).toHaveBeenCalled();
+    });
+    // Leaving the app: everything it shows by then.
+    synced.mockClear();
+    act(() => {
+      vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(synced).toHaveBeenCalledWith(
+      DEMO_ACCOUNT.id,
+      expect.arrayContaining(["welcome"]),
+    );
+  });
+
+  it("says when the check for a newer release failed", async () => {
+    const android = fakeAndroidPlatform();
+    android.platform.mobile.checkForUpdate.mockRejectedValue(
+      new Error("HTTP 403"),
+    );
+    const { user } = renderApp({ platform: android.platform });
+    await subject("Welcome to the demo");
+    const app = within(await settings(user)).getByRole("region", {
+      name: "App",
+    });
+    await user.click(
+      within(app).getByRole("button", { name: "Check for updates" }),
+    );
+    expect(
+      await within(app).findByText(
+        "action0 couldn’t check for a newer version: HTTP 403",
+      ),
+    ).toBeInTheDocument();
+    expect(app).not.toHaveTextContent("action0 is up to date.");
+  });
+
   it("says when a newer release is out, and links to it", async () => {
     const url =
       "https://github.com/LaughInJar/action0-mail-client/releases/tag/v0.2.0";

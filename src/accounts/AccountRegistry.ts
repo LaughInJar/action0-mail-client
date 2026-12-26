@@ -98,7 +98,7 @@ export class AccountRegistry {
       index === -1
         ? [...this.#handles, handle]
         : this.#handles.map((h, i) => (i === index ? handle : h));
-    this.#persist();
+    this.#persistAdded(account);
     return handle;
   }
 
@@ -112,7 +112,7 @@ export class AccountRegistry {
     const [handle] = this.#load(account);
     if (!handle) return undefined;
     this.#handles = [...this.#handles, handle];
-    this.#persist();
+    this.#persistAdded(account);
     return handle;
   }
 
@@ -121,13 +121,28 @@ export class AccountRegistry {
     const handle = this.get(id);
     if (!handle) return;
     this.#handles = this.#handles.filter((h) => h !== handle);
-    this.#persist();
-    this.#onRemove?.(id);
-    try {
-      await handle.auth.signOut();
-    } catch {
-      // The account is gone locally either way.
-    }
+    this.#persist((accounts) => accounts.filter((a) => a.id !== id));
+    await this.#forget(handle);
+  }
+
+  /**
+   * Takes over the stored account list after another tab changed it:
+   * accounts added there appear (each tab signs in for itself), accounts
+   * removed there are forgotten here too.
+   */
+  adoptStored(): void {
+    const accounts = loadAccounts(this.#storage);
+    const kept = accounts.flatMap(
+      (account) => this.get(account.id) ?? this.#load(account),
+    );
+    this.#dormant = accounts.filter(
+      (account) => !this.#modules.has(account.type),
+    );
+    const gone = this.#handles.filter((handle) => !kept.includes(handle));
+    if (gone.length === 0 && kept.length === this.#handles.length) return;
+    this.#handles = kept;
+    this.#emitter.emit();
+    for (const handle of gone) void this.#forget(handle);
   }
 
   subscribe = (listener: () => void): (() => void) =>
@@ -139,11 +154,27 @@ export class AccountRegistry {
     return [handleOf(module, account, module.restore(account))];
   }
 
-  #persist() {
-    saveAccounts(this.#storage, [
-      ...this.#handles.map((handle) => handle.account),
-      ...this.#dormant,
-    ]);
+  /** Drops what's cached of an account that's no longer in the list, and its session. */
+  async #forget(handle: AccountHandle): Promise<void> {
+    this.#onRemove?.(handle.account.id);
+    try {
+      await handle.auth.signOut();
+    } catch {
+      // The account is gone locally either way.
+    }
+  }
+
+  #persistAdded(account: Account) {
+    this.#persist((accounts) =>
+      accounts.some((a) => a.id === account.id)
+        ? accounts.map((a) => (a.id === account.id ? account : a))
+        : [...accounts, account],
+    );
+  }
+
+  /** Changes the stored list, which other tabs may have changed too. */
+  #persist(change: (accounts: readonly Account[]) => readonly Account[]) {
+    saveAccounts(this.#storage, change(loadAccounts(this.#storage)));
     this.#emitter.emit();
   }
 }

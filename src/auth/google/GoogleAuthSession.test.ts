@@ -88,6 +88,19 @@ afterEach(() => {
 });
 
 describe("GoogleAuthSession", () => {
+  it("expires with a token that was refused, but not with an older one", async () => {
+    const { session } = setup([{ kind: "token" }]);
+    await session.signIn();
+    // Refused before the user reconnected: the new token will do.
+    expect(await session.getAccessToken("token-0")).toBe("token-1");
+    expect(session.status).toBe("signed-in");
+    const error = await session
+      .getAccessToken("token-1")
+      .catch((e: unknown) => e);
+    expect(isMailError(error, "auth-required")).toBe(true);
+    expect(session.status).toBe("expired");
+  });
+
   it("starts expired without a stored token and never opens UI on its own", async () => {
     const { session, requests } = setup();
     expect(session.status).toBe("expired");

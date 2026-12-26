@@ -11,11 +11,12 @@
  */
 import {
   cacheName,
-  CACHE_PREFIX,
   handlingOf,
   isMessage,
+  outdatedCaches,
   readShare,
   type SharedForm,
+  type WorkerMessage,
 } from "./logic";
 
 declare const self: ServiceWorkerGlobalScope;
@@ -44,30 +45,34 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
-      for (const name of await caches.keys())
-        if (name.startsWith(CACHE_PREFIX) && name !== CACHE)
-          await caches.delete(name);
+      for (const name of outdatedCaches(await caches.keys(), CACHE))
+        await caches.delete(name);
       await self.clients.claim();
     })(),
   );
 });
 
+/** One of the app's files: this version's, else the one before's. */
+async function kept(request: Request | string): Promise<Response | undefined> {
+  const own = await caches.open(CACHE);
+  const options = { ignoreSearch: true };
+  return (
+    (await own.match(request, options)) ??
+    (await caches.match(request, options))
+  );
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   switch (handlingOf(request, self.location.origin, files)) {
     case "cached":
-      event.respondWith(
-        caches
-          .match(request, { ignoreSearch: true })
-          .then((found) => found ?? fetch(request)),
-      );
+      event.respondWith(kept(request).then((found) => found ?? fetch(request)));
       return;
     case "page":
       event.respondWith(
-        fetch(request).catch(async () => {
-          const page = await caches.match("/index.html");
-          return page ?? Response.error();
-        }),
+        fetch(request).catch(
+          async () => (await kept("/index.html")) ?? Response.error(),
+        ),
       );
       return;
     case "share":
@@ -112,7 +117,12 @@ self.addEventListener("notificationclick", (event) => {
       const open = windows[0];
       if (open) {
         await open.focus();
-        open.postMessage({ type: "notification-click", tag: tag ?? "" });
+        const message: WorkerMessage = {
+          type: "notification-click",
+          tag: tag ?? "",
+          url: url ?? "/",
+        };
+        open.postMessage(message);
         return;
       }
       await self.clients.openWindow(url ?? "/");

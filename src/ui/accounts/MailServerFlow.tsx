@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { useMailServerAccounts } from "../../accounts/context";
 import {
   isMailServerError,
@@ -11,10 +11,7 @@ import {
   type MailServerSettings,
 } from "../../accounts/mailServer";
 import type { AccountHandle } from "../../accounts/types";
-import { useCalendarServers } from "../../data/calendarServers";
 import { useT, type I18n } from "../../i18n/context";
-import { ConnectQuestionStep } from "../calendar/ConnectQuestionStep";
-import { hostOf, useCalendarConnect } from "../calendar/useCalendarConnect";
 import {
   CertificateStep,
   ErrorNote,
@@ -75,18 +72,8 @@ export function MailServerFlow({
   const [error, setError] = useState<string>();
   const addressId = useId();
   const nameId = useId();
-  const calendarServers = useCalendarServers();
-  const [added, setAdded] = useState<AccountHandle>();
 
   if (!servers) return null;
-  if (added)
-    return (
-      <CalendarStep
-        titleId={titleId}
-        handle={added}
-        onDone={() => onAdded(added)}
-      />
-    );
 
   const lookUp = async () => {
     const trimmed = address.trim();
@@ -116,11 +103,7 @@ export function MailServerFlow({
           setSettings(undefined);
           setDiscovery(undefined);
         }}
-        onAdded={async (handle) => {
-          // Its calendars next, where the app has calendar servers.
-          if (calendarServers) setAdded(handle);
-          else await onAdded(handle);
-        }}
+        onAdded={onAdded}
       />
     );
 
@@ -196,112 +179,6 @@ export function MailServerFlow({
         )}
         <ErrorNote message={error} />
       </form>
-    </StepFrame>
-  );
-}
-
-/**
- * After the mail: the account's calendar server is looked for, without
- * signing in anywhere. If one is found, the user decides whether its
- * calendars show, and only then the mail login goes there. Nothing found:
- * done (they can be set up later in the calendar).
- */
-function CalendarStep({
-  titleId,
-  handle,
-  onDone,
-}: {
-  readonly titleId: string;
-  readonly handle: AccountHandle;
-  readonly onDone: () => Promise<void>;
-}) {
-  const t = useT();
-  const c = t.calendar.calendarStep;
-  const sources = useCalendarServers();
-  const mailServers = useMailServerAccounts();
-  /** The server's address, once it's found. */
-  const [url, setUrl] = useState<string>();
-  const done = useRef(false);
-  const finish = useRef(onDone);
-  useEffect(() => {
-    finish.current = onDone;
-  });
-  const key = handle.account.id;
-
-  const end = async () => {
-    if (done.current) return;
-    done.current = true;
-    await finish.current();
-  };
-  const { connect, busy, error, question, agree, decline } = useCalendarConnect(
-    async (info) => {
-      // Skipped while it connected: not wanted.
-      if (done.current) await sources?.servers.remove(info.key);
-      else await end();
-    },
-  );
-
-  useEffect(() => {
-    if (!sources) return;
-    const run = { cancelled: false };
-    void (async () => {
-      const info = await mailServers?.info(key).catch(() => undefined);
-      const found = await sources.servers
-        .discover(handle.account.email, info?.settings.imap.host)
-        .catch(() => undefined);
-      if (run.cancelled || done.current) return;
-      if (found) setUrl(found.url);
-      else {
-        done.current = true;
-        await finish.current();
-      }
-    })();
-    return () => {
-      run.cancelled = true;
-    };
-  }, [sources, mailServers, key, handle.account.email]);
-
-  if (question)
-    return (
-      <ConnectQuestionStep
-        titleId={titleId}
-        question={question}
-        busy={busy}
-        onAgree={agree}
-        onDecline={decline}
-      />
-    );
-  return (
-    <StepFrame titleId={titleId} title={handle.account.email}>
-      {url === undefined ? (
-        <p className="text-sm text-zinc-600 dark:text-zinc-400" role="status">
-          {c.looking}
-        </p>
-      ) : (
-        <>
-          <p className="text-sm">{c.found(hostOf(url))}</p>
-          <ErrorNote message={error} />
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              void connect({ key, url, login: { sameAsMail: true } });
-            }}
-            className={PRIMARY_BUTTON}
-          >
-            {busy ? t.calendar.server.connecting : c.show}
-          </button>
-        </>
-      )}
-      <button
-        type="button"
-        onClick={() => {
-          void end();
-        }}
-        className={SECONDARY_BUTTON}
-      >
-        {c.notNow}
-      </button>
     </StepFrame>
   );
 }

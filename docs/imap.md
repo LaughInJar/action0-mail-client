@@ -31,7 +31,7 @@ The provider is described in [providers.md](providers.md#imap-and-smtp), the nat
 
 1. **Address and name.** `imap_discover` looks the settings up, the way Thunderbird does: the provider's own autoconfig file (`https://autoconfig.<domain>/mail/config-v1.1.xml`, `https://<domain>/.well-known/autoconfig/…`), then Mozilla's provider database (ISPDB, `autoconfig.thunderbird.net`, which learns only the domain), then the domain's MX records (desktop only). A small table adds app-password and "switch IMAP on" pages for well-known providers. Gmail and Microsoft addresses are offered their own account types (`better`); Gmail over IMAP stays possible.
 2. **Settings and password.** The found settings (or the usual `imap.`/`smtp.` names when nothing was found) are shown and editable. The password goes straight to the native side.
-3. **Connect.** `imap_connect` logs in to IMAP and SMTP with the settings; only if both work is the account kept, in `imap.vault` (password, settings, a trusted certificate's fingerprint, the SMTP size limit). The wizard then calls `registry.add("imap", setup)` through `MailServerAccounts.add`, and the Inbox opens.
+3. **Connect.** `imap_connect` logs in to IMAP and SMTP with the settings; only if both work is the account kept, in `imap.vault` (password, settings, a trusted certificate's fingerprint, the SMTP size limit). The wizard then calls `registry.add("imap", setup)` through `MailServerAccounts.add`, and the Inbox opens, with the question about its calendars over it ([caldav.md](caldav.md)).
 
 A password that stops working (`auth` from any call) makes the session `expired`; the Reconnect bar then has a password field, and `imap_reconnect` checks the new password before keeping it.
 

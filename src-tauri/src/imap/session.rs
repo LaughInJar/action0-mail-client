@@ -531,14 +531,14 @@ async fn authenticate<S: Transport>(
 }
 
 /// What a refused login means: NO is the password (unless the server says
-/// it's unavailable for now), BAD a server that didn't understand.
+/// it can't for now), BAD a server that didn't understand.
 fn refused(error: async_imap::error::Error) -> MailServerError {
     use async_imap::error::Error;
     match error {
         Error::No(detail) => {
             let (code, text) = answer_text(&detail);
             match code.as_deref() {
-                Some("UNAVAILABLE") => MailServerError::server(text),
+                code if passing(code, &text) => MailServerError::server(text),
                 _ if text.is_empty() => MailServerError::auth("The IMAP server refused the login."),
                 _ => MailServerError::auth(text),
             }
@@ -546,6 +546,30 @@ fn refused(error: async_imap::error::Error) -> MailServerError {
         Error::Bad(detail) => MailServerError::server(answer_text(&detail).1),
         other => other.into(),
     }
+}
+
+/// Whether a refused login (its response code and text) says that the
+/// server can't let anyone in right now, e.g. because of too many
+/// connections, and not that the password is wrong.
+fn passing(code: Option<&str>, text: &str) -> bool {
+    match code {
+        Some("UNAVAILABLE" | "LIMIT" | "INUSE" | "SERVERBUG" | "THROTTLED") => return true,
+        Some("AUTHENTICATIONFAILED" | "AUTHORIZATIONFAILED" | "EXPIRED") => return false,
+        _ => {}
+    }
+    let text = text.to_ascii_lowercase();
+    [
+        "too many",
+        "maximum number of",
+        "connection limit",
+        "rate limit",
+        "temporar",
+        "try again later",
+        "unavailable",
+        "overload",
+    ]
+    .iter()
+    .any(|sign| text.contains(sign))
 }
 
 /// `ID`: tells the server which app this is. Its refusal doesn't matter.
@@ -703,6 +727,30 @@ mod tests {
         script.await.unwrap().unwrap();
         assert_eq!(error.kind, ErrorKind::Auth);
         assert_eq!(error.message, "Authentication failed.");
+    }
+
+    #[test]
+    fn knows_refusals_that_pass() {
+        for (code, text) in [
+            (Some("LIMIT"), "Account"),
+            (Some("INUSE"), ""),
+            (
+                Some("ALERT"),
+                "Too many simultaneous connections. (Failure)",
+            ),
+            (None, "Maximum number of connections from user+IP exceeded"),
+            (None, "Temporary authentication failure"),
+        ] {
+            assert!(passing(code, text), "{text}");
+        }
+        for (code, text) in [
+            (Some("AUTHENTICATIONFAILED"), "Too many wrong passwords"),
+            (Some("ALERT"), "Invalid credentials (Failure)"),
+            (None, "Authentication failed. Please try again."),
+            (None, ""),
+        ] {
+            assert!(!passing(code, text), "{text}");
+        }
     }
 
     #[tokio::test]

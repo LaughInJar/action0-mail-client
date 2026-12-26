@@ -15,10 +15,12 @@ import type {
 } from "../types";
 import { createAuthBridge, type SignedInPage } from "./authBridge";
 import {
+  asError,
   catchLinks,
   fileRequest,
   invoke,
   linkFollower,
+  startVault,
   waiting,
   type NativeStart,
 } from "./common";
@@ -76,13 +78,37 @@ export function isNewer(a: string, b: string): boolean {
   return false;
 }
 
+/**
+ * The latest release if it's newer than `current`, or null. Rejects if
+ * GitHub doesn't answer, or not with a release.
+ */
+export async function newerRelease(
+  get: typeof fetch,
+  current: string,
+): Promise<AvailableRelease | null> {
+  const response = await get(LATEST_RELEASE, {
+    headers: { accept: "application/vnd.github+json" },
+  });
+  // Nothing has been released yet.
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
+  const release = (await response.json()) as {
+    tag_name?: string;
+    html_url?: string;
+  };
+  const version = release.tag_name?.replace(/^v/, "");
+  return version && release.html_url && isNewer(version, current)
+    ? { version, url: release.html_url }
+    : null;
+}
+
 /** Starts the Android side: the platform, networking and kept accounts. */
 export async function startAndroid(
   page: () => SignedInPage,
 ): Promise<NativeStart> {
   const auth = createAuthBridge(invoke, page);
   const imap = createNativeImapBridge(invoke, page);
-  const [info, kept, permission, imapKept] = await Promise.all([
+  const [info, kept, permission, imapKept, vault] = await Promise.all([
     invoke<{
       os: string;
       version: string;
@@ -95,6 +121,7 @@ export async function startAndroid(
       () => "denied",
     ),
     imap.accounts().catch(() => ({ persistent: true, accounts: [] })),
+    startVault(invoke),
   ]);
   const fetch = createNativeFetch(invoke);
   let notificationsGranted = permission === "granted";
@@ -162,10 +189,17 @@ export async function startAndroid(
       const [bytes, options] = await fileRequest(blob, name);
       await invoke("mobile_save_file", bytes, options);
     },
-    openFileLater: () => (file) => {
+    openFileLater: () => async (file) => {
       if (!file) return;
-      void fileRequest(file.blob, file.name, file.type).then(
-        ([bytes, options]) => invoke("mobile_open_file", bytes, options),
+      const [bytes, options] = await fileRequest(
+        file.blob,
+        file.name,
+        file.type,
+      );
+      await invoke("mobile_open_file", bytes, options).catch(
+        (error: unknown) => {
+          throw asError(error);
+        },
       );
     },
     notifications: {
@@ -194,6 +228,7 @@ export async function startAndroid(
     onCompose: composing.subscribe,
     onShare: shares.subscribe,
     onOpen: opens.subscribe,
+    vault,
     mobile: {
       version: info.version,
       os: info.os,
@@ -204,24 +239,7 @@ export async function startAndroid(
         const [bytes, options] = await fileRequest(blob, name);
         await invoke("mobile_share_file", bytes, options);
       },
-      checkForUpdate: async (): Promise<AvailableRelease | null> => {
-        try {
-          const response = await fetch(LATEST_RELEASE, {
-            headers: { accept: "application/vnd.github+json" },
-          });
-          if (!response.ok) return null;
-          const release = (await response.json()) as {
-            tag_name?: string;
-            html_url?: string;
-          };
-          const version = release.tag_name?.replace(/^v/, "");
-          return version && release.html_url && isNewer(version, info.version)
-            ? { version, url: release.html_url }
-            : null;
-        } catch {
-          return null;
-        }
-      },
+      checkForUpdate: () => newerRelease(fetch, info.version),
       setTheme: (dark, background) => {
         void invoke("mobile_set_theme", { dark, background }).catch(
           () => undefined,
@@ -237,6 +255,9 @@ export async function startAndroid(
       },
       scheduleSends: async (sends) => {
         await invoke("mobile_schedule_sends", { sends });
+      },
+      synced: async (accountId, known) => {
+        await invoke("mobile_synced", { key: accountId, known });
       },
     },
   };

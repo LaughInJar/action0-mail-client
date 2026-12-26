@@ -1,10 +1,6 @@
 import type { ParsedCard } from "../core/contacts";
 import type { ScheduledEntry } from "../core/schedule";
-import {
-  createJSONStorage,
-  persist,
-  type StateStorage,
-} from "zustand/middleware";
+import { persist } from "zustand/middleware";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ComposerContent } from "../compose/session";
 import type {
@@ -20,6 +16,7 @@ import type { MessageOrder } from "../core/provider";
 import { liveMarks, type ReminderMark } from "../core/reminders";
 import type { EventFormState, QuestionState } from "./eventForm";
 import * as selection from "./selection";
+import { createSharedStorage } from "./sharedStorage";
 import { readTheme, saveTheme, type ThemeMode } from "./theme";
 import {
   DEFAULT_SETTINGS,
@@ -354,6 +351,8 @@ export interface UiState extends selection.SelectionState {
   readonly confirm: ConfirmState | null;
   /** The Add account dialog is open. */
   readonly addAccountOpen: boolean;
+  /** The new mail server account whose calendars are offered, if any. */
+  readonly calendarStep: AccountId | null;
   /** The open composer. */
   readonly composer: ComposerSession | null;
   /** Mails on their way out, oldest first. */
@@ -511,6 +510,14 @@ export interface UiActions {
   readonly setContactFormDirty: (dirty: boolean) => void;
   readonly setContactImport: (state: ContactImportState | null) => void;
   readonly setPrintJob: (job: PrintJob | null) => void;
+  /** Opens (or closes) the question about a new account's calendars. */
+  readonly setCalendarStep: (accountId: AccountId | null) => void;
+  /**
+   * Takes over what another tab stored: settings, templates, reminder
+   * marks, account colours and the theme. The layout and the list's order
+   * stay this tab's own.
+   */
+  readonly adoptStored: () => void;
 }
 
 export type UiStore = StoreApi<UiState & UiActions>;
@@ -532,12 +539,6 @@ const clampWidth = (index: 0 | 1, width: number) =>
     ),
   );
 
-const noStorage: StateStorage = {
-  getItem: () => null,
-  setItem: () => undefined,
-  removeItem: () => undefined,
-};
-
 interface PersistedUi {
   columnWidths?: unknown;
   toggledNodes?: unknown;
@@ -545,6 +546,27 @@ interface PersistedUi {
   settings?: unknown;
   reminderMarks?: unknown;
   accountColors?: unknown;
+}
+
+/** The part of the state that's stored. */
+const persisted = (state: UiState): PersistedUi => ({
+  columnWidths: state.columnWidths,
+  toggledNodes: [...state.toggledNodes],
+  listOrder: state.listOrder,
+  settings: state.settings,
+  reminderMarks: state.reminderMarks,
+  accountColors: state.accountColors,
+});
+
+/** `next`, with the values that didn't change as they are (nothing re-renders for them). */
+function keepSame<T extends object>(current: T, next: T): T {
+  const kept = { ...next };
+  let changed = Object.keys(current).length !== Object.keys(next).length;
+  for (const key of Object.keys(next) as (keyof T)[])
+    if (JSON.stringify(current[key]) === JSON.stringify(next[key]))
+      kept[key] = current[key];
+    else changed = true;
+  return changed ? kept : current;
 }
 
 /** Stored account colours that are well-formed. */
@@ -588,7 +610,8 @@ function parseMarks(value: unknown): Record<string, ReminderMark> {
  * to trust, kept like a setting; reminder marks are ids and times).
  */
 export function createUiStore(storage: Storage | undefined): UiStore {
-  return createStore<UiState & UiActions>()(
+  const shared = createSharedStorage<PersistedUi>(storage);
+  const store: UiStore = createStore<UiState & UiActions>()(
     persist(
       (set, get) => {
         let sequence = 0;
@@ -641,6 +664,7 @@ export function createUiStore(storage: Storage | undefined): UiStore {
           picker: null,
           confirm: null,
           addAccountOpen: false,
+          calendarStep: null,
           composer: null,
           pendingSends: [],
           unsubscribed: new Set(),
@@ -951,21 +975,42 @@ export function createUiStore(storage: Storage | undefined): UiStore {
           setAccountColors: (accountColors) => {
             set({ accountColors });
           },
+          setCalendarStep: (calendarStep) => {
+            set({ calendarStep });
+          },
+          adoptStored: () => {
+            const stored = shared.getItem(UI_STATE_KEY) as {
+              state: PersistedUi;
+            } | null;
+            const { settings, reminderMarks, accountColors } =
+              stored?.state ?? {};
+            shared.adopting(() => {
+              set((s) => ({
+                theme: readTheme(storage),
+                ...(stored
+                  ? {
+                      settings: keepSame(s.settings, parseSettings(settings)),
+                      reminderMarks: liveMarks(
+                        parseMarks(reminderMarks),
+                        Date.now(),
+                      ),
+                      accountColors: keepSame(
+                        s.accountColors,
+                        parseColors(accountColors),
+                      ),
+                    }
+                  : {}),
+              }));
+            });
+          },
         };
       },
       {
         name: UI_STATE_KEY,
         version: 1,
-        storage: createJSONStorage(() => storage ?? noStorage),
-        partialize: (state) => ({
-          columnWidths: state.columnWidths,
-          toggledNodes: [...state.toggledNodes],
-          listOrder: state.listOrder,
-          settings: state.settings,
-          reminderMarks: state.reminderMarks,
-          accountColors: state.accountColors,
-        }),
-        merge: (persisted, current) => {
+        storage: shared,
+        partialize: (state): PersistedUi => persisted(state),
+        merge: (stored, current) => {
           const {
             columnWidths,
             toggledNodes,
@@ -973,7 +1018,7 @@ export function createUiStore(storage: Storage | undefined): UiStore {
             settings,
             reminderMarks,
             accountColors,
-          } = (persisted ?? {}) as PersistedUi;
+          } = (stored ?? {}) as PersistedUi;
           const widths =
             Array.isArray(columnWidths) &&
             columnWidths.length === 2 &&
@@ -1001,4 +1046,9 @@ export function createUiStore(storage: Storage | undefined): UiStore {
       },
     ),
   );
+  // From here on, only what this tab changes is stored.
+  shared.adopting(() => {
+    store.setState({});
+  });
+  return store;
 }

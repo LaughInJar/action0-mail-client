@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
 import { useUi } from "../../state/context";
+import { PartBoundary } from "../common/PartBoundary";
 import type { Breakpoint } from "../layout/useBreakpoint";
 import type { ComposeActions } from "./useComposeActions";
 
@@ -19,12 +20,14 @@ export function ComposerHost({
   const key = useUi((state) => state.composer?.key);
   if (key === undefined) return null;
   return (
-    <Suspense fallback={null}>
-      <Composer
-        key={key}
-        actions={actions}
-        fullScreen={breakpoint !== "wide"}
-      />
-    </Suspense>
+    <PartBoundary place="card" shows={String(key)}>
+      <Suspense fallback={null}>
+        <Composer
+          key={key}
+          actions={actions}
+          fullScreen={breakpoint !== "wide"}
+        />
+      </Suspense>
+    </PartBoundary>
   );
 }

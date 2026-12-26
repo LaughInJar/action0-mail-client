@@ -49,7 +49,24 @@ describe("NativeAuthSession", () => {
     // Nothing to do on clicks: the native side renews.
     expect(session.expiresAt).toBeUndefined();
     expect(await session.getAccessToken()).toBe("at-1");
-    expect(bridge.token).toHaveBeenCalledWith("microsoft:max@contoso.com", []);
+    expect(bridge.token).toHaveBeenCalledWith(
+      "microsoft:max@contoso.com",
+      [],
+      undefined,
+    );
+    // The provider refused that one: the native side gets a new one.
+    await session.getAccessToken("at-1");
+    expect(bridge.token).toHaveBeenLastCalledWith(
+      "microsoft:max@contoso.com",
+      [],
+      "at-1",
+    );
+    await session.tokenFor(CALENDAR, "calendarAccessNeeded", "at-1");
+    expect(bridge.token).toHaveBeenLastCalledWith(
+      "microsoft:max@contoso.com",
+      CALENDAR,
+      "at-1",
+    );
   });
 
   it("expires when the provider wants a new sign-in, and signs in again", async () => {

@@ -86,9 +86,9 @@ export class GoogleAuthSession implements AuthSession {
     return this.#options.tokenStore.load()?.expiresAt;
   }
 
-  getAccessToken(): Promise<string> {
+  getAccessToken(rejected?: string): Promise<string> {
     const token = this.#options.tokenStore.load();
-    if (token && this.#hasUsableToken()) {
+    if (token && token.accessToken !== rejected && this.#hasUsableToken()) {
       return Promise.resolve(token.accessToken);
     }
     if (this.#status === "signed-in") this.markExpired();

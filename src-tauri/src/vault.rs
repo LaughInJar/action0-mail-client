@@ -3,17 +3,21 @@
 //! the OS keychain (on Android: wrapped by the Android Keystore). Keychains
 //! limit an entry's size (Windows: 2560 bytes), so only the key goes there,
 //! and all vault files share it. Without a keychain, nothing is written:
-//! accounts stay signed in until the app quits.
+//! accounts stay signed in until the app quits. A keychain that's locked, or
+//! not running yet, when the app starts can be asked again
+//! ([`vault_unlock`]): the vaults then read their files and keep what was
+//! added meanwhile.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use rand::RngCore;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
 
 use crate::oauth::providers::{Client, Provider};
 
@@ -31,11 +35,21 @@ pub struct StoredAccount {
     pub tenant: Option<String>,
 }
 
+/// Why the key can't be had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyError {
+    /// The keychain is locked, or the user refused access: asking again may
+    /// open its dialog.
+    Locked,
+    /// There's no keychain, or it isn't running (yet).
+    Unavailable,
+}
+
 /// Where the key is kept.
 pub trait KeyStore: Send + Sync {
     /// The key, if there is one yet.
-    fn load(&self) -> Result<Option<Vec<u8>>, String>;
-    fn save(&self, key: &[u8]) -> Result<(), String>;
+    fn load(&self) -> Result<Option<Vec<u8>>, KeyError>;
+    fn save(&self, key: &[u8]) -> Result<(), KeyError>;
 }
 
 /// A key that's already known (the background check gets it from Kotlin).
@@ -43,12 +57,12 @@ pub trait KeyStore: Send + Sync {
 pub struct FixedKey(pub Vec<u8>);
 
 impl KeyStore for FixedKey {
-    fn load(&self) -> Result<Option<Vec<u8>>, String> {
+    fn load(&self) -> Result<Option<Vec<u8>>, KeyError> {
         Ok(Some(self.0.clone()))
     }
 
-    fn save(&self, _key: &[u8]) -> Result<(), String> {
-        Err("The key is fixed.".into())
+    fn save(&self, _key: &[u8]) -> Result<(), KeyError> {
+        Err(KeyError::Unavailable)
     }
 }
 
@@ -59,63 +73,148 @@ pub struct OsKeyStore {
 }
 
 #[cfg(desktop)]
+impl OsKeyStore {
+    /// Does `work` with the key's entry in the keychain. (`keyring` starts
+    /// its store once and remembers a failure for good; on Linux a Secret
+    /// Service that came up later is reached through a store of our own.)
+    fn with_entry<T>(
+        &self,
+        work: impl Fn(&dyn SecretEntry) -> keyring::Result<T>,
+    ) -> keyring::Result<T> {
+        match keyring::Entry::new(&self.service, KEY_ENTRY) {
+            Ok(entry) => work(&entry),
+            #[cfg(target_os = "linux")]
+            Err(keyring::Error::NoDefaultStore) => {
+                if keyring_core::get_default_store().is_none() {
+                    keyring_core::set_default_store(
+                        zbus_secret_service_keyring_store::Store::new()?
+                    );
+                }
+                work(&keyring_core::Entry::new(&self.service, KEY_ENTRY)?)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// The key's name in the keychain.
+#[cfg(desktop)]
+const KEY_ENTRY: &str = "vault-key";
+
+/// What's needed of a keychain entry (`keyring` wraps `keyring-core`'s).
+#[cfg(desktop)]
+trait SecretEntry {
+    fn secret(&self) -> keyring::Result<Vec<u8>>;
+    fn keep(&self, secret: &[u8]) -> keyring::Result<()>;
+}
+
+#[cfg(desktop)]
+impl SecretEntry for keyring::Entry {
+    fn secret(&self) -> keyring::Result<Vec<u8>> {
+        self.get_secret()
+    }
+    fn keep(&self, secret: &[u8]) -> keyring::Result<()> {
+        self.set_secret(secret)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl SecretEntry for keyring_core::Entry {
+    fn secret(&self) -> keyring::Result<Vec<u8>> {
+        self.get_secret()
+    }
+    fn keep(&self, secret: &[u8]) -> keyring::Result<()> {
+        self.set_secret(secret)
+    }
+}
+
+/// What a keychain's failure means. Only Linux's says whether it's locked;
+/// elsewhere asking again may always open a dialog (macOS).
+#[cfg(desktop)]
+fn key_error(error: &keyring::Error) -> KeyError {
+    if cfg!(target_os = "linux") && !matches!(error, keyring::Error::NoStorageAccess(_)) {
+        KeyError::Unavailable
+    } else {
+        KeyError::Locked
+    }
+}
+
+#[cfg(desktop)]
 impl KeyStore for OsKeyStore {
-    fn load(&self) -> Result<Option<Vec<u8>>, String> {
-        let entry = keyring::Entry::new(&self.service, "vault-key").map_err(|e| e.to_string())?;
-        match entry.get_secret() {
+    fn load(&self) -> Result<Option<Vec<u8>>, KeyError> {
+        match self.with_entry(|entry| entry.secret()) {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(key_error(&error)),
         }
     }
 
-    fn save(&self, key: &[u8]) -> Result<(), String> {
-        let entry = keyring::Entry::new(&self.service, "vault-key").map_err(|e| e.to_string())?;
-        entry.set_secret(key).map_err(|e| e.to_string())
+    fn save(&self, key: &[u8]) -> Result<(), KeyError> {
+        self.with_entry(|entry| entry.keep(key))
+            .map_err(|error| key_error(&error))
     }
 }
 
 /// One key for several vault files: loaded, or made and saved, once on
-/// first use, so two files never end up with different keys.
+/// first use, so two files never end up with different keys. A failure is
+/// remembered too (the keychain may ask the user each time) until
+/// [`SharedKey::retry`].
 pub struct SharedKey {
     keys: Box<dyn KeyStore>,
-    key: OnceLock<Option<Vec<u8>>>,
+    key: Mutex<Option<Result<Vec<u8>, KeyError>>>,
 }
 
 impl SharedKey {
     pub fn new(keys: Box<dyn KeyStore>) -> Self {
         Self {
             keys,
-            key: OnceLock::new(),
+            key: Mutex::new(None),
+        }
+    }
+
+    /// The key; asks the keychain again if it couldn't be had before.
+    pub fn retry(&self) -> Result<Vec<u8>, KeyError> {
+        let mut key = self.key.lock().expect("key lock");
+        if let Some(Ok(key)) = key.as_ref() {
+            return Ok(key.clone());
+        }
+        key.insert(vault_key(self.keys.as_ref())).clone()
+    }
+
+    /// Why the key couldn't be had, if it was asked for.
+    pub fn failure(&self) -> Option<KeyError> {
+        match self.key.lock().expect("key lock").as_ref() {
+            Some(Err(error)) => Some(*error),
+            _ => None,
         }
     }
 }
 
 impl KeyStore for SharedKey {
-    fn load(&self) -> Result<Option<Vec<u8>>, String> {
+    fn load(&self) -> Result<Option<Vec<u8>>, KeyError> {
         self.key
-            .get_or_init(|| vault_key(self.keys.as_ref()))
+            .lock()
+            .expect("key lock")
+            .get_or_insert_with(|| vault_key(self.keys.as_ref()))
             .clone()
             .map(Some)
-            .ok_or_else(|| "There's no keychain.".to_string())
     }
 
-    fn save(&self, _key: &[u8]) -> Result<(), String> {
+    fn save(&self, _key: &[u8]) -> Result<(), KeyError> {
         // Never asked: `load` always has a key, or fails.
-        Err("The key is shared.".into())
+        Err(KeyError::Unavailable)
     }
 }
 
-/// The key in `keys`, or a new one saved there; `None` without a keychain.
-fn vault_key(keys: &dyn KeyStore) -> Option<Vec<u8>> {
-    match keys.load() {
-        Ok(Some(key)) if key.len() == 32 => Some(key),
-        Ok(_) => {
+/// The key in `keys`, or a new one saved there.
+fn vault_key(keys: &dyn KeyStore) -> Result<Vec<u8>, KeyError> {
+    match keys.load()? {
+        Some(key) if key.len() == 32 => Ok(key),
+        _ => {
             let mut key = vec![0u8; 32];
             rand::rng().fill_bytes(&mut key);
-            keys.save(&key).ok().map(|()| key)
+            keys.save(&key).map(|()| key)
         }
-        Err(_) => None,
     }
 }
 
@@ -133,9 +232,16 @@ impl<T: Clone + Serialize + DeserializeOwned + Send> Entry for T {}
 /// A vault file's entries, by key (accounts: `StoredAccount`s).
 pub struct Vault<T = StoredAccount> {
     path: PathBuf,
+    state: Mutex<State<T>>,
+}
+
+struct State<T> {
     /// `None` without a keychain: nothing is written.
     key: Option<Vec<u8>>,
-    entries: Mutex<BTreeMap<String, T>>,
+    entries: BTreeMap<String, T>,
+    /// Entries removed while the file couldn't be read: they mustn't come
+    /// back from it.
+    removed: BTreeSet<String>,
 }
 
 /// A vault opened on first use: on Android its key comes from the Kotlin
@@ -163,43 +269,88 @@ impl<T: Entry> LazyVault<T> {
     }
 }
 
+/// A vault of any kind, as far as unlocking goes.
+trait Lockable {
+    fn locked(&self) -> bool;
+    fn unlock(&self, key: &[u8]);
+}
+
+impl<T: Entry> Lockable for LazyVault<T> {
+    fn locked(&self) -> bool {
+        self.get().locked()
+    }
+
+    fn unlock(&self, key: &[u8]) {
+        self.get().unlock(key);
+    }
+}
+
 impl<T: Entry> Vault<T> {
     /// Opens the vault at `path` with the key from `keys` (making one if
     /// there's none). A file that can't be read is started over.
     pub fn open(path: PathBuf, keys: &dyn KeyStore) -> Self {
-        let key = vault_key(keys);
+        let key = vault_key(keys).ok();
         let entries = key
             .as_deref()
-            .and_then(|key| {
-                std::fs::read(&path)
-                    .ok()
-                    .and_then(|bytes| decrypt(key, &bytes))
-            })
+            .and_then(|key| read(&path, key))
             .unwrap_or_default();
         Self {
             path,
-            key,
-            entries: Mutex::new(entries),
+            state: Mutex::new(State {
+                key,
+                entries,
+                removed: BTreeSet::new(),
+            }),
         }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State<T>> {
+        self.state.lock().expect("vault lock")
     }
 
     /// True if entries are kept between starts.
     pub fn persistent(&self) -> bool {
-        self.key.is_some()
+        self.state().key.is_some()
+    }
+
+    /// True if there are entries from earlier starts that can't be read,
+    /// because the key can't be had.
+    pub fn locked(&self) -> bool {
+        self.state().key.is_none() && self.path.exists()
+    }
+
+    /// Reads the file with `key`, now that it can be had. What was added,
+    /// changed or removed meanwhile counts, and is written.
+    pub fn unlock(&self, key: &[u8]) {
+        let mut state = self.state();
+        if state.key.is_some() {
+            return;
+        }
+        let mut entries: BTreeMap<String, T> = read(&self.path, key).unwrap_or_default();
+        let changed = !state.entries.is_empty() || !state.removed.is_empty();
+        for key in std::mem::take(&mut state.removed) {
+            entries.remove(&key);
+        }
+        entries.append(&mut state.entries);
+        state.entries = entries;
+        state.key = Some(key.to_vec());
+        if changed {
+            self.write(&state);
+        }
     }
 
     pub fn get(&self, key: &str) -> Option<T> {
-        self.entries.lock().expect("vault lock").get(key).cloned()
+        self.state().entries.get(key).cloned()
     }
 
     pub fn all(&self) -> BTreeMap<String, T> {
-        self.entries.lock().expect("vault lock").clone()
+        self.state().entries.clone()
     }
 
     pub fn put(&self, key: &str, entry: T) {
-        let mut entries = self.entries.lock().expect("vault lock");
-        entries.insert(key.to_string(), entry);
-        self.write(&entries);
+        let mut state = self.state();
+        state.entries.insert(key.to_string(), entry);
+        self.write(&state);
     }
 
     /// Changes an entry if it's still there, and returns it. For whatever
@@ -207,24 +358,27 @@ impl<T: Entry> Vault<T> {
     /// signed out meanwhile, and must not come back. `change` runs while
     /// the vault is locked, so it must not use it.
     pub fn update(&self, key: &str, change: impl FnOnce(&mut T)) -> Option<T> {
-        let mut entries = self.entries.lock().expect("vault lock");
-        let entry = entries.get_mut(key)?;
+        let mut state = self.state();
+        let entry = state.entries.get_mut(key)?;
         change(entry);
         let changed = entry.clone();
-        self.write(&entries);
+        self.write(&state);
         Some(changed)
     }
 
     pub fn remove(&self, key: &str) -> Option<T> {
-        let mut entries = self.entries.lock().expect("vault lock");
-        let removed = entries.remove(key);
-        self.write(&entries);
+        let mut state = self.state();
+        let removed = state.entries.remove(key);
+        if state.key.is_none() {
+            state.removed.insert(key.to_string());
+        }
+        self.write(&state);
         removed
     }
 
-    fn write(&self, entries: &BTreeMap<String, T>) {
-        let Some(key) = &self.key else { return };
-        let bytes = encrypt(key, entries);
+    fn write(&self, state: &State<T>) {
+        let Some(key) = &state.key else { return };
+        let bytes = encrypt(key, &state.entries);
         if let Some(parent) = self.path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -235,6 +389,93 @@ impl<T: Entry> Vault<T> {
             let _ = std::fs::rename(&temporary, &self.path);
         }
     }
+}
+
+/// The entries in the file at `path`, if `key` opens it.
+fn read<T: DeserializeOwned>(path: &Path, key: &[u8]) -> Option<BTreeMap<String, T>> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| decrypt(key, &bytes))
+}
+
+/// Whether what earlier starts kept can be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultState {
+    /// The keychain can't be read, so neither can the sign-ins kept.
+    pub locked: bool,
+    /// The keychain isn't running (yet): asking again opens no dialog.
+    pub waiting: bool,
+}
+
+fn vault_state_of(keys: &SharedKey, vaults: &[&dyn Lockable]) -> VaultState {
+    let locked = vaults.iter().any(|vault| vault.locked());
+    VaultState {
+        locked,
+        waiting: locked && keys.failure() == Some(KeyError::Unavailable),
+    }
+}
+
+/// Asks the keychain again and opens the vaults if it answers. `quiet`:
+/// only if it wasn't running before, so its dialog doesn't come back after
+/// the user closed it.
+fn unlock_all(keys: &SharedKey, vaults: &[&dyn Lockable], quiet: bool) -> VaultState {
+    let state = vault_state_of(keys, vaults);
+    if !state.locked || (quiet && !state.waiting) {
+        return state;
+    }
+    if let Ok(key) = keys.retry() {
+        for vault in vaults {
+            vault.unlock(&key);
+        }
+    }
+    vault_state_of(keys, vaults)
+}
+
+/// Runs `work` with the app's four vaults, away from the async threads (the
+/// keychain may wait for the user).
+async fn with_vaults(
+    app: AppHandle,
+    work: impl FnOnce(&SharedKey, &[&dyn Lockable]) -> VaultState + Send + 'static,
+) -> Result<VaultState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        work(
+            &app.state::<Arc<SharedKey>>(),
+            &[
+                app.state::<crate::oauth::Auth>().lazy_vault(),
+                app.state::<crate::imap::Imap>().lazy_vault(),
+                app.state::<crate::caldav::Caldav>().lazy_vault(),
+                app.state::<crate::ai::Ai>().lazy_vault(),
+            ],
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Whether the sign-ins of earlier starts can be read.
+#[tauri::command]
+pub async fn vault_state(app: AppHandle) -> Result<VaultState, String> {
+    with_vaults(app, vault_state_of).await
+}
+
+/// Asks the keychain again. Once nothing is locked any more, the UI starts
+/// over with the accounts.
+#[tauri::command]
+pub async fn vault_unlock(app: AppHandle, quiet: bool) -> Result<VaultState, String> {
+    let before = vault_state(app.clone()).await?;
+    let after = with_vaults(app.clone(), move |keys, vaults| {
+        unlock_all(keys, vaults, quiet)
+    })
+    .await?;
+    // The IMAP accounts' Inboxes weren't watched yet.
+    #[cfg(desktop)]
+    if before.locked && !after.locked {
+        crate::imap::watch_inboxes(&app);
+    }
+    #[cfg(not(desktop))]
+    let _ = before;
+    Ok(after)
 }
 
 #[cfg(unix)]
@@ -276,21 +517,17 @@ mod tests {
     struct MemoryKeys(Mutex<Option<Option<Vec<u8>>>>);
 
     impl KeyStore for MemoryKeys {
-        fn load(&self) -> Result<Option<Vec<u8>>, String> {
-            self.0
-                .lock()
-                .unwrap()
-                .clone()
-                .ok_or_else(|| "no keychain".to_string())
+        fn load(&self) -> Result<Option<Vec<u8>>, KeyError> {
+            self.0.lock().unwrap().clone().ok_or(KeyError::Unavailable)
         }
-        fn save(&self, key: &[u8]) -> Result<(), String> {
+        fn save(&self, key: &[u8]) -> Result<(), KeyError> {
             let mut slot = self.0.lock().unwrap();
             match &mut *slot {
                 Some(stored) => {
                     *stored = Some(key.to_vec());
                     Ok(())
                 }
-                None => Err("no keychain".into()),
+                None => Err(KeyError::Unavailable),
             }
         }
     }
@@ -375,11 +612,11 @@ mod tests {
     }
 
     impl KeyStore for Arc<CountingKeys> {
-        fn load(&self) -> Result<Option<Vec<u8>>, String> {
+        fn load(&self) -> Result<Option<Vec<u8>>, KeyError> {
             self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.keys.load()
         }
-        fn save(&self, key: &[u8]) -> Result<(), String> {
+        fn save(&self, key: &[u8]) -> Result<(), KeyError> {
             self.saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.keys.save(key)
         }
@@ -414,6 +651,112 @@ mod tests {
         assert_eq!(accounts.get("gmail:a@b.c"), Some(account()));
         assert_eq!(others.get("claude"), Some("sk-secret".into()));
         assert_eq!(counting.saves.load(Ordering::SeqCst), 1);
+    }
+
+    /// A keychain that can be locked, not running, or open.
+    struct TestKeychain {
+        answer: Mutex<Result<Vec<u8>, KeyError>>,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl KeyStore for Arc<TestKeychain> {
+        fn load(&self) -> Result<Option<Vec<u8>>, KeyError> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.answer.lock().unwrap().clone().map(Some)
+        }
+        fn save(&self, _key: &[u8]) -> Result<(), KeyError> {
+            Err(KeyError::Unavailable)
+        }
+    }
+
+    /// The vaults of an app started while the keychain answers `failure`,
+    /// with an account kept by an earlier start.
+    fn started_with(
+        name: &str,
+        failure: KeyError,
+    ) -> (Arc<TestKeychain>, Arc<SharedKey>, LazyVault, PathBuf) {
+        let path = temp_path(name);
+        let key = vec![7u8; 32];
+        let earlier: Vault = Vault::open(path.clone(), &FixedKey(key));
+        earlier.put("gmail:a@b.c", account());
+        earlier.put("gmail:gone@b.c", account());
+        let keychain = Arc::new(TestKeychain {
+            answer: Mutex::new(Err(failure)),
+            asked: Default::default(),
+        });
+        let shared = Arc::new(SharedKey::new(Box::new(keychain.clone())));
+        let vault: LazyVault = LazyVault::new(path.clone(), shared.clone());
+        (keychain, shared, vault, path)
+    }
+
+    #[test]
+    fn a_locked_keychain_can_be_asked_again() {
+        let (keychain, shared, vault, path) = started_with("locked", KeyError::Locked);
+        let vaults: [&dyn Lockable; 1] = [&vault];
+        let locked = VaultState {
+            locked: true,
+            waiting: false,
+        };
+        assert_eq!(vault_state_of(&shared, &vaults), locked);
+        assert!(!vault.get().persistent());
+
+        // Meanwhile one account signs in again, another one is removed.
+        let mut renewed = account();
+        renewed.refresh_token = "renewed".into();
+        vault.get().put("microsoft:new@b.c", renewed.clone());
+        vault.get().remove("gmail:gone@b.c");
+        let file = std::fs::read(&path).unwrap();
+
+        // Quietly it isn't asked (its dialog would open), nor by using the vault.
+        let asked = || keychain.asked.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(asked(), 1);
+        assert_eq!(unlock_all(&shared, &vaults, true), locked);
+        assert_eq!(asked(), 1);
+        // Still locked: nothing is lost.
+        assert_eq!(unlock_all(&shared, &vaults, false), locked);
+        assert_eq!(asked(), 2);
+        assert_eq!(std::fs::read(&path).unwrap(), file);
+
+        *keychain.answer.lock().unwrap() = Ok(vec![7u8; 32]);
+        assert_eq!(
+            unlock_all(&shared, &vaults, false),
+            VaultState {
+                locked: false,
+                waiting: false
+            }
+        );
+        assert!(vault.get().persistent());
+        assert_eq!(vault.get().get("gmail:a@b.c"), Some(account()));
+        assert_eq!(vault.get().get("microsoft:new@b.c"), Some(renewed.clone()));
+        assert_eq!(vault.get().get("gmail:gone@b.c"), None);
+
+        // And it's all there at the next start.
+        let next: Vault = Vault::open(path, &FixedKey(vec![7u8; 32]));
+        assert_eq!(next.all().len(), 2);
+        assert_eq!(next.get("microsoft:new@b.c"), Some(renewed));
+    }
+
+    #[test]
+    fn a_keychain_that_starts_later_is_asked_quietly() {
+        let (keychain, shared, vault, _) = started_with("later", KeyError::Unavailable);
+        let vaults: [&dyn Lockable; 1] = [&vault];
+        let waiting = VaultState {
+            locked: true,
+            waiting: true,
+        };
+        assert_eq!(vault_state_of(&shared, &vaults), waiting);
+        assert_eq!(unlock_all(&shared, &vaults, true), waiting);
+        *keychain.answer.lock().unwrap() = Ok(vec![7u8; 32]);
+        assert!(!unlock_all(&shared, &vaults, true).locked);
+        assert_eq!(vault.get().get("gmail:a@b.c"), Some(account()));
+    }
+
+    #[test]
+    fn nothing_is_locked_without_earlier_sign_ins() {
+        let shared = Arc::new(SharedKey::new(Box::new(MemoryKeys(Mutex::new(None)))));
+        let vault: LazyVault = LazyVault::new(temp_path("fresh"), shared.clone());
+        vault.get().put("gmail:a@b.c", account());
+        assert!(!vault_state_of(&shared, &[&vault]).locked);
     }
 
     #[test]
