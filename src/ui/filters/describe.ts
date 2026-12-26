@@ -69,17 +69,88 @@ export function describeFilter(
   };
 }
 
-/** Splits what was typed into a field: commas separate values. */
-export function valuesOf(text: string): string[] {
-  return text
-    .split(",")
-    .map((value) => value.trim())
+/**
+ * The index of the quote that closes the one at `start`, or -1 (then it's
+ * a plain character, as in `5" display`). `""` is a quote inside quotes.
+ */
+function closingQuote(text: string, start: number, doubled: boolean): number {
+  for (let index = start + 1; index < text.length; index += 1) {
+    if (text[index] !== '"') continue;
+    if (!doubled || text[index + 1] !== '"') return index;
+    index += 1;
+  }
+  return -1;
+}
+
+/**
+ * A value in the quotes phones and Macs type by themselves („…“, “…”,
+ * «…»), up to the next comma or the end, if it needs them: with a comma.
+ */
+const TYPED_QUOTES = /^[„“”«»]([^„“”«»]*,[^„“”«»]*)[“”«»]\s*(?=,|$)/;
+
+/** `text` at the commas outside quotes. */
+function splitAtCommas(text: string, doubled: boolean): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const typed =
+      text.slice(start, index).trim() === ""
+        ? TYPED_QUOTES.exec(text.slice(index))
+        : null;
+    if (typed) {
+      index += typed[0].length - 1;
+    } else if (text[index] === '"') {
+      const end = closingQuote(text, index, doubled);
+      if (end !== -1) index = end;
+    } else if (text[index] === ",") {
+      parts.push(text.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+/**
+ * Splits what was typed into a field: commas separate values, except in
+ * quotes. The quotes stay where they mean something to the provider
+ * (`phrases`: Gmail's exact phrase); elsewhere they're taken off a value
+ * that is all in quotes.
+ */
+export function valuesOf(text: string, phrases = false): string[] {
+  return splitAtCommas(text, !phrases)
+    .map((part) => {
+      const value = part.trim();
+      const typed = TYPED_QUOTES.exec(value)?.[1];
+      if (typed !== undefined) return phrases ? `"${typed}"` : typed.trim();
+      return !phrases &&
+        value.length > 1 &&
+        value.startsWith('"') &&
+        closingQuote(value, 0, true) === value.length - 1
+        ? value.slice(1, -1).replace(/""/g, '"').trim()
+        : value;
+    })
     .filter((value) => value !== "");
 }
 
-/** A field's text for its values. */
-export function textOf(values: readonly string[]): string {
-  return values.join(", ");
+/**
+ * A field's text for its values, which {@link valuesOf} reads back: a
+ * value with a comma of its own goes in quotes, and so does one with a
+ * stray quote, which would pair up with the next value's.
+ */
+export function textOf(values: readonly string[], phrases = false): string {
+  return values
+    .map((value) => {
+      const stray = value.split('"').length % 2 === 0;
+      if (phrases)
+        return stray || splitAtCommas(value, false).length > 1
+          ? `"${value.replace(/"/g, "")}"`
+          : value;
+      return stray || value.includes(",") || value.startsWith('"')
+        ? `"${value.replace(/"/g, '""')}"`
+        : value;
+    })
+    .join(", ");
 }
 
 /** "Off", "On", "On from … to …" for an automatic reply. */

@@ -9,8 +9,8 @@ import {
 import type { AccountId, MailboxId } from "../../core/ids";
 import type { Mailbox } from "../../core/model";
 import {
-  MAX_FILTER_MATCHES,
   useFilterMatches,
+  useFindFilterMatches,
   type FilterMatches,
 } from "../../data/filterMatches";
 import type { FilterTarget } from "../../data/filters";
@@ -63,17 +63,20 @@ interface Form {
   readonly stop: boolean;
 }
 
-function formOf(spec: FilterSpec): Form {
+/** The fields that take several values, separated by commas. */
+type ValueField = "from" | "to" | "subject" | "words" | "notWords";
+
+function formOf(spec: FilterSpec, phrases: boolean): Form {
   const { conditions: c, actions: a } = spec;
   const bytes = c.size?.bytes ?? 0;
   const inMb = bytes >= MB && bytes % MB === 0;
   return {
     name: spec.name ?? "",
-    from: textOf(c.from),
-    to: textOf(c.to),
-    subject: textOf(c.subject),
-    words: textOf(c.words),
-    notWords: textOf(c.notWords),
+    from: textOf(c.from, phrases),
+    to: textOf(c.to, phrases),
+    subject: textOf(c.subject, phrases),
+    words: textOf(c.words, phrases),
+    notWords: textOf(c.notWords, phrases),
     hasAttachment: c.hasAttachment,
     sizeCompare: c.size?.compare ?? "",
     sizeValue: c.size
@@ -94,31 +97,51 @@ function formOf(spec: FilterSpec): Form {
   };
 }
 
-function conditionsOf(form: Form): FilterConditions {
+/** What the editor opened with: fields still showing it keep its exact values. */
+interface Opened {
+  readonly spec: FilterSpec;
+  readonly form: Form;
+  readonly phrases: boolean;
+}
+
+function sizeOf(form: Form, opened: Opened): FilterConditions["size"] {
+  if (
+    form.sizeCompare === opened.form.sizeCompare &&
+    form.sizeValue === opened.form.sizeValue &&
+    form.sizeUnit === opened.form.sizeUnit
+  )
+    return opened.spec.conditions.size;
   const size = Number(form.sizeValue);
+  return form.sizeCompare !== "" && Number.isFinite(size) && size > 0
+    ? {
+        compare: form.sizeCompare,
+        bytes: Math.round(size * (form.sizeUnit === "mb" ? MB : KB)),
+      }
+    : undefined;
+}
+
+function conditionsOf(form: Form, opened: Opened): FilterConditions {
+  const values = (key: ValueField) =>
+    form[key] === opened.form[key]
+      ? opened.spec.conditions[key]
+      : valuesOf(form[key], opened.phrases);
+  const size = sizeOf(form, opened);
   return {
-    from: valuesOf(form.from),
-    to: valuesOf(form.to),
-    subject: valuesOf(form.subject),
-    words: valuesOf(form.words),
-    notWords: valuesOf(form.notWords),
+    from: values("from"),
+    to: values("to"),
+    subject: values("subject"),
+    words: values("words"),
+    notWords: values("notWords"),
     hasAttachment: form.hasAttachment,
-    ...(form.sizeCompare !== "" && Number.isFinite(size) && size > 0
-      ? {
-          size: {
-            compare: form.sizeCompare,
-            bytes: Math.round(size * (form.sizeUnit === "mb" ? MB : KB)),
-          },
-        }
-      : {}),
+    ...(size ? { size } : {}),
   };
 }
 
-function specOf(form: Form, enabled: boolean): FilterSpec {
+function specOf(form: Form, opened: Opened): FilterSpec {
   return {
     ...(form.name.trim() === "" ? {} : { name: form.name.trim() }),
-    enabled,
-    conditions: conditionsOf(form),
+    enabled: opened.spec.enabled,
+    conditions: conditionsOf(form, opened),
     actions: {
       skipInbox: form.skipInbox,
       ...(form.move && form.moveTo !== ""
@@ -202,8 +225,15 @@ export function FilterEditor({
     capabilities.actions.includes(action);
   const shows = (condition: (typeof capabilities.conditions)[number]) =>
     capabilities.conditions.includes(condition);
-  const start = useMemo(() => formOf(initial), [initial]);
-  const [form, setForm] = useState(start);
+  const opened = useMemo<Opened>(
+    () => ({
+      spec: initial,
+      form: formOf(initial, capabilities.phrases),
+      phrases: capabilities.phrases,
+    }),
+    [initial, capabilities.phrases],
+  );
+  const [form, setForm] = useState(opened.form);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [tried, setTried] = useState(false);
@@ -212,7 +242,7 @@ export function FilterEditor({
     setForm((current) => ({ ...current, [key]: value }));
   };
 
-  const dirty = JSON.stringify(form) !== JSON.stringify(start);
+  const dirty = JSON.stringify(form) !== JSON.stringify(opened.form);
   const dirtyChanged = useRef(onDirty);
   useEffect(() => {
     dirtyChanged.current = onDirty;
@@ -221,7 +251,7 @@ export function FilterEditor({
     dirtyChanged.current(dirty);
   }, [dirty]);
 
-  const spec = specOf(form, initial.enabled);
+  const spec = specOf(form, opened);
   const problem = problemOf(form, spec);
 
   // Counting matches waits until typing pauses.
@@ -241,6 +271,10 @@ export function FilterEditor({
     offerApply ? counted : undefined,
     capabilities.scope,
   );
+  const findMatches = useFindFilterMatches();
+  // What was counted is what the fields say now.
+  const settled =
+    counted !== undefined && JSON.stringify(counted) === conditionsKey;
 
   const folders = mailboxes.filter(
     (mailbox) =>
@@ -270,13 +304,23 @@ export function FilterEditor({
     if (problem || saving) return;
     setSaving(true);
     setError(undefined);
+    let found: FilterMatches | null = null;
+    if (apply && offerApply) {
+      try {
+        // The count on screen may be of what was typed before.
+        found = await findMatches(
+          accountId,
+          spec.conditions,
+          capabilities.scope,
+        );
+      } catch (failure) {
+        setError(f.couldntFindToApply(errorMessage(failure, t)));
+        setSaving(false);
+        return;
+      }
+    }
     try {
-      await onSave(
-        spec,
-        apply && offerApply && counted !== undefined && matches.data
-          ? matches.data
-          : undefined,
-      );
+      await onSave(spec, found?.messages.length ? found : undefined);
     } catch (failure) {
       setError(errorMessage(failure, t));
       setSaving(false);
@@ -294,11 +338,7 @@ export function FilterEditor({
       ? f.newTitle
       : f.editTitle;
 
-  const field = (
-    key: "from" | "to" | "subject" | "words" | "notWords",
-    label: string,
-    initialFocus = false,
-  ) =>
+  const field = (key: ValueField, label: string, initialFocus = false) =>
     shows(key) && (
       <div className="space-y-1">
         <label htmlFor={`${id}-${key}`} className="block text-sm font-medium">
@@ -340,7 +380,8 @@ export function FilterEditor({
     </label>
   );
 
-  const count = matches.data?.messages.length ?? 0;
+  const counting = !settled || matches.isFetching;
+  const count = counting ? 0 : (matches.data?.messages.length ?? 0);
   return (
     <Sheet labelledBy={`${id}-title`} onEscape={onClose} size="page">
       <form
@@ -623,15 +664,8 @@ export function FilterEditor({
 
           {offerApply && (
             <div className="space-y-1 rounded-md bg-zinc-50 p-3 dark:bg-zinc-800/50">
-              {matches.isFetching || counted === undefined ? (
-                <p className={HINT} role="status">
-                  {f.countingMatches}
-                </p>
-              ) : count === 0 ? (
-                <p className={HINT} role="status">
-                  {f.noMatches}
-                </p>
-              ) : (
+              {/* Once ticked it stays, so it can be unticked whatever the count does. */}
+              {(apply || count > 0) && (
                 <label className={CHECK_ROW}>
                   <input
                     type="checkbox"
@@ -642,15 +676,30 @@ export function FilterEditor({
                     className={CHECK}
                   />
                   <span>
-                    {matches.data?.capped
-                      ? f.applyExistingCapped(
-                          new Intl.NumberFormat(t.locale).format(
-                            MAX_FILTER_MATCHES,
-                          ),
-                        )
-                      : f.applyExisting(count)}
+                    {count === 0
+                      ? f.applyMatching
+                      : matches.data?.capped
+                        ? f.applyExistingCapped(
+                            new Intl.NumberFormat(t.locale).format(count),
+                          )
+                        : f.applyExisting(count)}
                   </span>
                 </label>
+              )}
+              {counting ? (
+                <p className={HINT} role="status">
+                  {f.countingMatches}
+                </p>
+              ) : matches.isError ? (
+                <p className={HINT} role="status">
+                  {f.couldntCount(errorMessage(matches.error, t))}
+                </p>
+              ) : (
+                count === 0 && (
+                  <p className={HINT} role="status">
+                    {f.noMatches}
+                  </p>
+                )
               )}
             </div>
           )}

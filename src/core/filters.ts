@@ -110,6 +110,11 @@ export interface FilterCapabilities {
   /** Filters run in an order the user can change. */
   readonly order: boolean;
   /**
+   * Quotes are part of a value (Gmail: the exact phrase). Elsewhere they
+   * only hold a value with a comma together in the editor.
+   */
+  readonly phrases: boolean;
+  /**
    * Where forwarding may go: only addresses verified with the provider
    * ({@link FilterSetup.forwardAddresses}), or any.
    */
@@ -212,7 +217,8 @@ export interface FilterProvider {
     signal?: AbortSignal,
   ): Promise<MailFilter>;
   /**
-   * Changes the parts of a filter action0 shows; the rest stays as it is.
+   * Changes the parts of a filter that differ from what the server has;
+   * everything else, and what action0 doesn't show, stays as written there.
    * The result may have a new id (Gmail can't change a filter in place).
    */
   update(
@@ -269,6 +275,13 @@ export const NO_AUTO_REPLY: AutoReply = {
   text: "",
   contactsOnly: false,
 };
+
+/** Two lists of a condition's values are the same, in the same order. */
+export const sameValues = (
+  a: readonly string[],
+  b: readonly string[],
+): boolean =>
+  a.length === b.length && a.every((value, index) => value === b[index]);
 
 /** The conditions test something. */
 export function hasConditions(conditions: FilterConditions): boolean {

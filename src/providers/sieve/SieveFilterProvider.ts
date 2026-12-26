@@ -32,12 +32,15 @@ import {
   ruleOf,
   ruleText,
   setVacation,
-  toggledCustom,
+  showsAs,
+  toggledFilter,
   vacationOf,
   vacationText,
   withRequires,
+  writeScript,
   type FilterChunk,
   type SieveDocument,
+  type SieveRule,
 } from "./script";
 
 /** Options of {@link SieveFilterProvider}. */
@@ -86,6 +89,7 @@ export function sieveCapabilities(
     names: true,
     toggle: true,
     order: true,
+    phrases: false,
     ...(has.has("copy") ? { forward: "any" as const } : {}),
     maxForward: has.has("copy") ? MAX_FORWARD : 0,
     scope: "inbox",
@@ -103,22 +107,32 @@ export function sieveCapabilities(
   };
 }
 
-/** A short, stable fingerprint of a rule's text (FNV-1a). */
-function fingerprint(text: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(36);
+let idsMade = 0;
+/** A new id, never used before in this run: ids live only as long as the app. */
+const newId = (): FilterId => {
+  idsMade += 1;
+  return asFilterId(`rule-${idsMade}`);
+};
+
+/** A rule as it was last seen, and its id. */
+interface KnownRule {
+  readonly id: FilterId;
+  /** Its text, with LF line ends (servers may store either). */
+  readonly text: string;
 }
 
-/** A filter's id: its place among the rules and what it says, so a stale id never edits another rule. */
-const idOf = (chunk: FilterChunk, position: number): FilterId =>
-  asFilterId(`${position}:${fingerprint(chunk.text)}`);
+/** How many rules are remembered as they were before a change. */
+const MAX_EARLIER = 50;
 
-function toFilter(chunk: FilterChunk, position: number): MailFilter {
-  const id = idOf(chunk, position);
+const textOf = (chunk: FilterChunk) => chunk.text.replace(/\r\n/g, "\n");
+
+/** A script, and the ids of its rules in order. */
+interface Identified {
+  readonly document: SieveDocument;
+  readonly ids: readonly FilterId[];
+}
+
+function toFilter(chunk: FilterChunk, id: FilterId): MailFilter {
   if (chunk.kind === "custom")
     return {
       id,
@@ -143,7 +157,7 @@ function toFilter(chunk: FilterChunk, position: number): MailFilter {
 /** Words for a search: bare, or quoted when they have spaces (quotes can't be searched). */
 function searchValue(value: string): string {
   const clean = value.replace(/"/g, "").trim();
-  return /[\s:]/.test(clean) || clean.startsWith("-") ? `"${clean}"` : clean;
+  return /[\s:{}]/.test(clean) || clean.startsWith("-") ? `"${clean}"` : clean;
 }
 
 /**
@@ -152,9 +166,23 @@ function searchValue(value: string): string {
  * see `script.ts`. Every change reads the script first and writes it only
  * if the server still has that text, so changes made elsewhere meanwhile
  * aren't lost (`filtersChanged`).
+ *
+ * Sieve rules have no ids, so the provider gives them some and follows
+ * each rule by its text: an id stays with its rule when action0 switches,
+ * edits or moves it, and is gone once the rule was changed elsewhere, so
+ * a stale id never edits another rule.
  */
 export class SieveFilterProvider implements FilterProvider {
   readonly #options: SieveFilterProviderOptions;
+  /** The rules as last read or written, in order. */
+  #known: readonly KnownRule[] = [];
+  /**
+   * Rules as they were before action0 edited or deleted them, newest last:
+   * putting one back (undo) writes it as it was, not anew.
+   */
+  #earlier: readonly { readonly id: FilterId; readonly rule: SieveRule }[] = [];
+  /** Reads and changes run one after the other, so ids and script match. */
+  #queue: Promise<unknown> = Promise.resolve();
 
   constructor(options: SieveFilterProviderOptions) {
     this.#options = options;
@@ -199,12 +227,17 @@ export class SieveFilterProvider implements FilterProvider {
       throw this.#error(error);
     }
     signal?.throwIfAborted();
-    const { script, document, trash } = await this.#read();
-    return {
-      capabilities: sieveCapabilities(script.extensions, trash !== undefined),
-      filters: filterChunks(document).map(toFilter),
-      autoReply: autoReplyOf(document),
-    };
+    return this.#inTurn(async () => {
+      const { script, document, trash } = await this.#read();
+      const ids = this.#identify(document);
+      return {
+        capabilities: sieveCapabilities(script.extensions, trash !== undefined),
+        filters: filterChunks(document).map((chunk, at) =>
+          toFilter(chunk, ids[at] ?? newId()),
+        ),
+        autoReply: autoReplyOf(document),
+      };
+    });
   }
 
   async autoReply(signal?: AbortSignal): Promise<AutoReply | undefined> {
@@ -228,22 +261,26 @@ export class SieveFilterProvider implements FilterProvider {
     position?: number,
     signal?: AbortSignal,
   ): Promise<MailFilter> {
-    const next = await this.#change(signal, (document, trash) => {
-      const rule = ruleOf(spec);
-      const { text, needs } = ruleText(rule, document.eol, { trash });
-      return withRequires(
-        insertFilter(document, position, { kind: "rule", text, rule }),
-        needs,
-      );
+    const id = newId();
+    const next = await this.#change(signal, ({ document, ids }, trash) => {
+      // A deleted rule that comes back. (Undo isn't offered for one with
+      // actions action0 doesn't show, so those never come back with it.)
+      const deleted = this.#earlier.findLast(
+        (earlier) =>
+          !ids.includes(earlier.id) &&
+          earlier.rule.extras.length === 0 &&
+          showsAs(spec, earlier.rule),
+      )?.rule;
+      const { text, needs } = ruleText(ruleOf(spec, deleted), document.eol, {
+        trash,
+      });
+      const at = Math.min(Math.max(0, position ?? ids.length), ids.length);
+      return {
+        document: withRequires(insertFilter(document, at, text), needs),
+        ids: [...ids.slice(0, at), id, ...ids.slice(at)],
+      };
     });
-    const filters = filterChunks(next);
-    const at =
-      position === undefined
-        ? filters.length - 1
-        : Math.min(Math.max(0, position), filters.length - 1);
-    const chunk = filters[at];
-    if (!chunk) throw this.#changed();
-    return toFilter(chunk, at);
+    return this.#filter(next, id);
   }
 
   async update(
@@ -251,25 +288,26 @@ export class SieveFilterProvider implements FilterProvider {
     spec: FilterSpec,
     signal?: AbortSignal,
   ): Promise<MailFilter> {
-    let at = 0;
-    const next = await this.#change(signal, (document, trash) => {
-      at = this.#locate(document, id);
+    const next = await this.#change(signal, ({ document, ids }, trash) => {
+      const at = this.#locate(ids, id);
       const chunk = filterChunks(document)[at];
       if (chunk?.kind !== "rule")
         throw new MailError(
           "provider",
           "This rule is written in Sieve code action0 can’t show; it can only be switched on or off or deleted.",
         );
-      const rule = ruleOf(spec, chunk.rule);
+      const before = this.#earlier.findLast(
+        (earlier) => earlier.id === id && showsAs(spec, earlier.rule),
+      )?.rule;
+      this.#keepEarlier(id, chunk.rule);
+      const rule = ruleOf(spec, before ?? chunk.rule);
       const { text, needs } = ruleText(rule, document.eol, { trash });
-      return withRequires(
-        replaceFilter(document, at, { kind: "rule", text, rule }),
-        needs,
-      );
+      return {
+        document: withRequires(replaceFilter(document, at, text), needs),
+        ids,
+      };
     });
-    const chunk = filterChunks(next)[at];
-    if (!chunk) throw this.#changed();
-    return toFilter(chunk, at);
+    return this.#filter(next, id);
   }
 
   async setEnabled(
@@ -277,45 +315,44 @@ export class SieveFilterProvider implements FilterProvider {
     enabled: boolean,
     signal?: AbortSignal,
   ): Promise<void> {
-    await this.#change(signal, (document, trash) => {
-      const at = this.#locate(document, id);
+    await this.#change(signal, ({ document, ids }) => {
+      const at = this.#locate(ids, id);
       const chunk = filterChunks(document)[at];
-      if (chunk?.kind === "rule") {
-        const rule = { ...chunk.rule, enabled };
-        const { text } = ruleText(rule, document.eol, { trash });
-        return replaceFilter(document, at, { kind: "rule", text, rule });
-      }
       if (!chunk) throw this.#changed();
-      const text = toggledCustom(chunk, enabled, document.eol);
+      const text = toggledFilter(chunk, enabled, document.eol);
       if (text === undefined)
         throw new MailError(
           "provider",
           "This rule was switched off without its condition (if false), so it can’t be switched on again here.",
         );
-      // Read again after writing, so only the text matters here.
-      return replaceFilter(document, at, { ...chunk, text, enabled });
+      return { document: replaceFilter(document, at, text), ids };
     });
   }
 
   async reorder(ids: readonly FilterId[], signal?: AbortSignal): Promise<void> {
-    await this.#change(signal, (document) => {
-      const order = ids.map((id) => this.#locate(document, id));
-      const all = filterChunks(document).length;
-      if (order.length !== all || new Set(order).size !== all)
+    await this.#change(signal, ({ document, ids: before }) => {
+      const order = ids.map((id) => this.#locate(before, id));
+      if (order.length !== before.length || new Set(ids).size !== ids.length)
         throw this.#changed();
-      return reorderFilters(document, order);
+      return { document: reorderFilters(document, order), ids };
     });
   }
 
   async remove(id: FilterId, signal?: AbortSignal): Promise<void> {
-    await this.#change(signal, (document) =>
-      removeFilter(document, this.#locate(document, id)),
-    );
+    await this.#change(signal, ({ document, ids }) => {
+      const at = this.#locate(ids, id);
+      const chunk = filterChunks(document)[at];
+      if (chunk?.kind === "rule") this.#keepEarlier(id, chunk.rule);
+      return {
+        document: removeFilter(document, at),
+        ids: ids.filter((other) => other !== id),
+      };
+    });
   }
 
   async setAutoReply(reply: AutoReply, signal?: AbortSignal): Promise<void> {
     const addresses = await this.#options.addresses();
-    await this.#change(signal, (document, _trash, extensions) => {
+    await this.#change(signal, ({ document, ids }, _trash, extensions) => {
       const capabilities = sieveCapabilities(extensions, false).autoReply;
       if (!capabilities)
         throw new MailError(
@@ -323,7 +360,7 @@ export class SieveFilterProvider implements FilterProvider {
           "This mail server can’t send automatic replies (Sieve vacation).",
         );
       const old = vacationOf(document);
-      if (!old && !reply.enabled) return document;
+      if (!old && !reply.enabled) return { document, ids };
       const vacation = {
         ...(old?.name ? { name: old.name } : {}),
         enabled: reply.enabled,
@@ -339,22 +376,25 @@ export class SieveFilterProvider implements FilterProvider {
         keep: old?.keep ?? [],
       };
       const { text, needs } = vacationText(vacation, addresses, document.eol);
-      return withRequires(setVacation(document, text, vacation), needs);
+      return {
+        document: withRequires(setVacation(document, text, vacation), needs),
+        ids,
+      };
     });
   }
 
   searchOf(conditions: FilterConditions): string {
-    // IMAP's search ANDs its terms, so a field with several values (any of
-    // them) searches for the first: it may find fewer, never more.
     const terms: string[] = [];
-    const [from] = conditions.from;
-    const [to] = conditions.to;
-    const [subject] = conditions.subject;
-    const [word] = conditions.words;
-    if (from) terms.push(`from:${searchValue(from)}`);
-    if (to) terms.push(`to:${searchValue(to)}`);
-    if (subject) terms.push(`subject:${searchValue(subject)}`);
-    if (word) terms.push(searchValue(word));
+    // `{a b}`: any of them.
+    const anyOf = (prefix: string, values: readonly string[]) => {
+      const each = values.map((value) => `${prefix}${searchValue(value)}`);
+      if (each.length > 0)
+        terms.push(each.length > 1 ? `{${each.join(" ")}}` : (each[0] ?? ""));
+    };
+    anyOf("from:", conditions.from);
+    anyOf("to:", conditions.to);
+    anyOf("subject:", conditions.subject);
+    anyOf("", conditions.words);
     for (const notWord of conditions.notWords)
       terms.push(`-${searchValue(notWord)}`);
     if (conditions.size)
@@ -364,40 +404,90 @@ export class SieveFilterProvider implements FilterProvider {
     return terms.join(" ");
   }
 
-  /** The `position` of the filter `id` names, or `filtersChanged`. */
-  #locate(document: SieveDocument, id: FilterId): number {
-    const [place] = id.split(":");
-    const position = Number(place);
-    const chunk = filterChunks(document)[position];
-    if (!chunk || idOf(chunk, position) !== id) throw this.#changed();
+  /** Runs `task` once the ones before it are done. */
+  #inTurn<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.#queue.then(task);
+    this.#queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /** The ids of a script's rules: known ones by their text, new ones for others. */
+  #identify(document: SieveDocument): readonly FilterId[] {
+    const left = [...this.#known];
+    const chunks = filterChunks(document);
+    const ids = chunks.map((chunk) => {
+      const at = left.findIndex(({ text }) => text === textOf(chunk));
+      const [known] = at === -1 ? [] : left.splice(at, 1);
+      return known?.id ?? newId();
+    });
+    this.#remember(chunks, ids);
+    return ids;
+  }
+
+  #remember(chunks: readonly FilterChunk[], ids: readonly FilterId[]): void {
+    this.#known = chunks.flatMap((chunk, at) => {
+      const id = ids[at];
+      return id === undefined ? [] : [{ id, text: textOf(chunk) }];
+    });
+  }
+
+  #keepEarlier(id: FilterId, rule: SieveRule): void {
+    this.#earlier = [...this.#earlier, { id, rule }].slice(-MAX_EARLIER);
+  }
+
+  /** The position of the filter `id` names, or `filtersChanged`. */
+  #locate(ids: readonly FilterId[], id: FilterId): number {
+    const position = ids.indexOf(id);
+    if (position === -1) throw this.#changed();
     return position;
   }
 
-  /** Reads the script, changes it and writes it if nobody else did meanwhile. */
-  async #change(
+  /** The filter with this id in a script just written. */
+  #filter({ document, ids }: Identified, id: FilterId): MailFilter {
+    const chunk = filterChunks(document)[ids.indexOf(id)];
+    if (!chunk) throw this.#changed();
+    return toFilter(chunk, id);
+  }
+
+  /**
+   * Reads the script, changes it and writes it if nobody else did
+   * meanwhile. `change` also says which id each rule has then.
+   */
+  #change(
     signal: AbortSignal | undefined,
     change: (
-      document: SieveDocument,
+      script: Identified,
       trash: string | undefined,
       extensions: readonly string[],
-    ) => SieveDocument,
-  ): Promise<SieveDocument> {
-    const { script, document, trash } = await this.#read();
-    const next = change(document, trash, script.extensions);
-    signal?.throwIfAborted();
-    const text = next.chunks.map((chunk) => chunk.text).join("");
-    if (text === script.script) return next;
-    try {
-      await this.#options.bridge.write(this.#options.key, {
-        name: script.name ?? "action0",
-        script: text,
-        expected: script.script,
-        activate: script.name === undefined,
-      });
-    } catch (error) {
-      throw this.#error(error);
-    }
-    return parseScript(text, trash === undefined ? {} : { trash });
+    ) => Identified,
+  ): Promise<Identified> {
+    return this.#inTurn(async () => {
+      const { script, document, trash } = await this.#read();
+      const next = change(
+        { document, ids: this.#identify(document) },
+        trash,
+        script.extensions,
+      );
+      signal?.throwIfAborted();
+      const text = writeScript(next.document);
+      const written = parseScript(text, trash === undefined ? {} : { trash });
+      const chunks = filterChunks(written);
+      // Never written unless every rule is one again, in the order meant.
+      if (chunks.length !== next.ids.length) throw this.#changed();
+      if (text !== script.script)
+        try {
+          await this.#options.bridge.write(this.#options.key, {
+            name: script.name ?? "action0",
+            script: text,
+            expected: script.script,
+            activate: script.name === undefined,
+          });
+        } catch (error) {
+          throw this.#error(error);
+        }
+      this.#remember(chunks, next.ids);
+      return { document: written, ids: next.ids };
+    });
   }
 
   async #read(): Promise<{

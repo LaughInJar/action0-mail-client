@@ -64,7 +64,8 @@ const en = {
   name: "Name",
   namePlaceholder: "Made from the conditions if left empty",
   conditions: "When a message arrives that matches",
-  severalHint: "Separate several with commas; any of them matches.",
+  severalHint:
+    "Separate several with commas; any of them matches. If a comma belongs to one, put it in quotes.",
   from: "From",
   to: "To or Cc",
   subject: "Subject",
@@ -107,7 +108,12 @@ const en = {
     ),
   applyExistingCapped: (count: string) =>
     `Also apply to the newest ${count} matching messages`,
+  applyMatching: "Also apply to matching messages",
   countingMatches: "Looking for matching messages…",
+  couldntCount: (reason: string) =>
+    `Couldn’t look for matching messages: ${reason}`,
+  couldntFindToApply: (reason: string) =>
+    `Couldn’t look for matching messages, so nothing was saved: ${reason}`,
   noMatches: "No messages here match yet.",
   save: "Save",
   saving: "Saving…",
@@ -235,7 +241,8 @@ const de: typeof en = {
   name: "Name",
   namePlaceholder: "Leer lassen, um ihn aus den Bedingungen zu bilden",
   conditions: "Wenn eine Nachricht ankommt, die passt",
-  severalHint: "Mehrere mit Beistrichen trennen; jeder davon passt.",
+  severalHint:
+    "Mehrere mit Beistrichen trennen; jeder davon passt. Gehört ein Beistrich dazu, setz den Wert in Anführungszeichen.",
   from: "Von",
   to: "An oder Cc",
   subject: "Betreff",
@@ -278,7 +285,12 @@ const de: typeof en = {
     ),
   applyExistingCapped: (count: string) =>
     `Auch auf die neuesten ${count} passenden Nachrichten anwenden`,
+  applyMatching: "Auch auf passende Nachrichten anwenden",
   countingMatches: "Passende Nachrichten werden gesucht …",
+  couldntCount: (reason: string) =>
+    `Passende Nachrichten konnten nicht gesucht werden: ${reason}`,
+  couldntFindToApply: (reason: string) =>
+    `Passende Nachrichten konnten nicht gesucht werden, deshalb wurde nichts gespeichert: ${reason}`,
   noMatches: "Noch passt keine Nachricht.",
   save: "Speichern",
   saving: "Speichere …",

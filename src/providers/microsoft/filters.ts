@@ -1,6 +1,8 @@
+import { MailError } from "../../core/errors";
 import {
   asFilterId,
   NO_ACTIONS,
+  sameValues,
   type AutoReply,
   type FilterActions,
   type FilterCapabilities,
@@ -144,6 +146,24 @@ function sizeOf(
   return undefined;
 }
 
+/**
+ * Whether a rule asks for one of some addresses and also for a text in the
+ * sender (or a recipient): Outlook wants both, which action0 can't show.
+ */
+const wantsBoth = (
+  addresses: readonly GraphRecipient[] | undefined,
+  parts: readonly string[] | undefined,
+) => addressesOf(addresses).length > 0 && isSet(parts);
+
+/** From or To as shown: any of the addresses, or of the texts. */
+const peopleOf = (
+  addresses: readonly GraphRecipient[] | undefined,
+  parts: readonly string[] | undefined,
+): readonly string[] =>
+  wantsBoth(addresses, parts)
+    ? addressesOf(addresses)
+    : [...addressesOf(addresses), ...(parts ?? [])];
+
 /** An Outlook rule in the domain model. */
 export function toMailFilter(rule: GraphMessageRule): MailFilter {
   const conditions = rule.conditions ?? {};
@@ -160,7 +180,9 @@ export function toMailFilter(rule: GraphMessageRule): MailFilter {
     Object.entries(actions).some(
       ([key, value]) => !KNOWN_ACTIONS.has(key) && isSet(value),
     ) ||
-    (conditions.withinSizeRange !== undefined && size === undefined);
+    (conditions.withinSizeRange !== undefined && size === undefined) ||
+    wantsBoth(conditions.fromAddresses, conditions.senderContains) ||
+    wantsBoth(conditions.sentToAddresses, conditions.recipientContains);
   const filterActions: FilterActions = {
     ...NO_ACTIONS,
     ...(actions.moveToFolder
@@ -177,14 +199,8 @@ export function toMailFilter(rule: GraphMessageRule): MailFilter {
     ...(rule.displayName ? { name: rule.displayName } : {}),
     enabled: rule.isEnabled !== false,
     conditions: {
-      from: [
-        ...addressesOf(conditions.fromAddresses),
-        ...(conditions.senderContains ?? []),
-      ],
-      to: [
-        ...addressesOf(conditions.sentToAddresses),
-        ...(conditions.recipientContains ?? []),
-      ],
+      from: peopleOf(conditions.fromAddresses, conditions.senderContains),
+      to: peopleOf(conditions.sentToAddresses, conditions.recipientContains),
       subject: conditions.subjectContains ?? [],
       words: conditions.bodyOrSubjectContains ?? [],
       notWords: exceptions.bodyOrSubjectContains ?? [],
@@ -212,6 +228,48 @@ function unknownPart(
 }
 
 /**
+ * From or To in Graph's terms. Outlook wants both an address and a text if
+ * a rule has both, so a mix goes in as texts: that's any of them.
+ */
+function peopleIn(
+  values: readonly string[],
+  keys: {
+    readonly addresses: "fromAddresses" | "sentToAddresses";
+    readonly parts: "senderContains" | "recipientContains";
+  },
+  original: GraphRulePredicates,
+): GraphRulePredicates {
+  const before = {
+    addresses: original[keys.addresses],
+    parts: original[keys.parts],
+  };
+  const both = wantsBoth(before.addresses, before.parts);
+  if (
+    values.length > 0 &&
+    sameValues(values, peopleOf(before.addresses, before.parts))
+  )
+    return {
+      ...(isSet(before.addresses)
+        ? { [keys.addresses]: before.addresses }
+        : {}),
+      ...(isSet(before.parts) ? { [keys.parts]: before.parts } : {}),
+    };
+  if (values.length === 0) return both ? { [keys.parts]: before.parts } : {};
+  if (values.every(isAddress))
+    return {
+      [keys.addresses]: recipients(values),
+      ...(both ? { [keys.parts]: before.parts } : {}),
+    };
+  if (both)
+    throw new MailError(
+      "provider",
+      "This rule also looks for a text action0 doesn’t show, so only whole addresses fit here.",
+      { reason: "ruleNeedsBoth" },
+    );
+  return { [keys.parts]: [...values] };
+}
+
+/**
  * A spec's conditions, exceptions and actions in Graph's terms, merged
  * with what `original` has that action0 doesn't show. Graph replaces each
  * of the three objects as a whole, so they're always sent complete.
@@ -229,22 +287,23 @@ export function toGraphRule(
   const range = original?.conditions?.withinSizeRange;
   if (range && !sizeOf(range) && !conditions.size)
     keptConditions.withinSizeRange = range;
-  const split = (values: readonly string[]) => ({
-    addresses: values.filter(isAddress),
-    parts: values.filter((value) => !isAddress(value)),
-  });
-  const from = split(conditions.from);
-  const to = split(conditions.to);
+  // A size that didn't change keeps its exact range.
+  const size = conditions.size;
+  const before = sizeOf(range);
+  const sameSize =
+    size?.compare === before?.compare && size?.bytes === before?.bytes;
   const graphConditions: GraphRulePredicates = {
     ...keptConditions,
-    ...(from.addresses.length > 0
-      ? { fromAddresses: recipients(from.addresses) }
-      : {}),
-    ...(from.parts.length > 0 ? { senderContains: from.parts } : {}),
-    ...(to.addresses.length > 0
-      ? { sentToAddresses: recipients(to.addresses) }
-      : {}),
-    ...(to.parts.length > 0 ? { recipientContains: to.parts } : {}),
+    ...peopleIn(
+      conditions.from,
+      { addresses: "fromAddresses", parts: "senderContains" },
+      original?.conditions ?? {},
+    ),
+    ...peopleIn(
+      conditions.to,
+      { addresses: "sentToAddresses", parts: "recipientContains" },
+      original?.conditions ?? {},
+    ),
     ...(conditions.subject.length > 0
       ? { subjectContains: [...conditions.subject] }
       : {}),
@@ -252,18 +311,20 @@ export function toGraphRule(
       ? { bodyOrSubjectContains: [...conditions.words] }
       : {}),
     ...(conditions.hasAttachment ? { hasAttachments: true } : {}),
-    ...(conditions.size
+    ...(size
       ? {
           withinSizeRange:
-            conditions.size.compare === "larger"
-              ? {
-                  minimumSize: Math.ceil(conditions.size.bytes / 1024),
-                  maximumSize: OPEN_MAX_KB,
-                }
-              : {
-                  minimumSize: 0,
-                  maximumSize: Math.floor(conditions.size.bytes / 1024),
-                },
+            range && sameSize
+              ? range
+              : size.compare === "larger"
+                ? {
+                    minimumSize: Math.ceil(size.bytes / 1024),
+                    maximumSize: OPEN_MAX_KB,
+                  }
+                : {
+                    minimumSize: 0,
+                    maximumSize: Math.floor(size.bytes / 1024),
+                  },
         }
       : {}),
   };
@@ -582,6 +643,7 @@ export class GraphFilterProvider implements FilterProvider {
       names: true,
       toggle: true,
       order: true,
+      phrases: false,
       forward: "any",
       maxForward: 10,
       scope: "inbox",

@@ -1,8 +1,9 @@
 //! Searching on the server: the search field's text (`from:anna`, `to:x`,
 //! `subject:x`, `is:unread`, `is:starred`, `larger:5M`, `smaller:100K`,
-//! quoted phrases and words, and `-word` or `-"phrase"` for mail without
-//! them) as IMAP search keys, all of which must match. Gmail gets the whole
-//! text as `X-GM-RAW`, which knows its own operators.
+//! quoted phrases and words, `-word` or `-"phrase"` for mail without them,
+//! and `{from:anna from:ben}` for any of several) as IMAP search keys, all
+//! of which must match. Gmail gets the whole text as `X-GM-RAW`, which knows
+//! its own operators (the braces are Gmail's).
 //!
 //! Non-ASCII words go as UTF-8: quoted after `ENABLE UTF8=ACCEPT` (then
 //! without a CHARSET, as RFC 6855 wants), else as literals with `CHARSET
@@ -28,6 +29,51 @@ pub enum Term {
     Unseen,
     Seen,
     Flagged,
+    /// Any of these (two or more).
+    Any(Vec<Term>),
+}
+
+impl Term {
+    fn is_ascii(&self) -> bool {
+        match self {
+            Term::From(s) | Term::To(s) | Term::Subject(s) | Term::Text(s) | Term::NotText(s) => {
+                s.is_ascii()
+            }
+            Term::Larger(_) | Term::Smaller(_) | Term::Unseen | Term::Seen | Term::Flagged => true,
+            Term::Any(terms) => terms.iter().all(Term::is_ascii),
+        }
+    }
+
+    /// Adds the term as a search key, after a space.
+    fn key(&self, command: Command) -> Command {
+        match self {
+            Term::From(s) => command.text(" FROM ").string(s.clone()),
+            Term::To(s) => command.text(" TO ").string(s.clone()),
+            Term::Subject(s) => command.text(" SUBJECT ").string(s.clone()),
+            Term::Text(s) => command.text(" TEXT ").string(s.clone()),
+            Term::NotText(s) => command.text(" NOT TEXT ").string(s.clone()),
+            Term::Larger(n) => command.text(format!(" LARGER {n}")),
+            Term::Smaller(n) => command.text(format!(" SMALLER {n}")),
+            Term::Unseen => command.text(" UNSEEN"),
+            Term::Seen => command.text(" SEEN"),
+            Term::Flagged => command.text(" FLAGGED"),
+            // OR takes two keys: `OR a OR b c`.
+            Term::Any(terms) => {
+                let last = terms.len().saturating_sub(1);
+                terms
+                    .iter()
+                    .enumerate()
+                    .fold(command, |command, (i, term)| {
+                        let command = if i < last {
+                            command.text(" OR")
+                        } else {
+                            command
+                        };
+                        term.key(command)
+                    })
+            }
+        }
+    }
 }
 
 /// What a list searches for.
@@ -56,17 +102,7 @@ impl Query {
     }
 
     fn is_ascii(&self) -> bool {
-        self.gmail.as_deref().is_none_or(str::is_ascii)
-            && self.terms.iter().all(|term| match term {
-                Term::From(s)
-                | Term::To(s)
-                | Term::Subject(s)
-                | Term::Text(s)
-                | Term::NotText(s) => s.is_ascii(),
-                Term::Larger(_) | Term::Smaller(_) | Term::Unseen | Term::Seen | Term::Flagged => {
-                    true
-                }
-            })
+        self.gmail.as_deref().is_none_or(str::is_ascii) && self.terms.iter().all(Term::is_ascii)
     }
 
     /// The search keys after `keys` (atoms such as `UNDELETED FLAGGED`).
@@ -76,18 +112,7 @@ impl Query {
             return command.text(" X-GM-RAW ").string(raw.clone());
         }
         for term in &self.terms {
-            command = match term {
-                Term::From(s) => command.text(" FROM ").string(s.clone()),
-                Term::To(s) => command.text(" TO ").string(s.clone()),
-                Term::Subject(s) => command.text(" SUBJECT ").string(s.clone()),
-                Term::Text(s) => command.text(" TEXT ").string(s.clone()),
-                Term::NotText(s) => command.text(" NOT TEXT ").string(s.clone()),
-                Term::Larger(n) => command.text(format!(" LARGER {n}")),
-                Term::Smaller(n) => command.text(format!(" SMALLER {n}")),
-                Term::Unseen => command.text(" UNSEEN"),
-                Term::Seen => command.text(" SEEN"),
-                Term::Flagged => command.text(" FLAGGED"),
-            };
+            command = term.key(command);
         }
         command
     }
@@ -115,50 +140,76 @@ impl Query {
     }
 }
 
+type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
+
 /// The search field's text as terms.
 pub fn parse(text: &str) -> Vec<Term> {
-    let mut terms = Vec::new();
-    let mut chars = text.chars().peekable();
-    let quoted = |chars: &mut std::iter::Peekable<std::str::Chars<'_>>| {
-        let mut out = String::new();
-        for c in chars.by_ref() {
-            if c == '"' {
-                break;
-            }
-            out.push(c);
-        }
-        out
-    };
+    terms(&mut text.chars().peekable(), false).0
+}
+
+/// The terms up to the end or, in a group, to its `}`; and whether it had one.
+fn terms(chars: &mut Chars<'_>, group: bool) -> (Vec<Term>, bool) {
+    let mut found = Vec::new();
     while let Some(&c) = chars.peek() {
         if c.is_whitespace() {
             chars.next();
             continue;
         }
+        if group && c == '}' {
+            chars.next();
+            return (found, true);
+        }
         if c == '"' {
             chars.next();
-            let phrase = quoted(&mut chars);
+            let phrase = quoted(chars);
             if !phrase.trim().is_empty() {
-                terms.push(Term::Text(phrase));
+                found.push(Term::Text(phrase));
             }
             continue;
         }
+        if c == '{' && !group {
+            let mut inside = chars.clone();
+            inside.next();
+            // Without its end it's a word like any other.
+            if let (mut any, true) = terms(&mut inside, true) {
+                *chars = inside;
+                if any.len() > 1 {
+                    found.push(Term::Any(any));
+                } else {
+                    found.append(&mut any);
+                }
+                continue;
+            }
+        }
         let mut word = String::new();
         while let Some(&c) = chars.peek() {
-            if c.is_whitespace() {
+            if c.is_whitespace() || (group && c == '}') {
                 break;
             }
             chars.next();
             if c == '"' && (word.ends_with(':') || word == "-") {
-                word.push_str(&quoted(&mut chars));
+                word.push_str(&quoted(chars));
                 break;
             }
             word.push(c);
         }
         if let Some(term) = term(&word) {
-            terms.push(term);
+            found.push(term);
         }
     }
-    terms
+    (found, false)
+}
+
+/// What's in the quotes that just opened.
+fn quoted(chars: &mut Chars<'_>) -> String {
+    let mut out = String::new();
+    for c in chars.by_ref() {
+        if c == '"' {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn term(word: &str) -> Option<Term> {
@@ -291,6 +342,41 @@ mod tests {
         assert_eq!(
             query.search("UNDELETED", false).render(false),
             "UID SEARCH UNDELETED TEXT \"invoice\" NOT TEXT \"paid\" LARGER 1024"
+        );
+    }
+
+    #[test]
+    fn finds_any_of_several() {
+        assert_eq!(
+            parse("{from:anna from:\"Ben {B}\"} {one} {} {open x} {a \"b c\" d}"),
+            vec![
+                Term::Any(vec![
+                    Term::From("anna".into()),
+                    Term::From("Ben {B}".into())
+                ]),
+                Term::Text("one".into()),
+                Term::Any(vec![Term::Text("open".into()), Term::Text("x".into())]),
+                Term::Any(vec![
+                    Term::Text("a".into()),
+                    Term::Text("b c".into()),
+                    Term::Text("d".into()),
+                ]),
+            ]
+        );
+        // Not a group: just words.
+        assert_eq!(
+            parse("{never closed"),
+            vec![Term::Text("{never".into()), Term::Text("closed".into())]
+        );
+        assert_eq!(parse("a}"), vec![Term::Text("a}".into())]);
+        let query = Query::new(Some("{from:a from:b from:Jürgen} -paid"), false);
+        assert_eq!(
+            query.search("UNDELETED", true).render(true),
+            "UID SEARCH UNDELETED OR FROM \"a\" OR FROM \"b\" FROM \"Jürgen\" NOT TEXT \"paid\""
+        );
+        assert_eq!(
+            query.search("UNDELETED", false).render(false),
+            "UID SEARCH CHARSET UTF-8 UNDELETED OR FROM \"a\" OR FROM \"b\" FROM {7} NOT TEXT \"paid\""
         );
     }
 

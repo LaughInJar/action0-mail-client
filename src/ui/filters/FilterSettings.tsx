@@ -201,20 +201,21 @@ function AccountFilters({ handle }: { readonly handle: AccountHandle }) {
         {f.loading}
       </p>
     );
-  if (setup.isError) {
-    const { error } = setup;
-    if (
-      isMailError(error, "unavailable") &&
-      error.reason === "noFilterServer" &&
-      handle.filters?.filterServer
-    )
-      return (
-        <ServerChoice
-          settings={handle.filters.filterServer}
-          host={error.params.service ?? ""}
-          onChosen={() => void setup.refetch()}
-        />
-      );
+  const { error } = setup;
+  if (
+    isMailError(error, "unavailable") &&
+    error.reason === "noFilterServer" &&
+    handle.filters?.filterServer
+  )
+    return (
+      <ServerChoice
+        settings={handle.filters.filterServer}
+        host={error.params.service ?? ""}
+        onChosen={() => void setup.refetch()}
+      />
+    );
+  // A failed reload keeps what was loaded, and an editor open over it.
+  if (setup.data === undefined)
     return (
       <div className="flex flex-wrap items-center gap-2">
         <p role="alert" className="text-sm text-red-700 dark:text-red-400">
@@ -229,7 +230,6 @@ function AccountFilters({ handle }: { readonly handle: AccountHandle }) {
         </button>
       </div>
     );
-  }
 
   const current: FilterSetup = setup.data;
   const readOnly = current.readOnly !== undefined;

@@ -202,6 +202,131 @@ describe("Sieve filters", () => {
     ).toBe(true);
   });
 
+  it("keeps a rule's id when action0 changes it or its place, so undo finds it", async () => {
+    const { provider, state } = setup({ script: SCRIPT });
+    const before = state.script;
+    const { filters } = await provider.load();
+    const [news, spam] = filters.map((filter) => filter.id);
+    if (!news || !spam) throw new Error("no rules");
+    const names = async () =>
+      (await provider.load()).filters.map((f) => [f.id, f.name, f.enabled]);
+
+    // Switched off, then the other one, then both back, without loading.
+    await provider.setEnabled(news, false);
+    await provider.setEnabled(spam, false);
+    await provider.setEnabled(news, true);
+    await provider.setEnabled(spam, true);
+    expect(await names()).toEqual([
+      [news, "Newsletters", true],
+      [spam, undefined, true],
+    ]);
+
+    await provider.reorder([spam, news]);
+    await provider.setEnabled(news, false);
+    await provider.setEnabled(news, true);
+    await provider.reorder([news, spam]);
+    expect(state.script.replace(/\s+/g, " ")).toBe(before.replace(/\s+/g, " "));
+
+    // The next change after one was deleted or put in front.
+    const first = await provider.create(spec(), 0);
+    await provider.setEnabled(spam, false);
+    await provider.remove(first.id);
+    await provider.setEnabled(spam, true);
+    const renamed = await provider.update(news, {
+      ...spec({ name: "News" }),
+    });
+    expect(renamed.id).toBe(news);
+    expect(await names()).toEqual([
+      [news, "News", true],
+      [spam, undefined, true],
+    ]);
+    // Gone is gone.
+    await expect(provider.remove(first.id)).rejects.toMatchObject({
+      reason: "filtersChanged",
+    });
+  });
+
+  it("puts an edited or deleted rule back as it was written, not anew", async () => {
+    const script = [
+      'require ["fileinto"];',
+      "# rule:[Ann]",
+      'if address :is "from" "ann@x.at"',
+      "{",
+      "  # only her",
+      '  fileinto "Shopping";',
+      "}",
+      "keep;",
+      "",
+    ].join("\r\n");
+    const { provider, state } = setup({ script });
+    const [ann] = (await provider.load()).filters;
+    if (!ann) throw new Error("no rule");
+    // What Undo passes: the filter as it was shown.
+    const before = {
+      ...(ann.name ? { name: ann.name } : {}),
+      enabled: ann.enabled,
+      conditions: ann.conditions,
+      actions: ann.actions,
+    };
+    await provider.update(ann.id, spec({ name: "Someone" }));
+    expect(state.script).toContain('header :contains "from"');
+    await provider.update(ann.id, before);
+    expect(state.script.split("\r\n").slice(1)).toEqual(
+      script.split("\r\n").slice(1),
+    );
+
+    await provider.remove(ann.id);
+    expect(state.script).not.toContain("ann@x.at");
+    await provider.create(before, 0);
+    expect(state.script).toContain(
+      '# rule:[Ann]\r\nif address :is "from" "ann@x.at"\r\n{\r\n  # only her\r\n',
+    );
+  });
+
+  it("still knows the rules when the server stores other line ends", async () => {
+    const { provider, state } = setup({ script: SCRIPT });
+    const [news] = (await provider.load()).filters;
+    if (!news) throw new Error("no rule");
+    await provider.setEnabled(news.id, false);
+    state.script = state.script.replace(/\r\n/g, "\n");
+    await provider.setEnabled(news.id, true);
+    expect((await provider.load()).filters[0]).toMatchObject({
+      id: news.id,
+      enabled: true,
+    });
+  });
+
+  it("tells rules with the same text apart, and makes changes one after the other", async () => {
+    const twice = 'if header :contains "subject" "x" { stop; }';
+    const { provider } = setup({ script: `${twice}\n${twice}\n` });
+    const [first, second] = (await provider.load()).filters;
+    if (!first || !second) throw new Error("no rules");
+    expect(first.id).not.toBe(second.id);
+    await Promise.all([
+      provider.setEnabled(second.id, false),
+      provider.load(),
+      provider.reorder([second.id, first.id]),
+    ]);
+    expect(
+      (await provider.load()).filters.map((f) => [f.id, f.enabled]),
+    ).toEqual([
+      [second.id, false],
+      [first.id, true],
+    ]);
+  });
+
+  it("follows a rule that only moved when others changed elsewhere", async () => {
+    const { provider, state } = setup({ script: SCRIPT });
+    const spam = (await provider.load()).filters[1];
+    if (!spam) throw new Error("no rule");
+    state.script = state.script.replace(
+      "# rule:[Newsletters]",
+      'if header :contains "subject" "new" { stop; }\r\n# rule:[Newsletters]',
+    );
+    await provider.setEnabled(spam.id, false);
+    expect(state.script).toContain('if false # header :contains "X-Spam"');
+  });
+
   it("refuses to edit a rule that changed elsewhere meanwhile", async () => {
     const { provider, state } = setup({ script: SCRIPT });
     const { filters } = await provider.load();
@@ -358,7 +483,7 @@ describe("Sieve filters", () => {
         size: { compare: "larger", bytes: 1048576 },
       }),
     ).toBe(
-      'from:news@shop.at to:"Anna Berger" subject:sale "50% off" -unsubscribe -"-x" larger:1048576',
+      '{from:news@shop.at from:deals@shop.at} to:"Anna Berger" subject:sale "50% off" -unsubscribe -"-x" larger:1048576',
     );
   });
 });

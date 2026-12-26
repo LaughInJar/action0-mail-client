@@ -265,7 +265,7 @@ async fn write<S: AsyncRead + AsyncWrite + Unpin>(
     client: &mut SieveClient<S>,
     request: &SieveWrite,
 ) -> Result<(), MailServerError> {
-    let active = client.active_script().await?;
+    let (names, active) = client.scripts().await?;
     let current = active.as_ref().map_or("", |(_, script)| script.as_str());
     if same_text(current) != same_text(&request.expected) {
         return Err(MailServerError::new(
@@ -274,11 +274,28 @@ async fn write<S: AsyncRead + AsyncWrite + Unpin>(
         )
         .on(ServerRole::Sieve));
     }
-    client.put_script(&request.name, &request.script).await?;
-    if request.activate {
-        client.set_active(&request.name).await?;
+    if !request.activate {
+        return client.put_script(&request.name, &request.script).await;
+    }
+    // A script by that name that isn't active is someone's, with rules that
+    // were switched off on purpose: neither written over nor started again.
+    let name = free_name(&request.name, &names);
+    client.put_script(&name, &request.script).await?;
+    if let Err(error) = client.set_active(&name).await {
+        // Nothing uses it; the next try would find its name taken.
+        let _ = client.delete_script(&name).await;
+        return Err(error);
     }
     Ok(())
+}
+
+/// `name`, or `name 2`, `name 3`, … if the server has a script called that.
+fn free_name(name: &str, taken: &[String]) -> String {
+    let is_free = |name: &String| !taken.iter().any(|other| other.eq_ignore_ascii_case(name));
+    std::iter::once(name.to_string())
+        .chain((2u32..).map(|n| format!("{name} {n}")))
+        .find(is_free)
+        .unwrap_or_else(|| name.to_string())
 }
 
 /// The text with CRLF as LF, for comparing scripts (servers may store
@@ -739,19 +756,31 @@ impl<S: AsyncRead + AsyncWrite + Unpin> SieveClient<S> {
 
     /// The active script's name and text, if one is active.
     async fn active_script(&mut self) -> Result<Option<(String, String)>, MailServerError> {
+        Ok(self.scripts().await?.1)
+    }
+
+    /// Every script's name, and the active one's name and text.
+    async fn scripts(
+        &mut self,
+    ) -> Result<(Vec<String>, Option<(String, String)>), MailServerError> {
         let (lines, response) = self.command(b"LISTSCRIPTS\r\n").await?;
         ok(response, Step::Read)?;
-        let active = lines.into_iter().find_map(|line| match line.as_slice() {
-            [Token::Text(name), Token::Atom(word)] if word.eq_ignore_ascii_case("ACTIVE") => {
-                Some(name.clone())
+        let mut names = Vec::new();
+        let mut active = None;
+        for line in &lines {
+            let [Token::Text(name), rest @ ..] = line.as_slice() else {
+                continue;
+            };
+            if matches!(rest, [Token::Atom(word)] if word.eq_ignore_ascii_case("ACTIVE")) {
+                active = Some(name.clone());
             }
-            _ => None,
-        });
+            names.push(name.clone());
+        }
         let Some(name) = active else {
-            return Ok(None);
+            return Ok((names, None));
         };
         let script = self.get_script(&name).await?;
-        Ok(Some((name, script)))
+        Ok((names, Some((name, script))))
     }
 
     /// A script's text.
@@ -784,6 +813,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> SieveClient<S> {
     /// Makes a script the active one.
     async fn set_active(&mut self, name: &str) -> Result<(), MailServerError> {
         let mut command = b"SETACTIVE ".to_vec();
+        push_string(&mut command, name);
+        command.extend_from_slice(b"\r\n");
+        let (_, response) = self.command(&command).await?;
+        ok(response, Step::Write)
+    }
+
+    /// Deletes a script (not the active one).
+    async fn delete_script(&mut self, name: &str) -> Result<(), MailServerError> {
+        let mut command = b"DELETESCRIPT ".to_vec();
         push_string(&mut command, name);
         command.extend_from_slice(b"\r\n");
         let (_, response) = self.command(&command).await?;
@@ -1073,14 +1111,66 @@ mod tests {
         )
         .await;
         let mut client = client.unwrap();
-        let request = SieveWrite {
+        write(&mut client, &first_script()).await.unwrap();
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn leaves_an_inactive_script_alone() {
+        let (client, task) = logged_in(
+            r#"
+            S: OK
+            C: LISTSCRIPTS
+            S: "action0"
+            S: "Action0 2"
+            S: "vacation"
+            S: OK
+            C: PUTSCRIPT "action0 3" {6+}
+            C: keep;
+            C:
+            S: OK
+            C: SETACTIVE "action0 3"
+            S: OK
+            "#,
+        )
+        .await;
+        let mut client = client.unwrap();
+        write(&mut client, &first_script()).await.unwrap();
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn takes_back_a_script_it_cannot_activate() {
+        let (client, task) = logged_in(
+            r#"
+            S: OK
+            C: LISTSCRIPTS
+            S: OK
+            C: PUTSCRIPT "action0" {6+}
+            C: keep;
+            C:
+            S: OK
+            C: SETACTIVE "action0"
+            S: NO "Too many redirects."
+            C: DELETESCRIPT "action0"
+            S: OK
+            "#,
+        )
+        .await;
+        let mut client = client.unwrap();
+        let error = write(&mut client, &first_script()).await.unwrap_err();
+        assert_eq!(error.message, "Too many redirects.");
+        task.await.unwrap().unwrap();
+    }
+
+    /// The first change on a server without an active script.
+    fn first_script() -> SieveWrite {
+        SieveWrite {
             name: "action0".into(),
             script: "keep;\n".into(),
             expected: String::new(),
             activate: true,
-        };
-        write(&mut client, &request).await.unwrap();
-        task.await.unwrap().unwrap();
+        }
     }
 
     #[tokio::test]

@@ -1,6 +1,11 @@
+import type { Editor } from "@tiptap/react";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { MailError } from "../core/errors";
+import { NO_ACTIONS, NO_CONDITIONS } from "../core/filters";
+import { queryKeys } from "../data/keys";
 import type { FakeFilterProvider } from "../providers/fake/FakeFilterProvider";
+import type { FakeMailProvider } from "../providers/fake/FakeMailProvider";
 import { fakeImapBridge } from "../test/imapBridge";
 import { demoHash, renderApp } from "../test/renderApp";
 import { fakeSieveBridge } from "../test/sieveBridge";
@@ -38,6 +43,20 @@ const rows = (section: HTMLElement) =>
 
 const demoFilters = (services: Services) =>
   services.registry.list()[0]?.filters as FakeFilterProvider;
+const demoMail = (services: Services) =>
+  services.registry.list()[0]?.provider as FakeMailProvider;
+const workAccount = (services: Services) => {
+  const handle = services.registry
+    .list()
+    .find(({ account }) => account.email === "demo@work.example");
+  if (!handle) throw new Error("no work account");
+  return handle;
+};
+const chooseWork = (user: User, section: HTMLElement) =>
+  user.selectOptions(
+    within(section).getByRole("combobox", { name: "Account" }),
+    "demo@work.example",
+  );
 
 describe("filters in Settings", () => {
   it("lists the account's filters and creates one, undoably", async () => {
@@ -229,6 +248,196 @@ describe("filters in Settings", () => {
   });
 });
 
+describe("a filter's conditions", () => {
+  it("keep a comma that belongs to a value", async () => {
+    const { user, services } = renderApp({ workAccount: true });
+    await subject("Welcome to the demo");
+    const filters = workAccount(services).filters as FakeFilterProvider;
+    await filters.create({
+      name: "Greetings",
+      enabled: true,
+      conditions: { ...NO_CONDITIONS, subject: ["Hello, world"] },
+      actions: { ...NO_ACTIONS, trash: true },
+    });
+    const section = await openFilters(user);
+    await chooseWork(user, section);
+    const edit = async () => {
+      await within(section).findByText(/Greetings/);
+      await user.click(
+        within(section).getAllByRole("button", { name: "Edit" }).at(-1)!,
+      );
+      return dialog("Edit rule");
+    };
+    const conditions = async () =>
+      (await filters.load()).filters.at(-1)?.conditions;
+
+    // Only its name changes.
+    let editor = await edit();
+    expect(within(editor).getByLabelText("Subject")).toHaveValue(
+      '"Hello, world"',
+    );
+    await user.type(within(editor).getByLabelText("Name"), " mail");
+    await user.click(within(editor).getByRole("button", { name: "Save" }));
+    await toastText("Filter saved");
+    expect((await conditions())?.subject).toEqual(["Hello, world"]);
+
+    // And with another value next to it.
+    editor = await edit();
+    await user.type(within(editor).getByLabelText("Subject"), ", hi there");
+    await user.click(within(editor).getByRole("button", { name: "Save" }));
+    await waitFor(async () => {
+      expect((await conditions())?.subject).toEqual([
+        "Hello, world",
+        "hi there",
+      ]);
+    });
+  });
+});
+
+describe("Also apply", () => {
+  /** "Filter mail like this" for the invoice, with "Star it" and Also apply ticked. */
+  async function starLikeThis(user: User) {
+    await subject("Your invoice 2026-1043");
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(
+      within(screen.getByRole("menu", { name: "More actions" })).getByRole(
+        "menuitem",
+        { name: "Filter mail like this" },
+      ),
+    );
+    const editor = await dialog("New filter");
+    await user.click(within(editor).getByLabelText("Star it"));
+    await user.click(
+      await within(editor).findByLabelText(/^Also apply to the \d+ matching/),
+    );
+    return editor;
+  }
+  const starred = async (services: Services) => {
+    const provider = demoMail(services);
+    const all = (await provider.listMailboxes()).find(
+      ({ role }) => role === "all",
+    );
+    if (!all) throw new Error("no All mail");
+    const { items } = await provider.listMessages({
+      mailboxId: all.id,
+      limit: 200,
+    });
+    return items.filter((message) => message.flags.flagged);
+  };
+  const byShop = (messages: Awaited<ReturnType<typeof starred>>) =>
+    messages.filter(({ from }) => from?.address === "billing@shop.example");
+
+  it("acts on what the conditions say when saving, not on what was counted before", async () => {
+    const { user, services } = renderApp({
+      hash: demoHash("inbox", "invoice"),
+    });
+    const editor = await starLikeThis(user);
+    const before = await starred(services);
+    expect(byShop(before)).toHaveLength(0);
+    await user.type(within(editor).getByLabelText("From"), "-ads");
+    // It stays, to untick it.
+    expect(
+      within(editor).getByLabelText("Also apply to matching messages"),
+    ).toBeChecked();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await toastText("Filter created");
+    expect(byShop(await starred(services))).toHaveLength(0);
+    expect(
+      (await demoFilters(services).load()).filters.at(-1)?.conditions.from,
+    ).toEqual(["billing@shop.example-ads"]);
+  });
+
+  it("saves nothing when it can't look for matching mail, until it's unticked", async () => {
+    const { user, services } = renderApp({
+      hash: demoHash("inbox", "invoice"),
+    });
+    const editor = await starLikeThis(user);
+    const search = vi
+      .spyOn(demoMail(services), "listMessages")
+      .mockRejectedValue(
+        new MailError("provider", "Out of order", { status: 400 }),
+      );
+    await user.type(within(editor).getByLabelText("From"), "x");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(await within(editor).findByRole("alert")).toHaveTextContent(
+      "Couldn’t look for matching messages, so nothing was saved: Out of order",
+    );
+    expect((await demoFilters(services).load()).filters).toHaveLength(2);
+    await user.click(
+      within(editor).getByLabelText("Also apply to matching messages"),
+    );
+    await user.click(within(editor).getByRole("button", { name: "Save" }));
+    await toastText("Filter created");
+    expect((await demoFilters(services).load()).filters).toHaveLength(3);
+    search.mockRestore();
+  });
+
+  it("offers undo for what was done when a later step fails", async () => {
+    const { user, services } = renderApp({
+      hash: demoHash("inbox", "invoice"),
+    });
+    const editor = await starLikeThis(user);
+    await user.click(within(editor).getByLabelText("Delete it"));
+    const trash = vi
+      .spyOn(demoMail(services), "trash")
+      .mockRejectedValue(
+        new MailError("provider", "Out of order", { status: 400 }),
+      );
+    await user.click(within(editor).getByRole("button", { name: "Save" }));
+    await toastText("Couldn’t apply the filter to existing mail: Out of order");
+    expect(byShop(await starred(services)).length).toBeGreaterThan(0);
+    expect((await demoFilters(services).load()).filters).toHaveLength(3);
+
+    await undoToast(user);
+    await waitFor(async () => {
+      expect(byShop(await starred(services))).toHaveLength(0);
+    });
+    expect((await demoFilters(services).load()).filters).toHaveLength(2);
+    trash.mockRestore();
+  });
+
+  it("looks at the newest 1,000 messages at most for attachments", async () => {
+    const { user, services } = renderApp({ workAccount: true });
+    await subject("Welcome to the demo");
+    const { provider } = workAccount(services);
+    const inbox = (await provider.listMailboxes()).find(
+      ({ role }) => role === "inbox",
+    )!;
+    const [message] = (
+      await provider.listMessages({ mailboxId: inbox.id, limit: 1 })
+    ).items;
+    if (!message) throw new Error("no message");
+    // An endless Inbox, one message in 100 with an attachment.
+    let pages = 0;
+    vi.spyOn(provider, "listMessages").mockImplementation(({ limit }) => {
+      pages += 1;
+      return Promise.resolve({
+        items: Array.from({ length: limit }, (_, index) => ({
+          ...message,
+          id: `${message.id}-${String(pages)}-${String(index)}` as typeof message.id,
+          hasAttachments: index === 0,
+        })),
+        nextCursor: `page-${String(pages)}` as never,
+      });
+    });
+    const section = await openFilters(user);
+    await chooseWork(user, section);
+    await user.click(
+      await within(section).findByRole("button", { name: "New filter" }),
+    );
+    const editor = await dialog("New rule");
+    pages = 0;
+    await user.click(within(editor).getByLabelText("Has an attachment"));
+    await user.click(within(editor).getByLabelText("Mark as read"));
+    expect(
+      await within(editor).findByLabelText(
+        "Also apply to the newest 10 matching messages",
+      ),
+    ).toBeInTheDocument();
+    expect(pages).toBe(10);
+  });
+});
+
 describe("Filter mail like this", () => {
   it("opens a filter for the sender and applies it to existing mail, undoably", async () => {
     const { user } = renderApp({ hash: demoHash("inbox", "invoice") });
@@ -319,6 +528,71 @@ describe("automatic replies", () => {
   });
 });
 
+describe("the automatic reply's editor", () => {
+  const typeInto = (element: HTMLElement, text: string) => {
+    const editor = "editor" in element ? (element.editor as Editor) : undefined;
+    act(() => {
+      editor?.commands.insertContent(text);
+    });
+  };
+  async function openReply(user: User) {
+    const section = await openFilters(user);
+    await chooseWork(user, section);
+    await user.click(
+      await within(section).findByRole("button", {
+        name: "Edit: Automatic replies",
+      }),
+    );
+    return dialog("Automatic replies");
+  }
+  const outside = (editor: HTMLElement) =>
+    within(editor).getByRole("textbox", {
+      name: "Message for people outside your organisation",
+    });
+
+  it("shows the message it saves after choosing nobody and everyone again", async () => {
+    const { user, services } = renderApp({ workAccount: true });
+    await subject("Welcome to the demo");
+    const editor = await openReply(user);
+    await user.click(within(editor).getByLabelText("Everyone"));
+    typeInto(outside(editor), "Call Eva. ");
+    await user.click(within(editor).getByLabelText("Don’t reply"));
+    await user.click(within(editor).getByLabelText("Everyone"));
+    expect(outside(editor)).toHaveTextContent(/Call Eva\./);
+    await user.click(within(editor).getByRole("button", { name: "Save" }));
+    await toastText("Automatic replies are on");
+    const reply = await workAccount(services).filters?.autoReply();
+    expect(reply?.outside?.text).toContain("Call Eva.");
+  });
+
+  it("stays open when reloading the filters fails", async () => {
+    const { user, services } = renderApp({ workAccount: true });
+    await subject("Welcome to the demo");
+    const editor = await openReply(user);
+    typeInto(
+      within(editor).getByRole("textbox", { name: /^Message for people in/ }),
+      "Back in January. ",
+    );
+    const { account, filters } = workAccount(services);
+    const load = vi
+      .spyOn(filters!, "load")
+      .mockRejectedValue(new MailError("provider", "Offline", { status: 400 }));
+    await act(async () => {
+      await services.queryClient.refetchQueries({
+        queryKey: queryKeys.filters(account.id),
+      });
+      // The failure reaches the page a moment later.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(load).toHaveBeenCalled();
+    expect(
+      services.queryClient.getQueryState(queryKeys.filters(account.id))?.status,
+    ).toBe("error");
+    expect(editor).toBeInTheDocument();
+    expect(within(editor).getByText(/Back in January\./)).toBeInTheDocument();
+  });
+});
+
 describe("filters of a mail server (Sieve)", () => {
   /** Adds the mail server account me@home.example. */
   async function addMailServer(user: User) {
@@ -388,5 +662,12 @@ describe("filters of a mail server (Sieve)", () => {
     expect(sieve.state.writes.at(-1)?.expected).toContain(
       'if header :contains "subject" "[list]"',
     );
+    await undoToast(user);
+    await waitFor(() => {
+      expect(sieve.state.script).not.toContain("if false");
+    });
+    expect(
+      within(section).getByRole("switch", { name: /^On: Lists/ }),
+    ).toBeChecked();
   });
 });

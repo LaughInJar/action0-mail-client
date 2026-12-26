@@ -85,6 +85,8 @@ export type MailErrorReason =
   | "noFilterServer"
   | "filterExists"
   | "filtersChanged"
+  | "filterDoubled"
+  | "ruleNeedsBoth"
   | "forwardNotAllowed"
   | "filterNeedsCondition"
   | "filterNeedsAction"

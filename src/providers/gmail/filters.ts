@@ -3,6 +3,7 @@ import { isMailError, MailError } from "../../core/errors";
 import {
   asFilterId,
   NO_ACTIONS,
+  sameValues,
   type AutoReply,
   type FilterActions,
   type FilterCapabilities,
@@ -123,6 +124,7 @@ const CAPABILITIES: FilterCapabilities = {
   names: false,
   toggle: false,
   order: false,
+  phrases: true,
   forward: "verified",
   maxForward: 1,
   scope: "all",
@@ -135,19 +137,39 @@ const CAPABILITIES: FilterCapabilities = {
   },
 };
 
+const AT_SPACES = (rest: string) => /^\s+/.exec(rest);
+const AT_OR = (rest: string) => /^\s+OR\s+/.exec(rest);
+
 /**
  * Splits a criterion into the values it accepts any of: `a OR b`,
- * `(a OR b)` and `{a b}` (Gmail's own spellings); anything else is one
- * value. Quotes and nested parentheses stay inside their value.
+ * `(a OR b)`, `(two words) OR b` and `{a b}` (Gmail's own spellings);
+ * anything else is one value. So is `two words OR b`: there, OR only joins
+ * `words` and `b`. Quotes and nested parentheses stay inside their value.
  */
 export function splitAlternatives(text: string): string[] {
-  let value = text.trim();
+  const value = unwrapped(text);
   if (value === "") return [];
-  if (wraps(value, "{", "}"))
-    return splitTopLevel(value.slice(1, -1), (rest) => /^\s+/.exec(rest));
-  while (wraps(value, "(", ")")) value = value.slice(1, -1).trim();
-  return splitTopLevel(value, (rest) => /^\s+OR\s+/.exec(rest));
+  const values = wraps(value, "{", "}")
+    ? splitTopLevel(value.slice(1, -1), AT_SPACES)
+    : splitTopLevel(value, AT_OR);
+  if (values.length > 1 && !values.every(isOneTerm)) return [value];
+  // The parentheses that keep a value's words together; not those of an OR.
+  return values.map((term) => {
+    const inner = unwrapped(term);
+    return splitTopLevel(inner, AT_OR).length > 1 ? term : inner;
+  });
 }
+
+/** `text` without parentheses around all of it. */
+function unwrapped(text: string): string {
+  let value = text.trim();
+  while (wraps(value, "(", ")")) value = value.slice(1, -1).trim();
+  return value;
+}
+
+/** A single word, phrase or group, so that OR takes all of it. */
+const isOneTerm = (value: string) =>
+  splitTopLevel(value, AT_SPACES).length === 1;
 
 /** `text` starts with `open` and the matching `close` is its last character. */
 function wraps(text: string, open: string, close: string): boolean {
@@ -192,9 +214,17 @@ function splitTopLevel(
   return values.map((value) => value.trim()).filter((value) => value !== "");
 }
 
-/** Values as one criterion: `a OR b`. */
+/**
+ * Values as one criterion: `a OR (two words)`. Without the parentheses OR
+ * would only join the words next to it.
+ */
 const joinAlternatives = (values: readonly string[]) =>
-  values.map((value) => value.trim()).join(" OR ");
+  values
+    .map((value) => value.trim())
+    .map((value) =>
+      values.length > 1 && !isOneTerm(value) ? `(${value})` : value,
+    )
+    .join(" OR ");
 
 /** A Gmail filter in the domain model. */
 export function toMailFilter(filter: GmailFilter): MailFilter {
@@ -266,9 +296,30 @@ function isSet(value: unknown): boolean {
   return value !== "";
 }
 
+/** The same filter: equal but for order and settings that mean nothing. */
+function sameFilter(
+  a: Omit<GmailFilter, "id">,
+  b: Omit<GmailFilter, "id">,
+): boolean {
+  const text = (part: Readonly<Record<string, unknown>> | undefined) =>
+    JSON.stringify(
+      Object.entries(part ?? {})
+        .filter(([, value]) => isSet(value))
+        .map(([key, value]) => [
+          key,
+          Array.isArray(value) ? [...(value as unknown[])].sort() : value,
+        ])
+        .sort(([x], [y]) => (String(x) < String(y) ? -1 : 1)),
+    );
+  return (
+    text(a.criteria) === text(b.criteria) && text(a.action) === text(b.action)
+  );
+}
+
 /**
  * A spec as a Gmail filter, keeping what `original` has that action0
- * doesn't show (other criteria, other labels added or removed).
+ * doesn't show (other criteria, other labels added or removed), and the
+ * criteria that didn't change as they were written.
  */
 export function toGmailFilter(
   spec: FilterSpec,
@@ -281,8 +332,16 @@ export function toGmailFilter(
     ),
   );
   const criteria: GmailFilterCriteria = { ...kept };
-  const set = (key: string, values: readonly string[]) => {
-    if (values.length > 0) criteria[key] = joinAlternatives(values);
+  const set = (
+    key: "from" | "to" | "subject" | "query" | "negatedQuery",
+    values: readonly string[],
+  ) => {
+    if (values.length === 0) return;
+    const before = original?.criteria?.[key];
+    criteria[key] =
+      before !== undefined && sameValues(values, splitAlternatives(before))
+        ? before
+        : joinAlternatives(values);
   };
   set("from", conditions.from);
   set("to", conditions.to);
@@ -416,7 +475,8 @@ export function gmailSearchOf(conditions: FilterConditions): string {
  * Gmail filters and the vacation responder (`users.settings`). Reading
  * works with the mail permission; changes need `gmail.settings.basic`.
  * Gmail can't change a filter, so an edit creates the new version and then
- * deletes the old one; filters have no names, order or on/off switch.
+ * deletes the old one (or takes the new one back if that fails); filters
+ * have no names, order or on/off switch.
  */
 export class GmailFilterProvider implements FilterProvider {
   readonly #http: GmailHttp;
@@ -470,16 +530,37 @@ export class GmailFilterProvider implements FilterProvider {
       undefined,
       signal,
     );
-    const created = await this.#post(
-      toGmailFilter(spec, original),
-      spec,
-      signal,
-    );
+    const next = toGmailFilter(spec, original);
+    // Gmail refuses a second filter that does the same.
+    if (sameFilter(next, original)) return toMailFilter(original);
+    const created = await this.#post(next, spec, signal);
     // Only now: if creating failed, the old filter is still there.
-    await this.#write(() =>
-      this.#http.delete(`settings/filters/${encodeURIComponent(id)}`, signal),
-    );
+    try {
+      await this.remove(id, signal);
+    } catch (error) {
+      if (await this.#exists(id)) {
+        await this.remove(asFilterId(created.id)).catch((cause: unknown) => {
+          throw doubled(cause);
+        });
+        throw error;
+      }
+    }
     return toMailFilter(created);
+  }
+
+  /**
+   * After a failed delete: whether the filter is still there. Its answer
+   * may be all that got lost, and then taking the new version back would
+   * leave neither. Rejects with `filterDoubled` if that can't be told.
+   */
+  async #exists(id: FilterId): Promise<boolean> {
+    try {
+      await this.#http.get(`settings/filters/${encodeURIComponent(id)}`);
+      return true;
+    } catch (error) {
+      if (isMailError(error, "not-found")) return false;
+      throw doubled(error);
+    }
   }
 
   setEnabled(): Promise<void> {
@@ -581,6 +662,13 @@ export class GmailFilterProvider implements FilterProvider {
     }
   }
 }
+
+const doubled = (cause: unknown) =>
+  new MailError(
+    "provider",
+    "The filter’s old version couldn’t be deleted, so both may be active now.",
+    { cause, reason: "filterDoubled" },
+  );
 
 const forwardNotAllowed = (address: string, cause?: unknown) =>
   new MailError(

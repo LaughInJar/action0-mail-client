@@ -267,7 +267,8 @@ export function AutoReplyEditor({
                 message(
                   "outside",
                   f.replyMessageOutside,
-                  initial.outside?.text ?? "",
+                  // Choosing "nobody" took the editor away; it starts anew.
+                  outside.text,
                   outside.text,
                   (text) => {
                     setReply((current) => ({

@@ -52,7 +52,7 @@ An IMAP account is a folder account, like Outlook:
 - **Folders** come with roles from the server's special-use flags (RFC 6154), else from their names (German ones included), and unread counts. Views: Flagged (`v:flagged`), and the hidden All mail (`v:all`) that "Everywhere" searches: every folder but Trash and Junk.
 - **Ids** stay the same when mail moves: the server's `EMAILID` (RFC 8474) or Gmail's `X-GM-MSGID` where it has them; otherwise a location id from where action0 first saw the message, and the native side follows moves while it runs. After a restart such ids are fresh again, so an old link may not open a message that moved.
 - **Archive, Trash and Junk** move into the folder with that role, created the first time an account has none. Undo moves back into the Inbox (IMAP doesn't remember where mail was).
-- **Search** runs on the server: words, `from:`, `to:`, `subject:`, `is:unread`, `is:starred`.
+- **Search** runs on the server: words, `from:`, `to:`, `subject:`, `is:unread`, `is:starred`, and `{from:anna from:ben}` for any of several (as in Gmail).
 - **Conversations** are built from Message-ID / In-Reply-To / References (or the server's thread ids); opening one also finds your replies in Sent and messages in Archive.
 - **Sending** builds the mail with `buildMessage`, sends it over SMTP without the Bcc header, and keeps a copy with it in Sent (Gmail's SMTP keeps its own; if the server refuses the copy, the sent draft moves there instead). Drafts live in Drafts, replaced on every save.
 - **Signatures** are kept in the app; From is the account's address with the name given when adding it; address suggestions come from the calendar server's address books (CardDAV, [caldav.md](caldav.md#contacts)) and recent mail.
