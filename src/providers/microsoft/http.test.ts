@@ -32,6 +32,17 @@ function client(auth = new StaticAuthSession("signed-in", "token-123")) {
   return { auth, graph, waits };
 }
 
+/** A session that renews by itself, like MSAL's: `old` is refused, `new` is good. */
+class RenewingSession extends StaticAuthSession {
+  readonly asked: (string | undefined)[] = [];
+  override getAccessToken(rejected?: string): Promise<string> {
+    this.asked.push(rejected);
+    return Promise.resolve(
+      this.asked.some((token) => token === "old") ? "new" : "old",
+    );
+  }
+}
+
 describe("GraphHttp", () => {
   it("sends the token and asks for immutable ids (plus extra preferences)", async () => {
     let seen: Request | undefined;
@@ -94,6 +105,39 @@ describe("GraphHttp", () => {
     const error = await graph.get("me").catch((e: unknown) => e);
     expect(isMailError(error, "auth-required")).toBe(true);
     expect(auth.status).toBe("expired");
+  });
+
+  it("renews a refused token once, also for entries of a batch", async () => {
+    const good = (request: Request) =>
+      request.headers.get("Authorization") === "Bearer new";
+    server.use(
+      http.post(url("me/sendMail"), ({ request }) =>
+        good(request)
+          ? new HttpResponse(null, { status: 202 })
+          : HttpResponse.json({}, { status: 401 }),
+      ),
+    );
+    const auth = new RenewingSession();
+    await client(auth).graph.post("me/sendMail", {}, undefined);
+    expect(auth.asked).toEqual([undefined, "old"]);
+    expect(auth.status).toBe("signed-in");
+
+    server.use(
+      http.post(url("$batch"), ({ request }) =>
+        HttpResponse.json({
+          responses: [
+            good(request)
+              ? { id: "0", status: 200, body: { id: "m1" } }
+              : { id: "0", status: 401, body: {} },
+          ],
+        }),
+      ),
+    );
+    const other = new RenewingSession();
+    expect(
+      await client(other).graph.batch([{ method: "GET", path: "me" }]),
+    ).toEqual([{ ok: true, body: { id: "m1" } }]);
+    expect(other.status).toBe("signed-in");
   });
 
   it("batches 20 requests per call, keeps the order and retries throttled ones", async () => {

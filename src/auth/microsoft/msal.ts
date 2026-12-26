@@ -120,29 +120,63 @@ function shapeOf(error: unknown): MsalErrorShape {
   return typeof error === "object" && error !== null ? error : {};
 }
 
+/** MSAL's codes for "Microsoft couldn't be reached". */
+const NETWORK_ERRORS: readonly string[] = [
+  "no_network_connectivity",
+  "network_error",
+  "post_request_failed",
+  "get_request_failed",
+  "endpoints_resolution_error",
+  "openid_config_error",
+];
+
+/** MSAL's codes for a window or hidden iframe that didn't answer in time. */
+const TIMEOUTS: readonly string[] = [
+  "monitor_window_timeout",
+  "timed_out",
+  "iframe_closed_prematurely",
+  "redirect_bridge_timeout",
+];
+
+/**
+ * Microsoft couldn't be reached: nothing's wrong with the sign-in. (A
+ * hidden iframe that got no answer only counts while the browser is offline.)
+ */
+export function isUnreachable(error: unknown): boolean {
+  const { errorCode = "" } = shapeOf(error);
+  return (
+    NETWORK_ERRORS.includes(errorCode) ||
+    (TIMEOUTS.includes(errorCode) && !navigator.onLine)
+  );
+}
+
 /** MSAL can't get a token without showing the user something. */
 export function needsInteraction(error: unknown): boolean {
+  if (isUnreachable(error)) return false;
   const { name, errorCode = "" } = shapeOf(error);
   return (
     name === "InteractionRequiredAuthError" ||
+    TIMEOUTS.includes(errorCode) ||
     [
       "interaction_required",
       "login_required",
       "consent_required",
       "no_account_error",
       "no_tokens_found",
-      "monitor_window_timeout",
-      "timed_out",
-      "iframe_closed_prematurely",
-      "redirect_bridge_timeout",
     ].includes(errorCode)
   );
 }
 
-/** A failed interactive sign-in as a {@link MailError} the interface can describe. */
+/** A failed sign-in or renewal as a {@link MailError} the interface can describe. */
 export function signInError(error: unknown): MailError {
   const { errorCode = "", errorMessage = "" } = shapeOf(error);
   const provider = { provider: "Microsoft" };
+  if (isUnreachable(error))
+    return new MailError("network", "Could not reach Microsoft.", {
+      cause: error,
+      reason: "unreachable",
+      params: { service: "Microsoft" },
+    });
   if (errorCode === "user_cancelled")
     return new MailError(
       "auth-required",

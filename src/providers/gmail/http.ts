@@ -2,6 +2,7 @@ import type { AuthSession } from "../../auth/types";
 import { MailError } from "../../core/errors";
 import { createLimiter, type Limiter } from "../../lib/limiter";
 import { sleep as defaultSleep } from "../../lib/sleep";
+import { withToken } from "../withToken";
 import type { GoogleApiErrorBody } from "./types";
 
 /** Base URL of the authenticated user's Gmail API resources. */
@@ -272,23 +273,27 @@ export class GmailHttp {
   ): Promise<Response> {
     const maxAttempts = retry ? this.#maxAttempts : 1;
     for (let attempt = 1; ; attempt++) {
-      const token = await this.#auth.getAccessToken();
       let response: Response;
       try {
-        response = await this.#fetch(url, {
-          method,
-          headers: {
-            ...headers,
-            Authorization: `Bearer ${token}`,
-            ...(content === undefined
-              ? {}
-              : { "Content-Type": content.contentType }),
-          },
-          ...(content === undefined ? {} : { body: content.payload }),
-          ...(signal ? { signal } : {}),
-        });
+        response = await withToken(
+          (rejected) => this.#auth.getAccessToken(rejected),
+          (token) =>
+            this.#fetch(url, {
+              method,
+              headers: {
+                ...headers,
+                Authorization: `Bearer ${token}`,
+                ...(content === undefined
+                  ? {}
+                  : { "Content-Type": content.contentType }),
+              },
+              ...(content === undefined ? {} : { body: content.payload }),
+              ...(signal ? { signal } : {}),
+            }),
+        );
       } catch (cause) {
-        if (signal?.aborted) throw cause;
+        // Without a token there's nothing to repeat.
+        if (signal?.aborted || cause instanceof MailError) throw cause;
         if (attempt < maxAttempts) {
           await this.#sleep(this.#backoff(attempt), signal);
           continue;

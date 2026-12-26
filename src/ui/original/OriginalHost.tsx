@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
 import { useOriginal, useRouter } from "../../state/context";
+import { PartBoundary } from "../common/PartBoundary";
 
 // The original's view loads when first opened.
 const OriginalView = lazy(() =>
@@ -14,12 +15,14 @@ export function OriginalHost() {
   const router = useRouter();
   if (!message) return null;
   return (
-    <Suspense fallback={null}>
-      <OriginalView
-        key={`${message.accountId}/${message.messageId}`}
-        message={message}
-        onClose={router.closeOriginal}
-      />
-    </Suspense>
+    <PartBoundary place="card" onClose={router.closeOriginal}>
+      <Suspense fallback={null}>
+        <OriginalView
+          key={`${message.accountId}/${message.messageId}`}
+          message={message}
+          onClose={router.closeOriginal}
+        />
+      </Suspense>
+    </PartBoundary>
   );
 }

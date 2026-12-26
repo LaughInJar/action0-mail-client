@@ -42,7 +42,14 @@ const MAX_EVENT_MS = 31 * 24 * 60 * 60 * 1000;
 let library: Promise<Ical> | undefined;
 /** ical.js, loaded on first use. */
 export function loadIcal(): Promise<Ical> {
-  library ??= import("ical.js").then((module) => module.default);
+  library ??= import("ical.js").then(
+    (module) => module.default,
+    (error: unknown) => {
+      // Offline, most likely: the next use tries again.
+      library = undefined;
+      throw error;
+    },
+  );
   return library;
 }
 

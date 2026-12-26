@@ -7,6 +7,7 @@ import {
 } from "../../accounts/context";
 import type { AccountHandle } from "../../accounts/types";
 import type { ProviderType } from "../../core/model";
+import { useCalendarServers } from "../../data/calendarServers";
 import { useFetchMailboxes } from "../../data/hooks";
 import { useRouter, useUiStore } from "../../state/context";
 import { errorMessage } from "../common/errorMessage";
@@ -139,6 +140,7 @@ export function AddAccountFlow({ titleId, onConnected }: AddAccountFlowProps) {
   const store = useUiStore();
   const router = useRouter();
   const fetchMailboxes = useFetchMailboxes();
+  const calendarServers = useCalendarServers();
   const a = useT().accounts;
   const platform = usePlatform();
 
@@ -157,6 +159,9 @@ export function AddAccountFlow({ titleId, onConnected }: AddAccountFlowProps) {
         tone: "info",
       });
       onConnected?.();
+      // Its calendars next, over its Inbox (where the app has calendar servers).
+      if (handle.account.type === "imap" && calendarServers)
+        store.getState().setCalendarStep(id);
       const mailboxes = await fetchMailboxes(id).catch(() => []);
       const inbox =
         mailboxes.find((mailbox) => mailbox.role === "inbox") ??

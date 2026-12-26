@@ -6,7 +6,7 @@ import type { NativeAccount, NativeAuthBridge } from "../../auth/native/bridge";
 import type { CaldavBridge } from "../../providers/caldav/bridge";
 import type { ImapBridge } from "../../providers/imap/bridge";
 import type { SieveBridge } from "../../providers/sieve/bridge";
-import type { Platform } from "../types";
+import type { Platform, VaultControls, VaultState } from "../types";
 import type { Invoke } from "./nativeFetch";
 
 /** What the composition root gets from a native app. */
@@ -38,6 +38,26 @@ export const invoke: Invoke = (command, args, options) =>
     options?.headers ? { headers: options.headers } : undefined,
   );
 
+/** What a command failed with (often just a text) as an `Error`. */
+export function asError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
+}
+
+/** The vault with the kept sign-ins, as it is at the start. */
+export async function startVault(call: Invoke): Promise<VaultControls> {
+  const state = await call<VaultState>("vault_state").catch(() => ({
+    locked: false,
+    waiting: false,
+  }));
+  return {
+    state,
+    unlock: (quiet) => call("vault_unlock", { quiet }),
+    restart: () => {
+      window.location.reload();
+    },
+  };
+}
+
 /**
  * Things that arrive before anyone listens (a `mailto:` link that started
  * the app) wait for the first listener.
@@ -65,7 +85,8 @@ export function waiting<T>(): {
 
 /**
  * What a click on a link does in a native app: web addresses open in the
- * browser, `mailto:` links in a new mail; anything else isn't followed.
+ * browser, `mailto:` links in a new mail, phone numbers in whatever calls
+ * them; anything else isn't followed.
  * True if it was handled (links of the app itself aren't).
  */
 export function linkFollower(
@@ -80,7 +101,7 @@ export function linkFollower(
       return true;
     }
     if (url.origin === window.location.origin) return false;
-    if (url.protocol === "https:" || url.protocol === "http:")
+    if (["https:", "http:", "tel:"].includes(url.protocol))
       openExternal(url.href);
     else if (url.protocol === "mailto:") compose(url.href);
     // Anything else (file:, javascript:, other apps) isn't followed.

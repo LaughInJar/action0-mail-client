@@ -11,6 +11,8 @@ const en = {
   checkForUpdates: "Check for updates",
   checking: "Checking…",
   upToDate: "action0 is up to date.",
+  checkFailed: (why: string) =>
+    `action0 couldn’t check for a newer version: ${why}`,
   version: (version: string) => `Version ${version}`,
   notificationsAsk:
     "Get a notification when new mail arrives while action0 isn't open?",
@@ -33,6 +35,8 @@ const de: typeof en = {
   checkForUpdates: "Nach Updates suchen",
   checking: "Suche …",
   upToDate: "action0 ist aktuell.",
+  checkFailed: (why) =>
+    `action0 konnte nicht nach einer neueren Version suchen: ${why}`,
   version: (version) => `Version ${version}`,
   notificationsAsk:
     "Eine Benachrichtigung bekommen, wenn neue E-Mails ankommen, während action0 nicht offen ist?",

@@ -210,13 +210,13 @@ The desktop and Android apps do all of this natively; installing the web app is 
 
 The same app, as a desktop app built with [Tauri](https://tauri.app) (`src-tauri/`). It does everything the web app does, plus:
 
-- Sign-in through your default browser, and it **stays signed in** across restarts (no hourly "Reconnect" for Google). Refresh tokens are kept only by the app's native side: encrypted in a file in the app's data folder, with the key in your system's keychain (Secret Service / KWallet / GNOME Keyring on Linux, Keychain on macOS, Credential Manager on Windows). The interface itself never sees them, only short-lived access tokens. Without a keychain, accounts stay signed in until you quit.
+- Sign-in through your default browser, and it **stays signed in** across restarts (no hourly "Reconnect" for Google). Refresh tokens are kept only by the app's native side: encrypted in a file in the app's data folder, with the key in your system's keychain (Secret Service / KWallet / GNOME Keyring on Linux, Keychain on macOS, Credential Manager on Windows). The interface itself never sees them, only short-lived access tokens. Without a keychain, accounts stay signed in until you quit; if it's only locked, a bar offers to try again.
 - Network requests go through the native side, so calendars by address (iCal) load from any server, not only those that allow browser apps.
 - A **tray icon**: closing the window keeps action0 checking for mail in the tray (Settings → App can make closing quit instead). The tray menu has **Show action0**, **New mail** and **Quit**; <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Q</kbd> quits too. If a mail is still waiting to go out, quitting asks whether to send it now or keep it as a draft. The unread count shows on the dock/taskbar icon where the system supports it (macOS, Windows, KDE/Unity docks) and next to the tray icon. On GNOME, tray icons need the AppIndicator extension.
 - **Default mail app**: `mailto:` links anywhere open a new mail in action0 (Settings → App → **Make action0 the default mail app**; on Windows and macOS you choose it in the system's settings). Links in mail open in your default browser; `mailto:` links in mail open a new mail.
 - **Start with the system** (Settings → App, off by default): starts hidden in the tray.
 - Attachments save through the system's Save dialog; PDFs open in your PDF viewer (from a folder that's emptied at every start).
-- **Updates**: the app looks for a new version at start and once a day and asks before installing it.
+- **Updates**: the app looks for a new version at start and once a day and asks before installing it (**Later** asks again the next day).
 - **Spell checking** on Linux uses the hunspell dictionaries installed on the system (Debian/Ubuntu: `hunspell-de-de`, `hunspell-en-us`, …; Fedora and Arch: `hunspell-de`, `hunspell-en_us`, …; Gentoo: `app-dicts/myspell-de`, `app-dicts/myspell-en`, …); tick the languages in Settings → Writing. The AppImage may not find them outside Debian and Ubuntu (Settings then says the dictionaries couldn't be loaded); the .deb and .rpm use the system's.
 
 ### Running and building

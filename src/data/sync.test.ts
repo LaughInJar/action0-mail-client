@@ -13,7 +13,7 @@ import { queryKeys, type ListSpec } from "./keys";
 import { inOrder } from "./mailQueue";
 import type { MessageListData, ThreadListData } from "./optimistic";
 import { createQueryClient } from "./queryClient";
-import { createMailSync, inboxArrivals } from "./sync";
+import { createMailSync, inboxArrivals, unreadInbox } from "./sync";
 
 async function setup() {
   let now = Date.parse("2026-10-18T12:00:00Z");
@@ -68,6 +68,32 @@ describe("MailSync", () => {
     await provider.archive([asMessageId("welcome")]);
     expect(await sync.check(DEMO_ACCOUNT.id)).toBeUndefined();
     expect(rows()).not.toContain("welcome");
+  });
+
+  it("tells who listens about every check that got through", async () => {
+    const { sync, provider, queryClient, advance } = await setup();
+    const heard = vi.fn();
+    const stop = sync.onChecked(heard);
+    await sync.check(DEMO_ACCOUNT.id);
+    expect(heard).toHaveBeenLastCalledWith(DEMO_ACCOUNT.id, undefined);
+    const before = unreadInbox(queryClient, DEMO_ACCOUNT.id);
+    expect(before).not.toHaveLength(0);
+
+    advance(60_000);
+    const arrivals = await sync.check(DEMO_ACCOUNT.id);
+    expect(heard).toHaveBeenLastCalledWith(DEMO_ACCOUNT.id, arrivals);
+    // The new one is the newest, so it's the last.
+    expect(unreadInbox(queryClient, DEMO_ACCOUNT.id)).toEqual([
+      ...before,
+      arrivals?.messages[0]?.id,
+    ]);
+
+    vi.spyOn(provider, "changesSince").mockRejectedValueOnce(new Error("off"));
+    heard.mockClear();
+    await expect(sync.check(DEMO_ACCOUNT.id)).rejects.toThrow("off");
+    stop();
+    await sync.check(DEMO_ACCOUNT.id);
+    expect(heard).not.toHaveBeenCalled();
   });
 
   it("tells the open message when it's snoozed or back elsewhere", async () => {

@@ -147,6 +147,11 @@ impl Auth {
         self.vault.get()
     }
 
+    /// The vault itself, for unlocking it.
+    pub(crate) fn lazy_vault(&self) -> &LazyVault {
+        &self.vault
+    }
+
     /// Signs in and returns the stored account: through Play services for
     /// Google on Android, else with the browser.
     async fn sign_in(
@@ -405,13 +410,15 @@ impl Auth {
         connected
     }
 
-    /// An access token for the account, renewed if it runs out soon.
+    /// An access token for the account, renewed if it runs out soon, or if
+    /// it's the one the provider just `rejected`.
     #[cfg_attr(desktop, allow(unused_variables))]
     async fn token(
         &self,
         app: &AppHandle,
         key: &str,
         scopes: &[String],
+        rejected: Option<&str>,
     ) -> Result<AccessToken, AuthError> {
         let account = self
             .vault()
@@ -420,12 +427,12 @@ impl Auth {
         if !has_scopes(&account.scopes, scopes) {
             return Err(AuthError::Scopes(scopes.join(" ")));
         }
-        if let Some(access) = self.fresh(key) {
+        if let Some(access) = self.fresh(key, rejected) {
             return Ok(access);
         }
         let _renewing = self.renewing.lock().await;
         // Someone else may have renewed it meanwhile.
-        if let Some(access) = self.fresh(key) {
+        if let Some(access) = self.fresh(key, rejected) {
             return Ok(access);
         }
         let account = self
@@ -434,6 +441,10 @@ impl Auth {
             .ok_or_else(|| AuthError::Reauth("The account isn't signed in.".into()))?;
         #[cfg(target_os = "android")]
         if account.client.is_play_services() {
+            // Play services keeps it too, and would hand it out again.
+            if let Some(rejected) = rejected.map(str::to_string) {
+                let _ = kotlin(app, move |side| side.google_clear(&rejected)).await;
+            }
             return self.play_token(app, key, &account).await;
         }
         let form =
@@ -478,10 +489,14 @@ impl Auth {
         })
     }
 
-    fn fresh(&self, key: &str) -> Option<AccessToken> {
+    /// The token in memory, if it's good for a while and not the one that
+    /// was just `rejected`.
+    fn fresh(&self, key: &str, rejected: Option<&str>) -> Option<AccessToken> {
         let access = self.access.lock().expect("auth lock");
         let entry = access.get(key)?;
-        (entry.expires_at > now_ms() + RENEW_BEFORE_MS).then(|| AccessToken {
+        let good =
+            entry.expires_at > now_ms() + RENEW_BEFORE_MS && rejected != Some(entry.token.as_str());
+        good.then(|| AccessToken {
             access_token: entry.token.clone(),
             expires_at: entry.expires_at,
         })
@@ -734,15 +749,17 @@ pub async fn auth_sign_in(
     Ok(auth.keep(&key, account, &tokens))
 }
 
-/// An access token covering `scopes` (all granted ones if empty).
+/// An access token covering `scopes` (all granted ones if empty); a new
+/// one if the provider `rejected` the current one.
 #[tauri::command]
 pub async fn auth_token(
     app: AppHandle,
     auth: State<'_, Auth>,
     key: String,
     scopes: Vec<String>,
+    rejected: Option<String>,
 ) -> Result<AccessToken, AuthError> {
-    auth.token(&app, &key, &scopes).await
+    auth.token(&app, &key, &scopes, rejected.as_deref()).await
 }
 
 /// Signs an account out: revokes what can be revoked and forgets it.
@@ -829,14 +846,17 @@ mod tests {
         let token = auth.renewed(key, "refresh-1", renewal()).unwrap();
         assert_eq!(token.access_token, "access-2");
         assert_eq!(auth.vault().get(key), Some(account("refresh-2")));
-        assert!(auth.fresh(key).is_some());
+        // Good until the provider rejects it; an older one's rejection doesn't count.
+        assert!(auth.fresh(key, None).is_some());
+        assert!(auth.fresh(key, Some("access-1")).is_some());
+        assert!(auth.fresh(key, Some("access-2")).is_none());
 
         // Signed in again while the old token was being renewed.
         auth.access.lock().unwrap().remove(key);
         auth.vault().put(key, account("refresh-new"));
         auth.renewed(key, "refresh-2", renewal()).unwrap();
         assert_eq!(auth.vault().get(key), Some(account("refresh-new")));
-        assert!(auth.fresh(key).is_none());
+        assert!(auth.fresh(key, None).is_none());
 
         // Signed out meanwhile.
         auth.vault().remove(key);
@@ -845,7 +865,7 @@ mod tests {
             Err(AuthError::Reauth(_))
         ));
         assert_eq!(auth.vault().get(key), None);
-        assert!(auth.fresh(key).is_none());
+        assert!(auth.fresh(key, None).is_none());
     }
 
     #[test]

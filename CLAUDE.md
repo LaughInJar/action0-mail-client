@@ -402,3 +402,11 @@ _Approved decisions go here, newest last, one line each with a short rationale._
   - A composer that's no longer full screen (the window got wider) leaves the URL and stays open, so Back is for the page again.
   - An AI answer that ends early never passes for a whole one: a rewrite gives the old text back and says so; summaries, answers and new texts stay, with a note. While the AI writes, the mail can't be sent, and the draft keeps the old text. Claude may write as much as the model can, up to 64,000 tokens.
   - In AI conversations a quote is left out only if the quoted mail is part of the conversation; forwarded mail from elsewhere is always read. When the models can't be loaded, action0 says why, with "Try again".
+- **Sign-in, apps and updates fixes decisions:**
+  - A locked keychain doesn't cost accounts or ask each one to reconnect: one bar says so, with "Try again" and "Continue without"; on Linux a keychain that isn't up yet is asked again quietly for half a minute. Once it opens, the kept accounts are merged with those connected meanwhile, what's being written is saved as a draft, and the interface reloads.
+  - A refused token is renewed once and the request repeated before "Reconnect" shows; being offline never counts as signed out. Google's popup renews only on a plain click or key press, never on a tap, Esc or a shortcut with Ctrl/⌘/Alt.
+  - Several tabs of the web app: settings, templates, signatures, theme, reminder marks, account colours, accounts and client IDs apply in the other tabs at once, and each tab stores only what it changed itself. Column widths, list order and folded folders stay each tab's own; a new Google account has to be connected once per tab.
+  - "Later" on a new version hides it for a day, or until a newer one is out. A check that fails says so in Settings; the bars stay quiet.
+  - A new version of the web app keeps the files of the one before, so tabs that still run it go on working. A part of the app (one mail included) that can't be shown leaves the rest usable and offers "Reload"; the whole app never ends as a blank page.
+  - A mail server account is connected as soon as its mail works; its calendars and contacts are offered afterwards in a dialog of its own, for the very first account too.
+  - Android's background check doesn't notify about mail the app already showed.

@@ -59,6 +59,30 @@ describe("installRefreshOnInteraction", () => {
     expect(soon.signIn).toHaveBeenCalledTimes(2);
   });
 
+  it("waits for a gesture that may open a popup", () => {
+    const soon = sessionExpiringAt(60_000);
+    const target = new EventTarget();
+    installRefreshOnInteraction(() => [soon.session], {
+      target,
+      now: () => 0,
+    });
+    const press = (type: string, props: object) => {
+      target.dispatchEvent(Object.assign(new Event(type), props));
+    };
+    // Half of a shortcut, a key that never counts, and a finger that may scroll.
+    press("keydown", { key: "Shift" });
+    press("keydown", { key: "Escape" });
+    press("pointerdown", { pointerType: "touch" });
+    // The browser says that this one doesn't count.
+    vi.stubGlobal("navigator", { userActivation: { isActive: false } });
+    press("keydown", { key: "j" });
+    vi.unstubAllGlobals();
+    expect(soon.signIn).not.toHaveBeenCalled();
+    // None of them used up the attempt.
+    press("keydown", { key: "j" });
+    expect(soon.signIn).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves expired sessions to the reconnect bar", () => {
     const expired = new StaticAuthSession("expired");
     const signIn = vi.spyOn(expired, "signIn");

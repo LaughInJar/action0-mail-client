@@ -121,6 +121,10 @@ function serviceWorker(): Plugin {
       const extra = publicFiles();
       const files = [...built, ...extra].sort();
       const hash = createHash("sha256").update(files.join("\n"));
+      // Scripts and styles have their contents in their names; pages don't.
+      for (const file of Object.values(bundle))
+        if (file.type === "asset" && file.fileName.endsWith(".html"))
+          hash.update(file.source);
       for (const path of extra)
         hash.update(
           readFileSync(

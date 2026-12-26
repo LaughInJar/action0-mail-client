@@ -40,10 +40,13 @@ import { useListController } from "../messages/useListController";
 import { ReaderPane } from "../reader/ReaderPane";
 import { Welcome } from "../welcome/Welcome";
 import { Drawer } from "./Drawer";
+import { KeychainBar } from "./KeychainBar";
 import { ReconnectBar } from "./ReconnectBar";
 import { ResizableColumns } from "./ResizableColumns";
 import { AddAccountDialog } from "../accounts/AddAccountDialog";
+import { CalendarStepDialog } from "../accounts/CalendarStepDialog";
 import { ConfirmHost } from "../common/ConfirmDialog";
+import { PartBoundary } from "../common/PartBoundary";
 import { QuestionHost } from "../common/QuestionDialog";
 import { SettingsHost } from "../settings/SettingsHost";
 import { OriginalHost } from "../original/OriginalHost";
@@ -84,7 +87,19 @@ const ContactsApp = lazy(() =>
 export function Shell() {
   const accounts = useAccounts();
   useApplyTheme();
-  return accounts.length === 0 ? <Welcome /> : <MailApp />;
+  return (
+    <PartBoundary place="page">
+      {accounts.length === 0 ? (
+        <>
+          {/* Its accounts may only be out of reach. */}
+          <KeychainBar />
+          <Welcome />
+        </>
+      ) : (
+        <MailApp />
+      )}
+    </PartBoundary>
+  );
 }
 
 /**
@@ -131,18 +146,31 @@ function MailApp() {
     if (breakpoint !== "medium") setDrawerOpen(false);
   }, [breakpoint, setDrawerOpen]);
 
+  const toMail = () => {
+    router.navigate(router.getLastMailRoute());
+  };
+  // One mail that can't be shown doesn't take the list with it.
+  const reader = (
+    <PartBoundary shows={route?.messageId}>
+      <ReaderPane breakpoint={breakpoint} />
+    </PartBoundary>
+  );
   let content: ReactNode;
   if (part === "calendar") {
     content = (
-      <Suspense fallback={null}>
-        <CalendarApp breakpoint={breakpoint} />
-      </Suspense>
+      <PartBoundary key="calendar" onClose={toMail}>
+        <Suspense fallback={null}>
+          <CalendarApp breakpoint={breakpoint} />
+        </Suspense>
+      </PartBoundary>
     );
   } else if (part === "contacts") {
     content = (
-      <Suspense fallback={null}>
-        <ContactsApp breakpoint={breakpoint} />
-      </Suspense>
+      <PartBoundary key="contacts" onClose={toMail}>
+        <Suspense fallback={null}>
+          <ContactsApp breakpoint={breakpoint} />
+        </Suspense>
+      </PartBoundary>
     );
   } else if (breakpoint === "wide") {
     content = (
@@ -163,7 +191,7 @@ function MailApp() {
           {
             id: "reader",
             label: t.layout.message,
-            content: <ReaderPane breakpoint={breakpoint} />,
+            content: reader,
           },
         ]}
       />
@@ -195,7 +223,7 @@ function MailApp() {
             {
               id: "reader",
               label: t.layout.message,
-              content: <ReaderPane breakpoint={breakpoint} />,
+              content: reader,
             },
           ]}
         />
@@ -206,13 +234,15 @@ function MailApp() {
     if (route === null) pane = <Sidebar />;
     else if (route.messageId === undefined)
       pane = <MessageListPane breakpoint={breakpoint} />;
-    else pane = <ReaderPane breakpoint={breakpoint} />;
+    else pane = reader;
     content = <div className="min-h-0 min-w-0 flex-1">{pane}</div>;
   }
 
   return (
     <div className="flex h-dvh flex-col pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[var(--safe-bottom)] pl-[env(safe-area-inset-left)]">
-      <ReconnectBar />
+      <KeychainBar>
+        <ReconnectBar />
+      </KeychainBar>
       <ScheduledSender />
       <SnoozeWaker />
       <NotificationsBar />
@@ -237,6 +267,7 @@ function MailApp() {
       <OriginalHost />
       <ConfirmHost />
       <AddAccountDialog />
+      <CalendarStepDialog />
       <ComposerHost breakpoint={breakpoint} actions={compose} />
       {/* After the composer, which covers the screen on phones. */}
       <QuestionHost />

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import type { AccountInfo, AuthenticationResult } from "@azure/msal-browser";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { isMailError } from "../../core/errors";
 import { MemoryStorage } from "../../test/memoryStorage";
 import {
@@ -28,7 +28,15 @@ const result = (who: AccountInfo, token = "token-1"): AuthenticationResult =>
 const msalError = (errorCode: string, errorMessage = "", name = "AuthError") =>
   Object.assign(new Error(errorMessage), { name, errorCode, errorMessage });
 
-function setup(client: Partial<MsalClient>, loginHint = "max@contoso.com") {
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+function setup(
+  client: Partial<MsalClient>,
+  loginHint = "max@contoso.com",
+  extra: Partial<ConstructorParameters<typeof MicrosoftAuthSession>[0]> = {},
+) {
   const msal: MsalClient = {
     acquireTokenSilent: vi.fn(() => Promise.reject(new Error("unexpected"))),
     ssoSilent: vi.fn(() => Promise.reject(new Error("unexpected"))),
@@ -41,7 +49,8 @@ function setup(client: Partial<MsalClient>, loginHint = "max@contoso.com") {
   const session = new MicrosoftAuthSession({
     loginHint,
     msal: { peek: () => msal, load: () => Promise.resolve(msal) },
-    accountStore: sessionAccountStore("microsoft:max@contoso.com", storage),
+    accountStore: sessionAccountStore(`microsoft:${loginHint}`, storage),
+    ...extra,
   });
   return { msal, session, storage };
 }
@@ -108,6 +117,61 @@ describe("MicrosoftAuthSession", () => {
     expect(silent).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["post_request_failed", true],
+    ["no_network_connectivity", true],
+    ["monitor_window_timeout", false],
+  ])(
+    "stays signed in when Microsoft can't be reached (%s)",
+    async (code, onLine) => {
+      vi.stubGlobal("navigator", { onLine });
+      const max = account("max@contoso.com");
+      const { session } = setup({
+        getAllAccounts: () => [max],
+        acquireTokenSilent: () => Promise.reject(msalError(code)),
+        acquireTokenPopup: () => Promise.reject(msalError(code)),
+      });
+      for (const attempt of [
+        () => session.getAccessToken(),
+        () => session.tokenFor(["Calendars.ReadWrite"]),
+        () => session.signIn(),
+      ]) {
+        const error = await failure(attempt());
+        expect(isMailError(error, "network") && error.reason).toBe(
+          "unreachable",
+        );
+      }
+      expect(session.status).toBe("signed-in");
+      expect(session.hasScopes(["Calendars.ReadWrite"])).toBe(true);
+    },
+  );
+
+  it("needs the user when a hidden sign-in times out while online", async () => {
+    vi.stubGlobal("navigator", { onLine: true });
+    const { session } = setup({
+      ssoSilent: () => Promise.reject(msalError("monitor_window_timeout")),
+    });
+    const error = await failure(session.getAccessToken());
+    expect(isMailError(error, "auth-required")).toBe(true);
+    expect(session.status).toBe("expired");
+  });
+
+  it("gets a new token for one that was refused", async () => {
+    const max = account("max@contoso.com");
+    const silent = vi.fn((request: { forceRefresh?: boolean }) =>
+      Promise.resolve(result(max, request.forceRefresh ? "new" : "cached")),
+    );
+    const { session } = setup({
+      getAllAccounts: () => [max],
+      acquireTokenSilent: silent,
+    });
+    expect(await session.getAccessToken("cached")).toBe("new");
+    // MSAL already renewed it for someone else: that one will do.
+    silent.mockClear();
+    expect(await session.getAccessToken("older")).toBe("cached");
+    expect(silent).toHaveBeenCalledTimes(1);
+  });
+
   it("reconnects with a popup for the same account", async () => {
     const max = account("max@contoso.com");
     const { session, msal } = setup({
@@ -131,6 +195,33 @@ describe("MicrosoftAuthSession", () => {
     expect(isMailError(error) && error.reason).toBe("wrongAccount");
     expect(msal.clearCache).toHaveBeenCalledWith({ account: other });
     expect(session.status).toBe("expired");
+  });
+
+  it("leaves the sign-in to the account it belongs to, if that one is connected", async () => {
+    const eve = account("Eve@contoso.com");
+    const eves = setup({}, "eve@contoso.com");
+    eves.session.markExpired();
+    const { session, msal } = setup(
+      { acquireTokenPopup: () => Promise.resolve(result(eve)) },
+      "max@contoso.com",
+      {
+        sessionOf: (email) =>
+          email.toLowerCase() === "eve@contoso.com" ? eves.session : undefined,
+      },
+    );
+    const error = await failure(session.signIn());
+    expect(isMailError(error) && error.reason).toBe("wrongAccount");
+    expect(msal.clearCache).not.toHaveBeenCalled();
+    expect(eves.session.status).toBe("signed-in");
+    expect(
+      eves.storage.getItem("a0.microsoft.account.microsoft:eve@contoso.com"),
+    ).toBe("home-Eve@contoso.com");
+
+    // Signed out in action0: forgotten like any other.
+    await eves.session.signOut();
+    await failure(session.signIn());
+    expect(msal.clearCache).toHaveBeenCalledWith({ account: eve });
+    expect(eves.session.status).toBe("signed-out");
   });
 
   it.each([

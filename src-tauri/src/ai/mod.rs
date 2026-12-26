@@ -119,6 +119,11 @@ impl Ai {
         self.vault.get()
     }
 
+    /// The vault itself, for unlocking it.
+    pub(crate) fn lazy_vault(&self) -> &LazyVault<AiSecret> {
+        &self.vault
+    }
+
     /// This install's id at ChatGPT, made on first use.
     fn host_id(&self) -> String {
         if let Some(AiSecret::Host { id }) = self.vault().get(HOST_ENTRY) {

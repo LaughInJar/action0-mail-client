@@ -6,7 +6,7 @@ import {
   GRAPH_SCOPES,
   needsInteraction,
   signInError,
-  type MsalClient as MsalLoaderClient,
+  type MsalClient,
   type MsalLoader,
 } from "./msal";
 
@@ -17,6 +17,10 @@ export interface MicrosoftAuthSessionOptions {
   readonly msal: MsalLoader;
   /** Remembers which MSAL account this is, per tab (sessionStorage). */
   readonly accountStore: MicrosoftAccountStore;
+  /** The session of another connected account, by its address. */
+  readonly sessionOf?: (email: string) => MicrosoftAuthSession | undefined;
+  /** Learns the account's tenant (personal accounts share a known one). */
+  readonly onTenant?: (tenantId: string) => void;
 }
 
 /** Remembers the MSAL `homeAccountId` of an account (no tokens). */
@@ -98,8 +102,8 @@ export class MicrosoftAuthSession implements AuthSession {
     return undefined;
   }
 
-  async getAccessToken(): Promise<string> {
-    return this.#token([...GRAPH_SCOPES]);
+  async getAccessToken(rejected?: string): Promise<string> {
+    return this.#token([...GRAPH_SCOPES], { rejected });
   }
 
   /**
@@ -114,13 +118,15 @@ export class MicrosoftAuthSession implements AuthSession {
    * A token for extra scopes, e.g. calendar access. Without consent it
    * rejects as `unavailable` with `reason` (no Reconnect bar: mail keeps
    * working) and {@link hasScopes} turns false until {@link requestScopes}.
+   * `rejected`: see {@link getAccessToken}.
    */
   async tokenFor(
     scopes: readonly string[],
     reason: MailErrorReason = "calendarAccessNeeded",
+    rejected?: string,
   ): Promise<string> {
     try {
-      const token = await this.#token(scopes, false);
+      const token = await this.#token(scopes, { rejected, expire: false });
       this.#setMissing(scopes, false);
       return token;
     } catch (error) {
@@ -152,18 +158,34 @@ export class MicrosoftAuthSession implements AuthSession {
     this.#setMissing(scopes, false);
   }
 
-  /** A token for `scopes`; MSAL errors that need the user are passed on when `expire` is off. */
-  async #token(scopes: readonly string[], expire = true): Promise<string> {
+  /**
+   * A token for `scopes`, a new one if the provider `rejected` the cached
+   * one. MSAL errors that need the user are passed on when `expire` is off.
+   */
+  async #token(
+    scopes: readonly string[],
+    {
+      rejected,
+      expire = true,
+    }: { readonly rejected?: string | undefined; readonly expire?: boolean },
+  ): Promise<string> {
     if (this.#status !== "signed-in") throw this.#signInAgain();
     const msal = await this.#options.msal.load();
     const account = this.#account(msal.getAllAccounts());
     try {
-      const result = account
-        ? await msal.acquireTokenSilent({ account, scopes: [...scopes] })
-        : await msal.ssoSilent({
-            loginHint: this.#options.loginHint,
-            scopes: [...scopes],
-          });
+      const silent = (forceRefresh: boolean) =>
+        account
+          ? msal.acquireTokenSilent({
+              account,
+              scopes: [...scopes],
+              ...(forceRefresh ? { forceRefresh } : {}),
+            })
+          : msal.ssoSilent({
+              loginHint: this.#options.loginHint,
+              scopes: [...scopes],
+            });
+      let result = await silent(false);
+      if (result.accessToken === rejected) result = await silent(true);
       this.#remember(result);
       return result.accessToken;
     } catch (error) {
@@ -221,16 +243,19 @@ export class MicrosoftAuthSession implements AuthSession {
     this.#remember(result);
   }
 
-  /** Refuses a popup answer for another account than this one. */
+  /**
+   * Refuses a popup answer for another account than this one. If that one is
+   * connected too, the sign-in is its own; else MSAL forgets it.
+   */
   async #checkAccount(
     result: AuthenticationResult,
-    msal?: { clearCache: MsalLoaderClient["clearCache"] },
+    msal: MsalClient,
   ): Promise<void> {
     const signedInAs = result.account.username;
     if (sameAddress(signedInAs, this.#options.loginHint)) return;
-    await (msal ?? this.#options.msal.peek())?.clearCache({
-      account: result.account,
-    });
+    const other = this.#options.sessionOf?.(signedInAs);
+    if (other && other.status !== "signed-out") other.#remember(result);
+    else await msal.clearCache({ account: result.account });
     throw new MailError(
       "auth-required",
       `Signed in as ${signedInAs} instead of ${this.#options.loginHint}.`,
@@ -254,6 +279,7 @@ export class MicrosoftAuthSession implements AuthSession {
 
   #remember(result: AuthenticationResult) {
     this.#options.accountStore.save(result.account.homeAccountId);
+    this.#options.onTenant?.(result.account.tenantId);
     this.#setStatus("signed-in");
   }
 

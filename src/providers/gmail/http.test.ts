@@ -35,6 +35,17 @@ function client(auth = new StaticAuthSession("signed-in", "token-123")) {
   };
 }
 
+/** A session that renews by itself, like MSAL's: `old` is refused, `new` is good. */
+class RenewingSession extends StaticAuthSession {
+  readonly asked: (string | undefined)[] = [];
+  override getAccessToken(rejected?: string): Promise<string> {
+    this.asked.push(rejected);
+    return Promise.resolve(
+      this.asked.some((token) => token === "old") ? "new" : "old",
+    );
+  }
+}
+
 describe("GmailHttp", () => {
   it("sends the bearer token and repeated array parameters", async () => {
     let seen: Request | undefined;
@@ -64,6 +75,30 @@ describe("GmailHttp", () => {
     const error: unknown = await gmail.get("labels").catch((e: unknown) => e);
     expect(isMailError(error, "auth-required")).toBe(true);
     expect(auth.status).toBe("expired");
+  });
+
+  it("renews a refused token once if the session can", async () => {
+    server.use(
+      http.post(url("messages/send"), ({ request }) =>
+        request.headers.get("Authorization") === "Bearer new"
+          ? HttpResponse.json({ id: "m1" })
+          : new HttpResponse(null, { status: 401 }),
+      ),
+    );
+    const auth = new RenewingSession();
+    // Not even a request that's never repeated was carried out.
+    expect(
+      await client(auth).http.post<{ id: string }>(
+        "messages/send",
+        {},
+        undefined,
+        {
+          retry: false,
+        },
+      ),
+    ).toEqual({ id: "m1" });
+    expect(auth.asked).toEqual([undefined, "old"]);
+    expect(auth.status).toBe("signed-in");
   });
 
   it("retries 429 and 5xx, then succeeds", async () => {

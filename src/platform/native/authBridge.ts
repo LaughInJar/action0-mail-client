@@ -64,7 +64,12 @@ export function createAuthBridge(
     connect: (sign) => call("auth_connect", { request: request(sign) }),
     signIn: (key, sign) =>
       call("auth_sign_in", { key, request: request(sign) }),
-    token: (key, scopes) => call("auth_token", { key, scopes }),
+    token: (key, scopes, rejected) =>
+      call("auth_token", {
+        key,
+        scopes,
+        ...(rejected === undefined ? {} : { rejected }),
+      }),
     signOut: (key) => call("auth_sign_out", { key }),
   };
 }

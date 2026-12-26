@@ -2,6 +2,7 @@ import type { AuthSession } from "../../auth/types";
 import { MailError } from "../../core/errors";
 import { createLimiter, type Limiter } from "../../lib/limiter";
 import { sleep as defaultSleep } from "../../lib/sleep";
+import { withToken } from "../withToken";
 import type { GraphErrorBody } from "./types";
 
 /** Base URL of Microsoft Graph (v1.0). */
@@ -41,9 +42,9 @@ export interface GraphHttpOptions {
   readonly auth: AuthSession;
   /**
    * Where tokens come from instead of `auth.getAccessToken()`, e.g. a token
-   * with calendar scopes.
+   * with calendar scopes. Gets the token the provider just rejected, if any.
    */
-  readonly token?: () => Promise<string>;
+  readonly token?: (rejected?: string) => Promise<string>;
   readonly fetch?: typeof fetch;
   /** Requests in flight at the same time (Outlook allows 4 per mailbox). */
   readonly maxConcurrent?: number;
@@ -67,12 +68,15 @@ interface BatchResponseItem {
  * - Limits concurrency, because Outlook throttles per mailbox.
  * - Retries 429, 503 and 504 (honoring `Retry-After`), also per request of
  *   a `$batch`.
- * - Translates failures into {@link MailError}s; on 401 it marks the session
- *   expired.
+ * - Translates failures into {@link MailError}s. A rejected token (401) is
+ *   renewed once where the session can do that; otherwise the session is
+ *   marked expired.
  */
 export class GraphHttp {
   readonly #auth: AuthSession;
-  readonly #token: () => Promise<string>;
+  readonly #token: (rejected?: string) => Promise<string>;
+  /** The token sent last, for renewing it if a `$batch` entry rejects it. */
+  #sent: string | undefined;
   readonly #fetch: typeof fetch;
   readonly #limit: Limiter;
   readonly #maxAttempts: number;
@@ -81,7 +85,8 @@ export class GraphHttp {
 
   constructor(options: GraphHttpOptions) {
     this.#auth = options.auth;
-    this.#token = options.token ?? (() => options.auth.getAccessToken());
+    this.#token =
+      options.token ?? ((rejected) => options.auth.getAccessToken(rejected));
     this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
     this.#limit = createLimiter(options.maxConcurrent ?? 4);
     this.#maxAttempts = options.maxAttempts ?? 3;
@@ -288,6 +293,7 @@ export class GraphHttp {
   ): Promise<BatchResult<T>[]> {
     const results = new Map<number, BatchResult<T>>();
     let pending = requests.map((request, index) => ({ request, index }));
+    let renewed = false;
     for (let attempt = 1; pending.length > 0; attempt++) {
       const answer = await this.#limit(() =>
         this.#json<{ responses?: BatchResponseItem[] }>(
@@ -317,6 +323,7 @@ export class GraphHttp {
       );
       const retry: typeof pending = [];
       let wait = 0;
+      let renew = false;
       for (const entry of pending) {
         const item = byId.get(String(entry.index));
         const status = item?.status ?? 500;
@@ -334,6 +341,11 @@ export class GraphHttp {
           );
           continue;
         }
+        if (status === 401 && !renewed) {
+          retry.push(entry);
+          renew = true;
+          continue;
+        }
         if (status === 401) this.#auth.markExpired();
         results.set(entry.index, {
           ok: false,
@@ -341,6 +353,10 @@ export class GraphHttp {
         });
       }
       pending = retry;
+      if (renew) {
+        renewed = true;
+        await this.#token(this.#sent);
+      }
       if (pending.length > 0) await this.#sleep(wait, signal);
     }
     return requests.map(
@@ -388,22 +404,25 @@ export class GraphHttp {
   ): Promise<Response> {
     const maxAttempts = retry ? this.#maxAttempts : 1;
     for (let attempt = 1; ; attempt++) {
-      const token = await this.#token();
       let response: Response;
       try {
-        response = await this.#fetch(url, {
-          method,
-          headers: {
-            Authorization: `Bearer ${token}`,
-            Prefer: prefer ? `${IMMUTABLE_IDS}, ${prefer}` : IMMUTABLE_IDS,
-            ...(payload === undefined ? {} : { "Content-Type": contentType }),
-            ...headers,
-          },
-          ...(payload === undefined ? {} : { body: payload }),
-          ...(signal ? { signal } : {}),
+        response = await withToken(this.#token, (token) => {
+          this.#sent = token;
+          return this.#fetch(url, {
+            method,
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Prefer: prefer ? `${IMMUTABLE_IDS}, ${prefer}` : IMMUTABLE_IDS,
+              ...(payload === undefined ? {} : { "Content-Type": contentType }),
+              ...headers,
+            },
+            ...(payload === undefined ? {} : { body: payload }),
+            ...(signal ? { signal } : {}),
+          });
         });
       } catch (cause) {
-        if (signal?.aborted) throw cause;
+        // Without a token there's nothing to repeat.
+        if (signal?.aborted || cause instanceof MailError) throw cause;
         if (attempt < maxAttempts) {
           await this.#sleep(this.#backoff(attempt), signal);
           continue;

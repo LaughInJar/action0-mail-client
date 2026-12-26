@@ -10,14 +10,25 @@ export interface OwnAddress {
   readonly name?: string;
 }
 
+const SIGNATURES_PREFIX = "a0.settings.signatures.";
+const SENDERS_PREFIX = "a0.settings.senders.";
+
 /** localStorage key of an account's signatures. */
 export function signaturesKey(accountId: string): string {
-  return `a0.settings.signatures.${accountId}`;
+  return `${SIGNATURES_PREFIX}${accountId}`;
 }
 
 /** localStorage key of an account's From addresses and catch-all domains. */
 export function sendersKey(accountId: string): string {
-  return `a0.settings.senders.${accountId}`;
+  return `${SENDERS_PREFIX}${accountId}`;
+}
+
+/** The account whose addresses or signatures are kept under a key, if it's one of those. */
+export function accountOfSenderKey(key: string): string | undefined {
+  const prefix = [SIGNATURES_PREFIX, SENDERS_PREFIX].find((p) =>
+    key.startsWith(p),
+  );
+  return prefix && key.slice(prefix.length);
 }
 
 /** What's kept under {@link sendersKey}. */

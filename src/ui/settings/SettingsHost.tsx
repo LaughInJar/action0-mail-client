@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
 import { useRouter, useSettingsOpen } from "../../state/context";
+import { PartBoundary } from "../common/PartBoundary";
 
 // Settings (and its signature editor) load when first opened.
 const SettingsDialog = lazy(() =>
@@ -14,8 +15,10 @@ export function SettingsHost() {
   const router = useRouter();
   if (!open) return null;
   return (
-    <Suspense fallback={null}>
-      <SettingsDialog onClose={router.closeSettings} />
-    </Suspense>
+    <PartBoundary place="card" onClose={router.closeSettings}>
+      <Suspense fallback={null}>
+        <SettingsDialog onClose={router.closeSettings} />
+      </Suspense>
+    </PartBoundary>
   );
 }

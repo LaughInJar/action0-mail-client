@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { usePlatform } from "../../platform/context";
 import type {
   AppUpdate,
   DefaultMailAppResult,
@@ -27,6 +28,7 @@ export function DesktopSettings({
   const t = useT();
   const d = t.desktop;
   const leave = useLeave();
+  const { vault } = usePlatform();
   const closeToTray = useUi((state) => state.settings.closeToTray);
   const update = useUi((state) => state.updateSettings);
   const [autostart, setAutostart] = useState<boolean>();
@@ -63,7 +65,7 @@ export function DesktopSettings({
           role="note"
           className="mx-2 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
         >
-          {d.noKeychain}
+          {vault?.state.locked ? t.layout.keychain.locked : d.noKeychain}
         </p>
       )}
       <ChoiceGroup
@@ -155,13 +157,21 @@ export function DesktopSettings({
                 return;
               }
               setUpdates({ kind: "checking" });
-              void desktop.checkForUpdate().then((found) => {
-                setUpdates(
-                  found
-                    ? { kind: "found", update: found }
-                    : { kind: "current" },
-                );
-              });
+              desktop.checkForUpdate().then(
+                (found) => {
+                  setUpdates(
+                    found
+                      ? { kind: "found", update: found }
+                      : { kind: "current" },
+                  );
+                },
+                (error: unknown) => {
+                  setUpdates({
+                    kind: "failed",
+                    message: d.checkFailed(errorMessage(error, t)),
+                  });
+                },
+              );
             }}
           >
             {updates.kind === "found"

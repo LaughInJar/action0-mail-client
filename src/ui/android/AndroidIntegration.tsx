@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
-import { asAccountId, asMessageId } from "../../core/ids";
+import { useQueryClient } from "@tanstack/react-query";
+import { asAccountId, asMessageId, type AccountId } from "../../core/ids";
 import { useFetchMailboxes } from "../../data/hooks";
+import { unreadInbox, useMailSyncService } from "../../data/sync";
 import { useT } from "../../i18n/context";
 import { usePlatform } from "../../platform/context";
 import type { AvailableRelease, MobileControls } from "../../platform/types";
 import { useRouter, useUi, useUiStore } from "../../state/context";
 import { deviceIdOf } from "../../state/device";
 import { useScheduledMail, useSnoozedMail } from "../../data/scheduled";
+import { useLater } from "../common/useLater";
 import type { ComposeActions } from "../composer/useComposeActions";
 import { hexColor, shareMailto } from "./helpers";
 
@@ -55,6 +58,34 @@ export function AndroidIntegration({ compose }: { compose: ComposeActions }) {
       })
       .catch(() => undefined);
   }, [mobile, notifications, t, store, focused]);
+
+  // What the app shows needs no notification from the background check: it
+  // hears of it after every check of the app's own, and when the app is left.
+  const queryClient = useQueryClient();
+  const sync = useMailSyncService();
+  useEffect(() => {
+    if (!mobile) return;
+    const checked = new Set<AccountId>();
+    const tell = (accountId: AccountId, arrived: readonly string[] = []) => {
+      const known = [...unreadInbox(queryClient, accountId), ...arrived];
+      void mobile.synced(accountId, [...new Set(known)]).catch(() => undefined);
+    };
+    const stop = sync.onChecked((accountId, arrivals) => {
+      checked.add(accountId);
+      tell(
+        accountId,
+        arrivals?.messages.map((message) => message.id),
+      );
+    });
+    const onVisibility = () => {
+      if (document.hidden) for (const accountId of checked) tell(accountId);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [mobile, sync, queryClient]);
 
   // Scheduled mail in Drafts goes out, and snoozed mail comes back, from a
   // background job when it's due.
@@ -144,7 +175,7 @@ export function AndroidIntegration({ compose }: { compose: ComposeActions }) {
 /** Says when a newer release is out: looked for at start and once a day. */
 function ReleaseBar({ mobile }: { mobile: MobileControls }) {
   const [release, setRelease] = useState<AvailableRelease | null>(null);
-  const [hidden, setHidden] = useState(false);
+  const { hidden, later } = useLater(release?.version);
   const { openExternal } = usePlatform();
   const t = useT();
   const a = t.android;
@@ -152,9 +183,13 @@ function ReleaseBar({ mobile }: { mobile: MobileControls }) {
   useEffect(() => {
     let stopped = false;
     const look = () => {
-      void mobile.checkForUpdate().then((found) => {
-        if (!stopped && found) setRelease(found);
-      });
+      mobile.checkForUpdate().then(
+        (found) => {
+          if (!stopped && found) setRelease(found);
+        },
+        // Offline, most likely: tomorrow again. (Settings says why.)
+        () => undefined,
+      );
     };
     look();
     const timer = setInterval(look, RELEASE_CHECK_MS);
@@ -184,9 +219,7 @@ function ReleaseBar({ mobile }: { mobile: MobileControls }) {
       </button>
       <button
         type="button"
-        onClick={() => {
-          setHidden(true);
-        }}
+        onClick={later}
         className="rounded-md px-3 py-1 hover:bg-blue-100 dark:hover:bg-blue-900 pointer-coarse:min-h-11"
       >
         {a.later}

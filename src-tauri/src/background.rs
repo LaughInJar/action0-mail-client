@@ -102,6 +102,25 @@ struct Seen {
     settled: Vec<String>,
 }
 
+impl Seen {
+    /// Notes messages that need no notification any more.
+    fn add_notified(&mut self, ids: impl IntoIterator<Item = String>) {
+        for id in ids {
+            if !self.notified.contains(&id) {
+                self.notified.push(id);
+            }
+        }
+        let excess = self.notified.len().saturating_sub(MAX_NOTIFIED);
+        self.notified.drain(..excess);
+    }
+
+    /// Takes over what the app noted in `other` while a check ran.
+    fn merge(&mut self, other: Seen) {
+        self.checked = self.checked.max(other.checked);
+        self.add_notified(other.notified);
+    }
+}
+
 fn load(dir: &Path) -> State {
     std::fs::read(dir.join(FILE))
         .ok()
@@ -172,6 +191,21 @@ fn next_send_of(sends: &[u64], now: u64) -> Option<u64> {
             }
         })
         .min()
+}
+
+/// The app looked at an account's mail itself: `known` are the ids of
+/// unread Inbox mail it has (the user sees it there), so the next check
+/// only notifies what comes after that.
+pub fn synced(dir: &Path, key: &str, known: Vec<String>, now: u64) -> Result<(), String> {
+    if !load(dir).enabled {
+        return Ok(());
+    }
+    update(dir, |state| {
+        let seen = state.accounts.entry(key.to_string()).or_default();
+        seen.checked = seen.checked.max(now);
+        seen.add_notified(known);
+    })
+    .map(|_| ())
 }
 
 /// A notification to show; tapping it opens `url`.
@@ -336,7 +370,12 @@ pub async fn check(
     let done =
         |at: u64| now >= at + scheduled::OTHERS_WAIT_MS && (complete || now >= at + GIVE_UP_MS);
     let _ = update(dir, |kept| {
-        kept.accounts = state.accounts;
+        let meanwhile = std::mem::replace(&mut kept.accounts, state.accounts);
+        for (key, seen) in meanwhile {
+            if let Some(account) = kept.accounts.get_mut(&key) {
+                account.merge(seen);
+            }
+        }
         kept.sends.retain(|at| !done(*at));
     });
     notices
@@ -412,10 +451,7 @@ fn notify(
     fresh: Vec<NewMail>,
     texts: &Texts,
 ) -> Vec<Notice> {
-    seen.notified
-        .extend(fresh.iter().map(|mail| mail.id.clone()));
-    let excess = seen.notified.len().saturating_sub(MAX_NOTIFIED);
-    seen.notified.drain(..excess);
+    seen.add_notified(fresh.iter().map(|mail| mail.id.clone()));
     notices_for(key, email, &fresh, texts)
 }
 
@@ -585,12 +621,13 @@ async fn get_json<T: serde::de::DeserializeOwned>(
     url: &str,
     token: &str,
 ) -> Result<T, String> {
-    let response = http
-        .get(url)
-        .bearer_auth(token)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    send_json(http.get(url).bearer_auth(token)).await
+}
+
+async fn send_json<T: serde::de::DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+) -> Result<T, String> {
+    let response = request.send().await.map_err(|e| e.to_string())?;
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status().as_u16()));
     }
@@ -742,7 +779,12 @@ async fn graph_new(
         .append_pair("$orderby", "receivedDateTime desc")
         .append_pair("$top", &MAX_PER_CHECK.to_string())
         .append_pair("$select", "id,subject,from,receivedDateTime");
-    let list: List = get_json(http, url.as_str(), token).await?;
+    // The ids the app uses (they stay when a message moves).
+    let request = http
+        .get(url)
+        .bearer_auth(token)
+        .header("Prefer", "IdType=\"ImmutableId\"");
+    let list: List = send_json(request).await?;
     Ok(list
         .value
         .into_iter()
@@ -901,7 +943,7 @@ mod jni_entry {
 mod tests {
     use super::*;
     use crate::oauth::providers::Client;
-    use wiremock::matchers::{method, path, query_param, query_param_contains};
+    use wiremock::matchers::{header, method, path, query_param, query_param_contains};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const NOW: u64 = 1_792_000_000_000;
@@ -1122,6 +1164,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn leaves_out_mail_the_app_already_showed() {
+        let dir = temp_dir("shown");
+        let (accounts, tokens) = gmail_account();
+        let key = "gmail:me@example.com";
+        // Notes nothing while notifications are off.
+        synced(&dir, key, vec!["m1".into()], NOW).unwrap();
+        assert!(load(&dir).accounts.is_empty());
+        configure(&dir, true, texts(), "phone".into(), Vec::new()).unwrap();
+
+        // The app was open for an hour; "seen" came in just before it closed.
+        let closed = NOW + 60 * MINUTE;
+        synced(&dir, key, vec!["seen".into()], NOW).unwrap();
+        synced(&dir, key, vec!["seen".into()], closed).unwrap();
+        assert_eq!(load(&dir).accounts[key].notified, vec!["seen"]);
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/gmail/messages"))
+            .and(query_param(
+                "q",
+                format!("in:inbox is:unread after:{}", (closed - MARGIN_MS) / 1000),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({ "messages": [{ "id": "new" }, { "id": "seen" }] }),
+            ))
+            .mount(&server)
+            .await;
+        for id in ["seen", "new"] {
+            gmail_message(&server, id, "bob@example.org", "Hi", closed - MINUTE).await;
+        }
+        let later = closed + 15 * MINUTE;
+        let notices = check(
+            &http(),
+            &dir,
+            &accounts,
+            None,
+            &tokens,
+            later,
+            &apis(&server),
+        )
+        .await;
+        let tags: Vec<_> = notices.into_iter().map(|notice| notice.tag).collect();
+        assert_eq!(tags, vec!["gmail:me@example.com/new"]);
+    }
+
+    #[tokio::test]
     async fn groups_many_messages_and_reads_graph() {
         let dir = temp_dir("graph");
         configure(&dir, true, texts(), "phone".into(), Vec::new()).unwrap();
@@ -1146,6 +1234,7 @@ mod tests {
             .collect();
         Mock::given(method("GET"))
             .and(path("/graph/mailFolders/inbox/messages"))
+            .and(header("Prefer", "IdType=\"ImmutableId\""))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": messages })),
             )
@@ -1535,6 +1624,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/gmail/drafts"))
             .respond_with(move |_: &wiremock::Request| {
+                synced(&app, "gmail:me@example.com", vec!["seen".into()], later).unwrap();
                 configure(&app, false, texts(), "phone".into(), Vec::new()).unwrap();
                 set_sends(&app, vec![NOW, later + MINUTE], later).unwrap();
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({}))
@@ -1551,6 +1641,10 @@ mod tests {
         assert!(!state.enabled);
         assert_eq!(state.sends, vec![later + MINUTE]);
         assert_eq!(state.accounts["gmail:me@example.com"].checked, later);
+        assert_eq!(
+            state.accounts["gmail:me@example.com"].notified,
+            vec!["seen"]
+        );
     }
 
     #[tokio::test]

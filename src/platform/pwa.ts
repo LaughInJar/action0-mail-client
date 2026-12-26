@@ -146,6 +146,11 @@ export function startPwa({ register, window: win = window }: PwaOptions): Pwa {
     updateReady: () => waiting !== undefined,
     reload: () => {
       if (!waiting) return;
+      // Another tab already switched to it: only this page is still old.
+      if (waiting.state !== "installed") {
+        win.location.reload();
+        return;
+      }
       reloading = true;
       const message: WorkerMessage = { type: "skip-waiting" };
       waiting.postMessage(message);
@@ -181,14 +186,19 @@ export function startPwa({ register, window: win = window }: PwaOptions): Pwa {
   };
 }
 
-/** A notification click relayed by the worker: its tag, if it's one. */
-export function clickedTag(data: unknown): string | undefined {
+/**
+ * A notification click relayed by the worker, if it's one: the notice's tag
+ * and the route in its address (`#/…`), if it has one.
+ */
+export function clickedNotice(
+  data: unknown,
+): { readonly tag: string; readonly route?: string } | undefined {
   if (typeof data !== "object" || data === null) return undefined;
-  const message = data as Partial<
+  const { type, tag, url } = data as Partial<
     Extract<WorkerMessage, { type: "notification-click" }>
   >;
-  return message.type === "notification-click" &&
-    typeof message.tag === "string"
-    ? message.tag
-    : undefined;
+  if (type !== "notification-click" || typeof tag !== "string")
+    return undefined;
+  const route = typeof url === "string" ? /#\/.*$/.exec(url)?.[0] : undefined;
+  return route === undefined ? { tag } : { tag, route };
 }

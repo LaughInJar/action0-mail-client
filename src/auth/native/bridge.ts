@@ -67,10 +67,14 @@ export interface NativeAuthBridge {
     key: string,
     request: NativeSignInRequest,
   ) => Promise<NativeAccount>;
-  /** An access token covering `scopes` (every granted one if empty). */
+  /**
+   * An access token covering `scopes` (every granted one if empty); a new
+   * one if the provider `rejected` the current one.
+   */
   readonly token: (
     key: string,
     scopes: readonly string[],
+    rejected?: string,
   ) => Promise<{ readonly accessToken: string; readonly expiresAt: number }>;
   /** Revokes and forgets the account. */
   readonly signOut: (key: string) => Promise<void>;

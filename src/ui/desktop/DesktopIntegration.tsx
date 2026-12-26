@@ -9,6 +9,7 @@ import { hasUnsentMail } from "../../state/uiStore";
 import { useT } from "../../i18n/context";
 import { browserLanguages } from "../../i18n/locale";
 import { errorMessage } from "../common/errorMessage";
+import { useLater } from "../common/useLater";
 import type { ComposeActions } from "../composer/useComposeActions";
 import { applySpelling } from "../settings/spelling";
 import { useLeave } from "./useLeave";
@@ -112,9 +113,8 @@ export function DesktopIntegration({ compose }: { compose: ComposeActions }) {
 /** Offers a newer version: found at start and once a day; installs on a click. */
 function UpdateBar({ desktop }: { desktop: DesktopControls }) {
   const [update, setUpdate] = useState<AppUpdate | null>(null);
-  const [state, setState] = useState<"offer" | "installing" | "hidden">(
-    "offer",
-  );
+  const [installing, setInstalling] = useState(false);
+  const { hidden, later } = useLater(update?.version);
   const [failure, setFailure] = useState<string>();
   const leave = useLeave();
   const t = useT();
@@ -123,9 +123,13 @@ function UpdateBar({ desktop }: { desktop: DesktopControls }) {
   useEffect(() => {
     let stopped = false;
     const look = () => {
-      void desktop.checkForUpdate().then((found) => {
-        if (!stopped && found) setUpdate(found);
-      });
+      desktop.checkForUpdate().then(
+        (found) => {
+          if (!stopped && found) setUpdate(found);
+        },
+        // Offline, most likely: tomorrow again. (Settings says why.)
+        () => undefined,
+      );
     };
     look();
     const timer = setInterval(look, UPDATE_CHECK_MS);
@@ -135,7 +139,7 @@ function UpdateBar({ desktop }: { desktop: DesktopControls }) {
     };
   }, [desktop]);
 
-  if (!update || state === "hidden") return null;
+  if (!update || hidden) return null;
   return (
     <div
       role="status"
@@ -146,31 +150,29 @@ function UpdateBar({ desktop }: { desktop: DesktopControls }) {
       </span>
       <button
         type="button"
-        disabled={state === "installing"}
+        disabled={installing}
         onClick={() => {
-          setState("installing");
+          setInstalling(true);
           setFailure(undefined);
           update
             .install(() => leave("update"))
             .then(
               (installed) => {
-                if (!installed) setState("offer");
+                if (!installed) setInstalling(false);
               },
               (error: unknown) => {
-                setState("offer");
+                setInstalling(false);
                 setFailure(d.updateFailed(errorMessage(error, t)));
               },
             );
         }}
         className="rounded-md bg-blue-600 px-3 py-1 font-medium text-white hover:bg-blue-700 disabled:opacity-60 pointer-coarse:min-h-11"
       >
-        {state === "installing" ? d.installing : d.installUpdate}
+        {installing ? d.installing : d.installUpdate}
       </button>
       <button
         type="button"
-        onClick={() => {
-          setState("hidden");
-        }}
+        onClick={later}
         className="rounded-md px-3 py-1 hover:bg-blue-100 dark:hover:bg-blue-900 pointer-coarse:min-h-11"
       >
         {d.later}

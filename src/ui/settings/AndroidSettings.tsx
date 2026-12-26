@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useT } from "../../i18n/context";
 import { usePlatform } from "../../platform/context";
 import type { AvailableRelease, MobileControls } from "../../platform/types";
+import { errorMessage } from "../common/errorMessage";
 import { SettingsSection } from "./controls";
 
 const BUTTON =
@@ -21,6 +22,7 @@ export function AndroidSettings({
   const [state, setState] = useState<
     | { kind: "idle" | "checking" | "current" }
     | { kind: "found"; release: AvailableRelease }
+    | { kind: "failed"; message: string }
   >({ kind: "idle" });
 
   return (
@@ -38,11 +40,19 @@ export function AndroidSettings({
                 return;
               }
               setState({ kind: "checking" });
-              void mobile.checkForUpdate().then((release) => {
-                setState(
-                  release ? { kind: "found", release } : { kind: "current" },
-                );
-              });
+              mobile.checkForUpdate().then(
+                (release) => {
+                  setState(
+                    release ? { kind: "found", release } : { kind: "current" },
+                  );
+                },
+                (error: unknown) => {
+                  setState({
+                    kind: "failed",
+                    message: a.checkFailed(errorMessage(error, t)),
+                  });
+                },
+              );
             }}
           >
             {state.kind === "found"
@@ -58,6 +68,7 @@ export function AndroidSettings({
             {state.kind === "current" && a.upToDate}
             {state.kind === "found" &&
               a.releaseAvailable(state.release.version)}
+            {state.kind === "failed" && state.message}
           </span>
         </div>
       </div>

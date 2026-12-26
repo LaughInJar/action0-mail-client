@@ -23,15 +23,17 @@ function sendingDone(store: UiStore): Promise<void> {
 }
 
 /**
- * Makes sure that no mail is lost when the desktop app quits or restarts
- * for an update: unsaved text is saved as a draft without asking, and a
+ * Makes sure that no mail is lost when the desktop app quits, restarts
+ * for an update or reloads its interface: unsaved text is saved as a draft without asking, and a
  * scheduled mail the server gave back to be edited goes back onto its
  * queue; for mail that didn't go out yet, the user chooses between sending
  * it now and keeping it as a draft. Resolves with whether the app may leave: not if
  * the user cancels, or if saving or sending fails (the queue bar and the
  * composer say why).
  */
-export function useLeave(): (why: "quit" | "update") => Promise<boolean> {
+export function useLeave(): (
+  why: "quit" | "update" | "reload",
+) => Promise<boolean> {
   const store = useUiStore();
   const sync = useDraftSync();
   const ask = useAsk();

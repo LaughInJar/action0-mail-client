@@ -11,13 +11,20 @@ let loading: Promise<void> | undefined;
  * The functions here need it; until then they only know IANA zones.
  */
 export function loadZones(): Promise<void> {
-  loading ??= import("./windowsZones").then((module) => {
-    WINDOWS_ZONES = module.WINDOWS_ZONES;
-    windowsByIana = new Map();
-    for (const [windows, ianas] of Object.entries(WINDOWS_ZONES))
-      for (const iana of ianas.split(" "))
-        if (!windowsByIana.has(iana)) windowsByIana.set(iana, windows);
-  });
+  loading ??= import("./windowsZones").then(
+    (module) => {
+      WINDOWS_ZONES = module.WINDOWS_ZONES;
+      windowsByIana = new Map();
+      for (const [windows, ianas] of Object.entries(WINDOWS_ZONES))
+        for (const iana of ianas.split(" "))
+          if (!windowsByIana.has(iana)) windowsByIana.set(iana, windows);
+    },
+    (error: unknown) => {
+      // Offline, most likely: the next use tries again.
+      loading = undefined;
+      throw error;
+    },
+  );
   return loading;
 }
 

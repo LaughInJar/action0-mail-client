@@ -36,7 +36,7 @@ export function fakeAndroidPlatform({
     followLink: vi.fn(() => true),
     print: vi.fn(() => Promise.resolve()),
     saveFile: vi.fn(() => Promise.resolve()),
-    openFileLater: vi.fn(() => vi.fn()),
+    openFileLater: vi.fn(() => vi.fn(() => Promise.resolve())),
     notifications: {
       supported: () => true,
       allowed: () => notificationsAllowed,
@@ -61,6 +61,9 @@ export function fakeAndroidPlatform({
       setTheme: vi.fn(),
       configureBackground: vi.fn(() => Promise.resolve()),
       scheduleSends: vi.fn(() => Promise.resolve()),
+      synced: vi.fn<
+        (accountId: string, known: readonly string[]) => Promise<void>
+      >(() => Promise.resolve()),
     },
   } satisfies Platform;
   return {

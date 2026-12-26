@@ -19,6 +19,7 @@ import type { NativeSignIn } from "../auth/native/bridge";
 import type { Platform } from "../platform/types";
 import { webPlatform } from "../platform/web";
 import type { AppConfig } from "./config";
+import { watchOtherTabs } from "./otherTabs";
 import {
   createGoogleAndroidSetup,
   createGoogleDesktopSetup,
@@ -63,6 +64,8 @@ export interface AppServices {
   readonly calendarServers?: CalendarServerSources;
   /** Reading and writing vCard files (contacts import and export). */
   readonly contactCards: ContactCards;
+  /** Takes over what other tabs change; returns a function that stops it. */
+  readonly watchOtherTabs: () => () => void;
 }
 
 /** What the native apps add to the composition: native sign-in and networking. */
@@ -131,6 +134,7 @@ export function createAppServices(options: AppServicesOptions): AppServices {
   registry.restore();
   const uiStore = createUiStore(options.localStorage);
   options.caldav?.bind({ registry, queryClient, uiStore });
+  const setups = options.createSetups?.(registry) ?? [];
   return {
     registry,
     queryClient,
@@ -141,7 +145,16 @@ export function createAppServices(options: AppServicesOptions): AppServices {
     uiStore,
     router: createHashRouter(options.window ?? window),
     commands: new CommandRegistry(),
-    setups: options.createSetups?.(registry) ?? [],
+    setups,
+    watchOtherTabs: () =>
+      watchOtherTabs({
+        window: options.window ?? window,
+        storage: options.localStorage,
+        registry,
+        uiStore,
+        queryClient,
+        setups,
+      }),
     icsFactory:
       options.icsFactory ??
       ((subscription) => new IcsCalendarProvider(subscription)),

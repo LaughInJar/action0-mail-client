@@ -12,12 +12,30 @@ export function cacheName(version: string): string {
   return `${CACHE_PREFIX}${version}`;
 }
 
+/**
+ * The caches a new version removes when it takes over: all but its own
+ * (`current`) and the one before. Pages opened with the version before may
+ * still load parts of it. `names` are all caches, oldest first.
+ */
+export function outdatedCaches(
+  names: readonly string[],
+  current: string,
+): string[] {
+  return names
+    .filter((name) => name.startsWith(CACHE_PREFIX) && name !== current)
+    .slice(0, -1);
+}
+
+/** Where the build puts the app's scripts and styles, named by their contents. */
+const ASSETS_PATH = "/assets/";
+
 /** Where Android's "Share → action0" posts to (the manifest's `share_target`). */
 export const SHARE_PATH = "/share-target";
 
 /**
  * What the worker does with a request:
- * - `cached`: one of the app's own files, from the cache (the network if missing);
+ * - `cached`: one of the app's own files, also of the version before, from
+ *   the cache (the network if missing);
  * - `page`: the app's page, from the network, the cached copy when offline;
  * - `share`: content shared to the app;
  * - `network`: anything else, untouched (APIs, sign-in, other sites).
@@ -44,7 +62,9 @@ export function handlingOf(
     return "page";
   // A navigation elsewhere (redirect.html) always goes to the network.
   if (request.mode === "navigate") return "network";
-  return files.has(url.pathname) ? "cached" : "network";
+  return files.has(url.pathname) || url.pathname.startsWith(ASSETS_PATH)
+    ? "cached"
+    : "network";
 }
 
 /** Content another app shared (the share target's form). */
@@ -81,8 +101,12 @@ export type WorkerMessage =
   | { readonly type: "skip-waiting" }
   /** Page → worker: the shared content with this id (answered on the port, once). */
   | { readonly type: "share"; readonly id: string }
-  /** Worker → page: a notification was clicked. */
-  | { readonly type: "notification-click"; readonly tag: string };
+  /** Worker → page: a notification was clicked; `url` is where it leads. */
+  | {
+      readonly type: "notification-click";
+      readonly tag: string;
+      readonly url: string;
+    };
 
 /** True if `data` is a {@link WorkerMessage} of this type. */
 export function isMessage<T extends WorkerMessage["type"]>(

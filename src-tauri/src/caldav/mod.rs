@@ -272,6 +272,11 @@ impl Caldav {
         self.vault.get()
     }
 
+    /// The vault itself, for unlocking it.
+    pub(crate) fn lazy_vault(&self) -> &LazyVault<CalendarServer> {
+        &self.vault
+    }
+
     /// A kept server, or `notFound`.
     pub fn server(&self, key: &str) -> Result<CalendarServer, MailServerError> {
         self.vault().get(key).ok_or_else(|| {

@@ -22,9 +22,11 @@ export interface AuthSession {
 
   /**
    * Returns a valid access token. Never opens UI: if user interaction is
-   * needed, it rejects with `MailError("auth-required")`.
+   * needed, it rejects with `MailError("auth-required")`. `rejected` is a
+   * token the provider just refused: sessions that renew silently return a
+   * new one instead.
    */
-  getAccessToken(): Promise<string>;
+  getAccessToken(rejected?: string): Promise<string>;
 
   /**
    * What signing in again takes: the browser (OAuth, the default), or a

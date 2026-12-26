@@ -9,6 +9,26 @@ const en = {
     `Reconnect ${email} to keep reading mail.`,
   reconnectSoon: (email: string) => `The session for ${email} expires soon.`,
   reconnect: "Reconnect",
+  // A part of the app (or all of it) that failed or couldn't be loaded.
+  failed: {
+    part: "This part of action0 couldn’t be shown. Reloading usually helps.",
+    app: "Something went wrong in action0. Reloading usually helps.",
+    reason: (why: string) => `Reason: ${why}`,
+    reload: "Reload",
+    startOver: "Start from the beginning",
+    toMail: "Back to the mail",
+  },
+  // The native apps can't read the sign-ins they kept.
+  keychain: {
+    locked:
+      "The system’s keychain is locked, so action0 can’t read your saved sign-ins.",
+    waiting:
+      "The system’s keychain doesn’t answer, so action0 can’t read your saved sign-ins.",
+    retry: "Try again",
+    skip: "Continue without",
+    ready: "Your saved sign-ins are back. Reload action0 to use them.",
+    reload: "Reload",
+  },
   theme: "Theme",
   themeSystem: "System",
   themeSystemHint: "System theme (follows your device)",
@@ -40,6 +60,25 @@ const de: typeof en = {
     `Verbinde ${email} neu, um weiter E-Mails zu lesen.`,
   reconnectSoon: (email) => `Die Sitzung für ${email} läuft bald ab.`,
   reconnect: "Neu verbinden",
+  failed: {
+    part: "Dieser Teil von action0 konnte nicht angezeigt werden. Neu laden hilft meistens.",
+    app: "In action0 ist etwas schiefgegangen. Neu laden hilft meistens.",
+    reason: (why) => `Grund: ${why}`,
+    reload: "Neu laden",
+    startOver: "Von vorne beginnen",
+    toMail: "Zurück zur Mail",
+  },
+  keychain: {
+    locked:
+      "Der Schlüsselbund des Systems ist gesperrt, deshalb kann action0 deine gespeicherten Anmeldungen nicht lesen.",
+    waiting:
+      "Der Schlüsselbund des Systems antwortet nicht, deshalb kann action0 deine gespeicherten Anmeldungen nicht lesen.",
+    retry: "Nochmal versuchen",
+    skip: "Ohne weitermachen",
+    ready:
+      "Deine gespeicherten Anmeldungen sind wieder da. Lade action0 neu, um sie zu verwenden.",
+    reload: "Neu laden",
+  },
   theme: "Design",
   themeSystem: "System",
   themeSystemHint: "Systemdesign (wie dein Gerät)",

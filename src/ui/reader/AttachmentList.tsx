@@ -72,10 +72,14 @@ export function AttachmentList({
     const show = platform.openFileLater();
     load(attachment).then(
       (blob) => {
-        show({ blob, name: attachment.filename, type: "application/pdf" });
+        show({
+          blob,
+          name: attachment.filename,
+          type: "application/pdf",
+        }).catch(failed(attachment));
       },
       (error: unknown) => {
-        show(null);
+        void show(null);
         failed(attachment)(error);
       },
     );

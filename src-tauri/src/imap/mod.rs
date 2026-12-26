@@ -204,6 +204,11 @@ impl Imap {
         self.vault.get()
     }
 
+    /// The vault itself, for unlocking it.
+    pub(crate) fn lazy_vault(&self) -> &LazyVault<ImapAccount> {
+        &self.vault
+    }
+
     /// A kept account, or `notFound`.
     pub fn account(&self, key: &str) -> Result<ImapAccount, MailServerError> {
         self.vault()
