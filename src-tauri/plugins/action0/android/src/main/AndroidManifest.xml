@@ -14,4 +14,49 @@
             <data android:scheme="https" />
         </intent>
     </queries>
+
+    <application>
+        <!-- The home screen widgets. The system may tell them things without
+             their being exported. -->
+        <receiver
+            android:name=".InboxWidget"
+            android:exported="false"
+            android:label="@string/action0_widget_inbox">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/action0_widget_inbox" />
+        </receiver>
+        <receiver
+            android:name=".AgendaWidget"
+            android:exported="false"
+            android:label="@string/action0_widget_agenda">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <!-- Times and days look different then. -->
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.LOCALE_CHANGED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/action0_widget_agenda" />
+        </receiver>
+        <service
+            android:name=".WidgetRows"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
+        <!-- Opened by the launcher; it only sets what a widget of action0's shows. -->
+        <activity
+            android:name=".InboxWidgetSettings"
+            android:exported="true"
+            android:label="@string/action0_widget_settings"
+            android:theme="@style/Action0WidgetSettings">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+    </application>
 </manifest>

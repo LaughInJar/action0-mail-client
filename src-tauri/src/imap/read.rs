@@ -392,6 +392,72 @@ pub async fn new_unread<S: Transport>(
     Ok((found, InboxMark { validity, last }))
 }
 
+/// A message of the Inbox, as much as the Android widget shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Newest {
+    /// Its id, as the app knows it.
+    pub id: String,
+    /// The sender's name, else address.
+    pub from: String,
+    pub subject: String,
+    pub snippet: String,
+    /// INTERNALDATE, ms since 1970.
+    pub received: i64,
+    pub unread: bool,
+}
+
+/// The newest `max` messages of the Inbox, newest first, and how many of
+/// all are unread; `unread`: the newest `max` unread ones too.
+pub async fn newest_inbox<S: Transport>(
+    session: &mut ImapSession<S>,
+    max: usize,
+    unread: bool,
+) -> Result<(Vec<Newest>, usize), MailServerError> {
+    let selected = session.open_folder("INBOX", Access::ReadOnly).await?;
+    let folder = list::SnapFolder {
+        path: "INBOX".into(),
+        raw: "INBOX".into(),
+        validity: selected.mailbox.uid_validity.unwrap_or_default(),
+    };
+    if selected.mailbox.exists == 0 {
+        return Ok((Vec::new(), 0));
+    }
+    let mut search = async |keys: &str| -> Result<Vec<u32>, MailServerError> {
+        proto::search(session, &Command::new(format!("UID SEARCH {keys}")))
+            .await?
+            .map_err(|refused| refused.error)
+    };
+    let mut uids = search("UNDELETED").await?;
+    let mut unseen = search("UNDELETED UNSEEN").await?;
+    let count = unseen.len();
+    uids.sort_unstable();
+    let mut newest = uids.split_off(uids.len().saturating_sub(max));
+    if unread {
+        unseen.sort_unstable();
+        newest.extend(unseen.split_off(unseen.len().saturating_sub(max)));
+        newest.sort_unstable();
+        newest.dedup();
+    }
+    // Without BODYSTRUCTURE: some servers send ones that can't be read.
+    let rows = list::newest_rows(session, &folder, &newest)
+        .await?
+        .into_iter()
+        .rev()
+        .map(|(received, summary)| Newest {
+            id: summary.id,
+            from: summary
+                .from
+                .map(|from| from.name.unwrap_or(from.address))
+                .unwrap_or_default(),
+            subject: summary.subject,
+            snippet: summary.snippet,
+            received,
+            unread: !summary.flags.seen,
+        })
+        .collect();
+    Ok((rows, count))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,5 +551,79 @@ mod tests {
             .unwrap_err();
         server.await.unwrap().unwrap();
         assert_eq!(error.kind, crate::imap::ErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn the_newest_inbox_messages_come_with_the_unread_count() {
+        let header = |from: &str, subject: &str| {
+            format!("From: {from}\r\nSubject: {subject}\r\nContent-Type: text/plain\r\n\r\n")
+        };
+        let (first, second) = (
+            header("Anna <anna@x.org>", "Hi"),
+            header("bob@x.org", "News"),
+        );
+        let literal = |text: &str| {
+            text.split_inclusive("\r\n")
+                .map(|line| format!("S: {}", line.trim_end_matches("\r\n")))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let items = list::row_items(Scheme::Local, false);
+        let script = format!(
+            "
+            C: A0003 EXAMINE \"INBOX\"
+            S: * 9 EXISTS
+            S: * OK [UIDVALIDITY 3] ok
+            S: A0003 OK done
+            C: A0004 UID SEARCH UNDELETED
+            S: * SEARCH 8 4 6
+            S: A0004 OK done
+            C: A0005 UID SEARCH UNDELETED UNSEEN
+            S: * SEARCH 6
+            S: A0005 OK done
+            C: A0006 UID FETCH 6,8 ({items})
+            S: * 2 FETCH (UID 6 FLAGS () INTERNALDATE \"01-Oct-2026 10:00:00 +0000\" BODY[HEADER.FIELDS (X)] {{{}}}
+            {}
+            S: )
+            S: * 3 FETCH (UID 8 FLAGS (\\Seen) INTERNALDATE \"02-Oct-2026 10:00:00 +0000\" BODY[HEADER.FIELDS (X)] {{{}}}
+            {}
+            S: )
+            S: A0006 OK done
+            C: A0007 UID FETCH 6,8 (UID BODY.PEEK[TEXT]<0.{}>)
+            S: * 2 FETCH (UID 6 BODY[TEXT]<0> \"See you\")
+            S: * 3 FETCH (UID 8 BODY[TEXT]<0> \"All new\")
+            S: A0007 OK done
+            ",
+            first.len(),
+            literal(&first),
+            second.len(),
+            literal(&second),
+            2048,
+        );
+        let (mut session, server) = logged_in("IMAP4rev1", &script).await;
+        let (rows, unread) = newest_inbox(&mut session, 1, true).await.unwrap();
+        server.await.unwrap().unwrap();
+        assert_eq!(unread, 1);
+        assert_eq!(
+            rows,
+            [
+                Newest {
+                    id: "l:f:INBOX:3:8".into(),
+                    from: "bob@x.org".into(),
+                    subject: "News".into(),
+                    snippet: "All new".into(),
+                    received: 1_790_935_200_000,
+                    unread: false,
+                },
+                Newest {
+                    id: "l:f:INBOX:3:6".into(),
+                    from: "Anna".into(),
+                    subject: "Hi".into(),
+                    snippet: "See you".into(),
+                    received: 1_790_848_800_000,
+                    unread: true,
+                },
+            ]
+        );
     }
 }

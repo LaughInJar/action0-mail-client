@@ -1,4 +1,44 @@
 <resources>
     <string name="action0_channel_mail">New mail</string>
     <string name="action0_channel_mail_description">New messages in your inboxes</string>
+
+    <!-- Home screen widgets. -->
+    <string name="action0_widget_inbox">Inbox</string>
+    <string name="action0_widget_agenda">Agenda</string>
+    <string name="action0_widget_inbox_description">Your newest mail, of all inboxes or one account</string>
+    <string name="action0_widget_agenda_description">Today’s events and the next days’</string>
+    <string name="action0_widget_all_inboxes">All inboxes</string>
+    <!-- The title where the widget is too narrow for the others. -->
+    <string name="action0_widget_mail" translatable="false">Mail</string>
+    <string name="action0_widget_new_mail">New mail</string>
+    <string name="action0_widget_new_event">New event</string>
+    <string name="action0_widget_refresh">Refresh</string>
+    <string name="action0_widget_open_app">Open action0 once to fill this widget.</string>
+    <string name="action0_widget_no_account">No account is connected in action0.</string>
+    <string name="action0_widget_no_calendars">No calendar is ticked in action0.</string>
+    <string name="action0_widget_loading">Loading…</string>
+    <string name="action0_widget_not_loaded">Nothing loaded yet. Refresh tries again.</string>
+    <string name="action0_widget_no_mail">No mail</string>
+    <string name="action0_widget_no_unread">No unread mail</string>
+    <string name="action0_widget_no_events">Nothing planned in the next 30 days</string>
+    <string name="action0_widget_nothing_today">Today · nothing more</string>
+    <string name="action0_widget_today">Today</string>
+    <string name="action0_widget_sign_in">%1$s: reconnect in action0</string>
+    <string name="action0_widget_some_calendars">Some calendars show once you open action0.</string>
+    <string name="action0_widget_all_day">All day</string>
+    <string name="action0_widget_until">until %1$s</string>
+    <string name="action0_widget_no_title">(No title)</string>
+    <string name="action0_widget_no_subject">(no subject)</string>
+    <string name="action0_widget_is_unread">Unread</string>
+    <string name="action0_widget_settings">Inbox widget</string>
+    <string name="action0_widget_only_unread">Only unread mail</string>
+    <string name="action0_widget_done">Done</string>
+    <plurals name="action0_widget_unread">
+        <item quantity="one">%1$d unread</item>
+        <item quantity="other">%1$d unread</item>
+    </plurals>
+    <plurals name="action0_widget_more_unread">
+        <item quantity="one">%1$d more unread message</item>
+        <item quantity="other">%1$d more unread messages</item>
+    </plurals>
 </resources>

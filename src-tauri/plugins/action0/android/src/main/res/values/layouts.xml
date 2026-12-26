@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The widgets' layouts once more, for a theme chosen in action0 (its colours
+  are painted over them, see WidgetViews). Launchers draw into the views they
+  have as long as the layout's number stays the same: without one of its own,
+  painted colours would stay after changing back to the phone's theme.
+-->
+<resources>
+  <item name="action0_widget_painted" type="layout">@layout/action0_widget</item>
+  <item name="action0_widget_mail_painted" type="layout">@layout/action0_widget_mail</item>
+  <item name="action0_widget_event_painted" type="layout">@layout/action0_widget_event</item>
+  <item name="action0_widget_day_painted" type="layout">@layout/action0_widget_day</item>
+  <item name="action0_widget_today_painted" type="layout">@layout/action0_widget_today</item>
+  <item name="action0_widget_note_painted" type="layout">@layout/action0_widget_note</item>
+</resources>

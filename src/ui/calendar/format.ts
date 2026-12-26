@@ -6,7 +6,12 @@ import { addDays, parseDay, spanOf } from "./dates";
 
 /** The route's name for an event (opaque to everything else). */
 export function eventKey(placed: PlacedEvent): string {
-  return JSON.stringify([placed.source.key, placed.event.id]);
+  return eventKeyOf(placed.source.key, placed.event.id);
+}
+
+/** {@link eventKey} of an event known only by its source and id. */
+export function eventKeyOf(source: string, eventId: string): string {
+  return JSON.stringify([source, eventId]);
 }
 
 /** The event a route names, among the loaded ones. */

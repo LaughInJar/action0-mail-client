@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useAccounts } from "../../accounts/context";
+import { inboxListOf } from "../../core/focus";
 import { asAccountId, asMessageId, type AccountId } from "../../core/ids";
 import { useFetchMailboxes } from "../../data/hooks";
 import { unreadInbox, useMailSyncService } from "../../data/sync";
@@ -9,9 +11,13 @@ import type { AvailableRelease, MobileControls } from "../../platform/types";
 import { useRouter, useUi, useUiStore } from "../../state/context";
 import { deviceIdOf } from "../../state/device";
 import { useScheduledMail, useSnoozedMail } from "../../data/scheduled";
+import { dayKey } from "../calendar/dates";
+import { eventKeyOf } from "../calendar/format";
+import { suggestedTime } from "../calendar/formValues";
 import { useLater } from "../common/useLater";
 import type { ComposeActions } from "../composer/useComposeActions";
 import { hexColor, shareMailto } from "./helpers";
+import { WidgetFeed } from "./WidgetFeed";
 
 /** How often the app looks for a newer release (besides at start). */
 const RELEASE_CHECK_MS = 24 * 60 * 60 * 1000;
@@ -20,8 +26,9 @@ const RELEASE_CHECK_MS = 24 * 60 * 60 * 1000;
  * What the Android app does besides the web app's job: turns the
  * background check on or off with the notifications setting (with its
  * texts in the interface's language), writes a mail with what other apps
- * share, opens the message a notification is about, and says when a
- * newer release is out. Renders that bar (Android only).
+ * share, opens what a notification or a widget is about, fills the home
+ * screen widgets, and says when a newer release is out. Renders that bar
+ * (Android only).
  */
 export function AndroidIntegration({ compose }: { compose: ComposeActions }) {
   const platform = usePlatform();
@@ -40,7 +47,8 @@ export function AndroidIntegration({ compose }: { compose: ComposeActions }) {
   const t = useT();
   const router = useRouter();
   const fetchMailboxes = useFetchMailboxes();
-  const { composeFrom, attachFiles } = compose;
+  const { composeFrom, composeTo, attachFiles } = compose;
+  const accounts = useAccounts();
 
   useEffect(() => {
     void mobile
@@ -148,28 +156,103 @@ export function AndroidIntegration({ compose }: { compose: ComposeActions }) {
     [platform, composeFrom, attachFiles],
   );
 
-  useEffect(
-    () =>
-      platform.onOpen?.((target) => {
-        const accountId = asAccountId(target.accountId);
-        void fetchMailboxes(accountId)
-          .then((mailboxes) => {
-            const inbox = mailboxes.find((mailbox) => mailbox.role === "inbox");
-            if (!inbox) return;
-            router.navigate({
-              accountId,
-              mailboxId: inbox.id,
-              ...(target.messageId === undefined
-                ? {}
-                : { messageId: asMessageId(target.messageId) }),
-            });
-          })
-          .catch(() => undefined);
-      }),
-    [platform, fetchMailboxes, router],
-  );
+  useEffect(() => {
+    /** The account's Inbox (Focused if it's split); undefined if it can't be loaded. */
+    const inboxOf = (accountId: AccountId) =>
+      fetchMailboxes(accountId).then(
+        (mailboxes) =>
+          inboxListOf(
+            mailboxes,
+            store.getState().settings.focusedInbox[accountId],
+          ),
+        () => undefined,
+      );
+    const several = accounts.length > 1;
 
-  return mobile ? <ReleaseBar mobile={mobile} /> : null;
+    const openMessage = async (
+      accountId: AccountId,
+      messageId: string,
+      all: boolean,
+    ) => {
+      const inbox = await inboxOf(accountId);
+      if (!inbox) return;
+      router.navigate({
+        accountId,
+        mailboxId: inbox.id,
+        messageId: asMessageId(messageId),
+        ...(all && several ? { unified: true } : {}),
+      });
+    };
+    /** An account's Inbox; without one All inboxes (its context: the first account that loads). */
+    const openInbox = async (accountId?: AccountId) => {
+      const from = accountId
+        ? [accountId]
+        : accounts.map((handle) => handle.account.id);
+      for (const id of from) {
+        const inbox = await inboxOf(id);
+        if (!inbox) continue;
+        router.navigate({
+          accountId: id,
+          mailboxId: inbox.id,
+          ...(accountId === undefined && several ? { unified: true } : {}),
+        });
+        return;
+      }
+    };
+
+    return platform.onOpen?.((target) => {
+      switch (target.kind) {
+        case "message":
+          void openMessage(
+            asAccountId(target.accountId),
+            target.messageId,
+            target.all === true,
+          );
+          return;
+        case "inbox":
+          void openInbox(
+            target.accountId === undefined
+              ? undefined
+              : asAccountId(target.accountId),
+          );
+          return;
+        case "event":
+          router.openCalendar({
+            view: "day",
+            date: target.date,
+            event: eventKeyOf(target.source, target.eventId),
+          });
+          return;
+        case "day":
+          router.openCalendar({ view: "day", date: target.date });
+          return;
+        case "compose":
+          composeTo(
+            target.accountId === undefined
+              ? undefined
+              : asAccountId(target.accountId),
+            [],
+          );
+          return;
+        case "newEvent": {
+          const now = new Date();
+          router.openCalendar({
+            view: "day",
+            date: dayKey(now),
+            create: suggestedTime(now, now),
+          });
+        }
+      }
+    });
+  }, [platform, fetchMailboxes, router, store, accounts, composeTo]);
+
+  if (!mobile) return null;
+  return (
+    <>
+      <WidgetFeed widgets={mobile.widgets} />
+      <ReleaseBar mobile={mobile} />
+    </>
+  );
 }
 
 /** Says when a newer release is out: looked for at start and once a day. */

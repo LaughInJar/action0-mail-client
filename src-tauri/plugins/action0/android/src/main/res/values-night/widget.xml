@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The widgets' colours in the dark. -->
+<resources>
+    <color name="action0_widget_background">#FF09090B</color>
+    <color name="action0_widget_text">#FFF4F4F5</color>
+    <color name="action0_widget_muted">#FFA1A1AA</color>
+    <color name="action0_widget_accent">#FF93C5FD</color>
+</resources>

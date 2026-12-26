@@ -58,6 +58,7 @@ export interface ComposeActions {
   /**
    * A new mail to these people, from `accountId` if it can send (a
    * contact's account), else from the account the last mail went out from.
+   * Without people it's an empty one (like {@link compose}).
    */
   readonly composeTo: (
     accountId: AccountId | undefined,
@@ -504,7 +505,7 @@ export function useComposeActions(): ComposeActions {
             : canComposeIn(last)
               ? last
               : currentAccount();
-        startNew(from, { to, focus: "body" });
+        startNew(from, to.length > 0 ? { to, focus: "body" } : undefined);
       },
 
       composeFrom: (mailto) => {

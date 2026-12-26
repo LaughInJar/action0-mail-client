@@ -6,16 +6,55 @@ describe("openTarget", () => {
   it("reads a notification's link", () => {
     expect(
       openTarget("action0://open?account=gmail%3Ame%40example.com&message=m1"),
-    ).toEqual({ accountId: "gmail:me@example.com", messageId: "m1" });
+    ).toEqual({
+      kind: "message",
+      accountId: "gmail:me@example.com",
+      messageId: "m1",
+    });
     expect(openTarget("action0://open?account=microsoft%3Amax")).toEqual({
+      kind: "inbox",
       accountId: "microsoft:max",
     });
+  });
+
+  it("reads the widgets' links", () => {
+    expect(openTarget("action0://open?account=a&message=m%2F1&all=1")).toEqual({
+      kind: "message",
+      accountId: "a",
+      messageId: "m/1",
+      all: true,
+    });
+    expect(openTarget("action0://inbox")).toEqual({ kind: "inbox" });
+    expect(openTarget("action0://inbox?account=a")).toEqual({
+      kind: "inbox",
+      accountId: "a",
+    });
+    expect(
+      openTarget("action0://event?source=a&event=c%2Fe1&date=2026-12-24"),
+    ).toEqual({
+      kind: "event",
+      source: "a",
+      eventId: "c/e1",
+      date: "2026-12-24",
+    });
+    expect(openTarget("action0://day?date=2026-12-24")).toEqual({
+      kind: "day",
+      date: "2026-12-24",
+    });
+    expect(openTarget("action0://compose?account=a")).toEqual({
+      kind: "compose",
+      accountId: "a",
+    });
+    expect(openTarget("action0://new-event")).toEqual({ kind: "newEvent" });
   });
 
   it("refuses anything else", () => {
     expect(openTarget("https://example.org/?account=x")).toBeNull();
     expect(openTarget("action0://open")).toBeNull();
     expect(openTarget("not a link")).toBeNull();
+    expect(openTarget("action0://settings")).toBeNull();
+    expect(openTarget("action0://day?date=../..")).toBeNull();
+    expect(openTarget("action0://event?source=a&date=2026-12-24")).toBeNull();
   });
 });
 

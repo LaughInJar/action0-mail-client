@@ -1,4 +1,42 @@
 <resources>
     <string name="action0_channel_mail">Neue E-Mails</string>
     <string name="action0_channel_mail_description">Neue Nachrichten in deinen Posteingängen</string>
+
+    <!-- Home screen widgets. -->
+    <string name="action0_widget_inbox">Posteingang</string>
+    <string name="action0_widget_agenda">Agenda</string>
+    <string name="action0_widget_inbox_description">Deine neuesten E-Mails, aus allen Posteingängen oder einem Konto</string>
+    <string name="action0_widget_agenda_description">Die Termine von heute und den nächsten Tagen</string>
+    <string name="action0_widget_all_inboxes">Alle Posteingänge</string>
+    <string name="action0_widget_new_mail">Neue E-Mail</string>
+    <string name="action0_widget_new_event">Neuer Termin</string>
+    <string name="action0_widget_refresh">Aktualisieren</string>
+    <string name="action0_widget_open_app">Öffne action0 einmal, dann füllt sich das Widget.</string>
+    <string name="action0_widget_no_account">In action0 ist kein Konto verbunden.</string>
+    <string name="action0_widget_no_calendars">In action0 ist kein Kalender angehakt.</string>
+    <string name="action0_widget_loading">Wird geladen …</string>
+    <string name="action0_widget_not_loaded">Noch nichts geladen. „Aktualisieren“ versucht es noch einmal.</string>
+    <string name="action0_widget_no_mail">Keine E-Mails</string>
+    <string name="action0_widget_no_unread">Keine ungelesenen E-Mails</string>
+    <string name="action0_widget_no_events">In den nächsten 30 Tagen ist nichts geplant</string>
+    <string name="action0_widget_nothing_today">Heute · nichts mehr</string>
+    <string name="action0_widget_today">Heute</string>
+    <string name="action0_widget_sign_in">%1$s: in action0 neu verbinden</string>
+    <string name="action0_widget_some_calendars">Einige Kalender erscheinen, sobald du action0 öffnest.</string>
+    <string name="action0_widget_all_day">Ganztägig</string>
+    <string name="action0_widget_until">bis %1$s</string>
+    <string name="action0_widget_no_title">(Kein Titel)</string>
+    <string name="action0_widget_no_subject">(kein Betreff)</string>
+    <string name="action0_widget_is_unread">Ungelesen</string>
+    <string name="action0_widget_settings">Posteingang-Widget</string>
+    <string name="action0_widget_only_unread">Nur ungelesene E-Mails</string>
+    <string name="action0_widget_done">Fertig</string>
+    <plurals name="action0_widget_unread">
+        <item quantity="one">%1$d ungelesen</item>
+        <item quantity="other">%1$d ungelesen</item>
+    </plurals>
+    <plurals name="action0_widget_more_unread">
+        <item quantity="one">%1$d weitere ungelesene E-Mail</item>
+        <item quantity="other">%1$d weitere ungelesene E-Mails</item>
+    </plurals>
 </resources>

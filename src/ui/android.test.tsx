@@ -1,10 +1,14 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderSetup } from "../accounts/types";
 import { createGoogleAndroidSetup } from "../app/googleSetup";
 import { validateMicrosoftClientId } from "../app/microsoftSetup";
 import { createDemoData, DEMO_MAILBOX } from "../providers/fake/demoData";
-import { createDemoModule, DEMO_ACCOUNT } from "../providers/fake/module";
+import {
+  createDemoModule,
+  DEMO_ACCOUNT,
+  DEMO_WORK_ACCOUNT,
+} from "../providers/fake/module";
 import { fakeAndroidPlatform } from "../test/androidPlatform";
 import { demoHash, renderApp, TEST_NOW } from "../test/renderApp";
 
@@ -46,6 +50,7 @@ describe("the Android app", () => {
     await subject("Welcome to the demo");
     act(() => {
       android.open({
+        kind: "message",
         accountId: "demo:demo@example.com",
         messageId: "invoice",
       });
@@ -300,5 +305,185 @@ describe("the Android app", () => {
         "msauth://app.action0.mail/ga0RGNYHvNM5d0SLGQfpQWAPGJ8%3D",
       ),
     ).toBeInTheDocument();
+  });
+});
+
+describe("home screen widgets", () => {
+  /** The last feed handed over. */
+  const lastFeed = (android: ReturnType<typeof fakeAndroidPlatform>) => {
+    const [feed, waiting] =
+      android.platform.mobile.widgets.feed.mock.lastCall ?? [];
+    return { feed, waiting };
+  };
+  /** The app goes to the background: what's pending is handed over at once. */
+  const leave = () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    hidden.mockRestore();
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    vi.setSystemTime(TEST_NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("get the accounts and calendars, but no content while there are none", async () => {
+    const android = fakeAndroidPlatform();
+    renderApp({ platform: android.platform, workAccount: true });
+    await subject("Welcome to the demo");
+    await waitFor(
+      () => {
+        expect(lastFeed(android).feed?.calendars.length).toBeGreaterThan(0);
+      },
+      { timeout: 5000 },
+    );
+    const { feed, waiting } = lastFeed(android);
+    expect(feed?.look).toEqual({ language: "en", theme: "system" });
+    expect(feed?.mail.map(({ email, rows }) => [email, rows])).toEqual([
+      ["demo@example.com", null],
+      ["demo@work.example", null],
+    ]);
+    expect(new Set(feed?.mail.map(({ color }) => color)).size).toBe(2);
+    expect(feed?.calendars.every(({ events }) => events === null)).toBe(true);
+    expect(waiting).toEqual([]);
+  });
+
+  it("show the newest mail and the next events, and follow changes", async () => {
+    const android = fakeAndroidPlatform({ widgets: { mail: true } });
+    const { user } = renderApp({ platform: android.platform });
+    await subject("Welcome to the demo");
+    const subjects = () =>
+      lastFeed(android).feed?.mail[0]?.rows?.map((row) => row.subject);
+    await waitFor(
+      () => {
+        expect(subjects()?.[0]).toBe("Welcome to the demo");
+      },
+      { timeout: 5000 },
+    );
+    expect(lastFeed(android).feed?.calendars[0]?.events).toBeNull();
+
+    // Archiving shows at the latest when the app is left.
+    await user.keyboard("a");
+    await waitFor(() => {
+      leave();
+      expect(subjects()).not.toContain("Welcome to the demo");
+    });
+
+    act(() => {
+      android.setWidgets({ agenda: true });
+    });
+    await waitFor(
+      () => {
+        const events = lastFeed(android).feed?.calendars.flatMap(
+          (calendar) => calendar.events ?? [],
+        );
+        expect(events?.length).toBeGreaterThan(0);
+      },
+      { timeout: 5000 },
+    );
+  });
+
+  it("open a message from all inboxes, an Inbox, a day and an event", async () => {
+    const android = fakeAndroidPlatform();
+    const { services } = renderApp({
+      platform: android.platform,
+      workAccount: true,
+      viewport: "narrow",
+    });
+    await screen.findByRole("option", { name: /Welcome to the demo/ });
+    act(() => {
+      android.open({
+        kind: "message",
+        accountId: DEMO_ACCOUNT.id,
+        messageId: "invoice",
+        all: true,
+      });
+    });
+    expect(await subject("Your invoice 2026-1043")).toBeInTheDocument();
+    expect(services.router.getRoute()?.unified).toBe(true);
+
+    act(() => {
+      android.open({ kind: "inbox", accountId: DEMO_ACCOUNT.id });
+    });
+    await waitFor(() => {
+      expect(services.router.getRoute()).toEqual({
+        accountId: DEMO_ACCOUNT.id,
+        mailboxId: DEMO_MAILBOX.inbox,
+      });
+    });
+    act(() => {
+      android.open({ kind: "inbox" });
+    });
+    await waitFor(() => {
+      expect(services.router.getRoute()?.unified).toBe(true);
+    });
+
+    act(() => {
+      android.open({ kind: "day", date: "2026-10-19" });
+    });
+    expect(services.router.getCalendarRoute()).toEqual({
+      view: "day",
+      date: "2026-10-19",
+    });
+    act(() => {
+      android.open({
+        kind: "event",
+        source: DEMO_ACCOUNT.id,
+        eventId: "x",
+        date: "2026-10-20",
+      });
+    });
+    expect(services.router.getCalendarRoute()).toEqual({
+      view: "day",
+      date: "2026-10-20",
+      event: JSON.stringify([DEMO_ACCOUNT.id, "x"]),
+    });
+    act(() => {
+      android.open({ kind: "newEvent" });
+    });
+    expect(services.router.getCalendarRoute()?.create?.from).toMatch(
+      /^2026-10-18T/,
+    );
+  });
+
+  it("start a new mail from the widget's account", async () => {
+    const android = fakeAndroidPlatform();
+    const { services } = renderApp({
+      platform: android.platform,
+      workAccount: true,
+    });
+    await subject("Welcome to the demo");
+    act(() => {
+      android.open({ kind: "compose", accountId: DEMO_WORK_ACCOUNT.id });
+    });
+    await composer("New message");
+    expect(services.uiStore.getState().composer?.accountId).toBe(
+      DEMO_WORK_ACCOUNT.id,
+    );
+  });
+
+  it("are added from Settings where the launcher allows it", async () => {
+    const android = fakeAndroidPlatform();
+    const { user } = renderApp({ platform: android.platform });
+    await subject("Welcome to the demo");
+    const dialog = await settings(user);
+    const group = await within(dialog).findByRole("group", {
+      name: "Home screen widgets",
+    });
+    await user.click(
+      await within(group).findByRole("button", { name: "Add Agenda widget" }),
+    );
+    expect(android.platform.mobile.widgets.pin).toHaveBeenCalledWith("agenda");
+    act(() => {
+      android.setWidgets({ canPin: false });
+    });
+    await waitFor(() => {
+      expect(within(group).queryByRole("button")).toBeNull();
+    });
   });
 });

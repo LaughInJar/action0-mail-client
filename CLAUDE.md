@@ -26,7 +26,9 @@ Once a decision is approved, record it under "Decisions log" below so it persist
 
 Features the user asked for, in order; each goes through the four steps when it's next. Remove an entry once its PR is merged.
 
-_Empty. Shelved until the user brings it back: iOS app (needs an Apple Developer account)._
+1. Home screen widgets for the Android app (Inbox and Agenda; plan approved, see the decisions log).
+
+_Shelved until the user brings it back: iOS app (needs an Apple Developer account)._
 
 ## Architecture rules
 
@@ -415,3 +417,9 @@ _Approved decisions go here, newest last, one line each with a short rationale._
   - Defaults: swipe left archives, swipe right toggles read/unread. Settings → General → Swipe actions (shown on touch devices, per browser): each direction Archive, Delete, Read/unread, Star, Snooze, Move to…, or Nothing.
   - Archive and Delete slide the row out; Read/unread and Star spring back; Snooze and Move open their sheets for that row. Same path as the context menu (optimistic, undo toast, `z`; conversations, combined views, search); actions mean what they mean in that list (Delete restores in Trash), and one that doesn't apply there doesn't swipe. Rows that stay in the list spring back (archiving in All mail or a search everywhere), rows that go slide out (removing the star in Starred); Delete in Spam moves to the Trash, like the key. The outer 20 px of the screen belong to the system's back gesture. The first ~10 px decide between swipe and scroll; swipes are off during a multi-selection; reduced motion skips the animation.
   - Not included: swiping in the reader (the mail's sandboxed frame doesn't pass touches), trackpad swipes, other lists.
+- **Android widgets decisions:**
+  - Two home screen widgets, both resizable. **Inbox**: name, unread count, New mail and Refresh, and the newest 25 messages (sender, subject, start of the text, time; unread bold; the account's colour bar with 2+ accounts); each widget can be set to all inboxes (the default) or one account, all mail or only unread; Outlook's split Inbox counts Focused only. **Agenda**: today and the next 30 days by day with calendar colour, time, title and place, from the ticked calendars without cancelled and declined events, and New event. No month view for now.
+  - Tapping opens the message, Inbox, event or day in action0. No actions in the rows (a widget can't offer Undo, and stray taps are easy on the home screen).
+  - While action0 is open, the widgets follow what it shows. Otherwise the background check (about every 15 minutes, as Android allows; it runs for the widgets even with notifications off, only while a widget exists) loads mail of every account type and the events of Google and Microsoft. CalDAV and iCal events are as action0 last had them (their repeats are only worked out in the app). An account that needs reconnecting is named in the widget; the last data stays.
+  - The one exception to not keeping mail on the device: what the widgets show (the newest 25 messages per account, plus the newest 25 unread ones while a widget shows only unread mail, without their text beyond its start; and the events' title, time and place) is kept encrypted with the vault's key, only while a widget exists, and deleted with the last widget or the account (the accounts' addresses and calendars' names stay, encrypted, so a new widget can fill itself).
+  - Language and light/dark follow action0. Added from Android's widget list or Settings → App (Android 8+). Home screen only, not the lock screen.

@@ -2,7 +2,7 @@
  * The Android app's {@link Platform}: the same native sign-in and
  * networking as the desktop app, and Android's own: files for other apps,
  * links and shares that open the app, notifications from the background
- * check, and new releases on GitHub.
+ * check, the home screen widgets, and new releases on GitHub.
  */
 import { addPluginListener } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -48,18 +48,50 @@ interface Incoming {
   }[];
 }
 
-/** `action0://open?account=…&message=…` (a notification's tap). */
+/**
+ * Where an `action0://…` link leads: `open?account=…[&message=…][&all=1]`
+ * (notifications and mail in a widget), `inbox[?account=…]`,
+ * `event?source=…&event=…&date=…`, `day?date=…`, `compose[?account=…]` and
+ * `new-event` (widgets).
+ */
 export function openTarget(url: string): OpenTarget | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
+  // Not `new URL`: web views differ in what they make of other schemes.
+  const [, what, query = ""] =
+    /^action0:\/\/([a-z-]+)\/?(?:\?([^#]*))?$/.exec(url) ?? [];
+  const parameters = new URLSearchParams(query);
+  const accountId = parameters.get("account") ?? "";
+  const date = parameters.get("date") ?? "";
+  const isDay = /^\d{4}-\d{2}-\d{2}$/.test(date);
+  switch (what) {
+    case "open": {
+      const messageId = parameters.get("message");
+      if (!accountId) return null;
+      if (!messageId) return { kind: "inbox", accountId };
+      return {
+        kind: "message",
+        accountId,
+        messageId,
+        ...(parameters.has("all") ? { all: true } : {}),
+      };
+    }
+    case "inbox":
+    case "compose":
+      return { kind: what, ...(accountId ? { accountId } : {}) };
+    case "event": {
+      const source = parameters.get("source");
+      const eventId = parameters.get("event");
+      return source && eventId && isDay
+        ? { kind: "event", source, eventId, date }
+        : null;
+    }
+    case "day":
+      return isDay ? { kind: "day", date } : null;
+    case "new-event":
+      return { kind: "newEvent" };
+    case undefined:
+    default:
+      return null;
   }
-  const accountId = parsed.searchParams.get("account");
-  if (parsed.protocol !== "action0:" || !accountId) return null;
-  const messageId = parsed.searchParams.get("message");
-  return messageId ? { accountId, messageId } : { accountId };
 }
 
 /** True if version `a` ("1.2.3", a leading "v" allowed) is newer than `b`. */
@@ -129,6 +161,7 @@ export async function startAndroid(
   const composing = waiting<string>();
   const shares = waiting<SharedContent>();
   const opens = waiting<OpenTarget>();
+  const widgetsChanged = new Set<() => void>();
 
   /** Shared files arrive as copies in the app's cache; each is read once. */
   const readShared = async (item: Incoming): Promise<SharedContent> => {
@@ -156,6 +189,9 @@ export async function startAndroid(
       void readShared(item).then(shares.emit, () => undefined);
   };
   await addPluginListener<Incoming>("action0", "incoming", handle);
+  await addPluginListener("action0", "widgets", () => {
+    for (const listener of widgetsChanged) listener();
+  });
   // The web view doesn't report the navigation bar or the keyboard as safe
   // area: the page gets them as --a0-system-bottom (see index.css).
   const coverBottom = ({ bottom }: { bottom: number }) => {
@@ -258,6 +294,21 @@ export async function startAndroid(
       },
       synced: async (accountId, known) => {
         await invoke("mobile_synced", { key: accountId, known });
+      },
+      widgets: {
+        present: () => invoke("mobile_widgets"),
+        onChange: (listener) => {
+          widgetsChanged.add(listener);
+          return () => {
+            widgetsChanged.delete(listener);
+          };
+        },
+        feed: async (feed, waiting) => {
+          await invoke("mobile_feed_widgets", { feed, waiting });
+        },
+        pin: async (kind) => {
+          await invoke("mobile_pin_widget", { kind });
+        },
       },
     },
   };

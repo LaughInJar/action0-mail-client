@@ -307,6 +307,7 @@ cargo test
 | `shell.rs`                | Finding `mailto:` links among the start arguments                                                                                                                                                                                                                                             |
 | `files.rs`                | Keeping file names inside their folder                                                                                                                                                                                                                                                        |
 | `background.rs`           | The Android background check against a local mock server (`wiremock`): new Gmail mail notified once, Graph's answer, grouping, first sight only counting, nothing while off or without a token, UTC times                                                                                     |
+| `widgets.rs`              | The Android widgets' content: encrypted, only for widgets that exist, merged with what the app hands over, and loading it from mock servers (Gmail, Graph, both calendars) with the ids the app uses                                                                                          |
 | `caldav/`                 | Calendar servers: the host allow-list, where the login may go, the login header, redirects within the hosts, discovery order and without the login, the setup walk against a local mock server, pinning                                                                                       |
 | `imap/`                   | IMAP sessions against a scripted server over an in-memory stream (`imap/testing.rs`): logins, STARTTLS, capabilities, folders, listing, search, moves, appends, sync; certificate pinning with certificates made in the test (`rcgen`); settings lookup against `wiremock`; the SMTP dialogue |
 
@@ -380,7 +381,7 @@ The headless browser doesn't replace a real device. Sign-in with Google or Micro
 3. Install the desktop app's Linux libraries (`libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libxdo-dev`, `libssl-dev`) and the stable Rust toolchain with `clippy` and `rustfmt`, with a Rust build cache.
 4. In `src-tauri/`: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`. The Rust build embeds `dist/`, which the build step made.
 
-A second job, `android`, lints the Rust side for `aarch64-linux-android` and builds a debug APK (which compiles the Kotlin side). It isn't a required check.
+A second job, `android`, lints the Rust side for `aarch64-linux-android`, builds a debug APK (which compiles the Kotlin side) and runs the Kotlin unit tests (the widgets' logic, `WidgetModelTest`; how to run them is in [android.md](android.md#home-screen-widgets)). It isn't a required check.
 
 `main` is protected, and `check` is its required status check: a pull request can't be merged until it passes. To reproduce CI locally:
 
