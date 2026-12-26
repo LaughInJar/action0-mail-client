@@ -16,17 +16,19 @@ import {
   type ContactFields,
   type ContactGroup,
   type ContactRemoval,
+  type KeptContact,
   type ContactsAccess,
   type ContactSnapshot,
   type ContactsProvider,
   type ContactWrite,
+  type CreatedGroup,
   type GroupRemoval,
   type GroupWrite,
   type NewContact,
   type PostalAddress,
   type ValueKind,
 } from "../../core/contacts";
-import { MailError } from "../../core/errors";
+import { asMailError, MailError } from "../../core/errors";
 import { colorOfPreset, OUTLOOK_CATEGORY_COLORS } from "./folders";
 import {
   BATCH_LIMIT,
@@ -115,6 +117,26 @@ const READ_ONLY = new Set([
   "lastModifiedDateTime",
   "parentFolderId",
 ]);
+
+/**
+ * Text properties action0 doesn't show; merging fills the ones the kept
+ * contact doesn't have.
+ */
+const HIDDEN_TEXTS = [
+  "assistantName",
+  "generation",
+  "initials",
+  "manager",
+  "officeLocation",
+  "profession",
+  "spouseName",
+  "title",
+  "yomiCompanyName",
+  "yomiGivenName",
+  "yomiSurname",
+] as const;
+/** Lists action0 doesn't show; merging joins them. */
+const HIDDEN_LISTS = ["children", "imAddresses"] as const;
 
 /** The parts of a contact a write can change. */
 type Family =
@@ -282,8 +304,12 @@ export class GraphContactsProvider implements ContactsProvider {
       bodyOf(fitted(contact.fields)),
       { retry: false, ...(signal ? { signal } : {}) },
     );
-    if (contact.photo) await this.#putPhoto(created.id, contact.photo, signal);
-    return this.#written(created, book);
+    return this.#written(
+      created,
+      book,
+      contact.photo &&
+        (await this.#putPhoto(created.id, contact.photo, signal)),
+    );
   }
 
   async createMany(
@@ -297,23 +323,40 @@ export class GraphContactsProvider implements ContactsProvider {
     const { onProgress, signal } = options;
     const results: (ContactWrite | MailError)[] = [];
     for (let start = 0; start < contacts.length; start += BATCH_LIMIT) {
+      if (signal?.aborted) break;
       const chunk = contacts.slice(start, start + BATCH_LIMIT);
-      const answers = await this.#http.batch<GraphContact>(
-        chunk.map((contact) => ({
-          method: "POST",
-          path: folderPath(book),
-          body: bodyOf(fitted(contact.fields)),
-        })),
-        signal,
-      );
+      let answers: BatchResult<GraphContact>[];
+      try {
+        answers = await this.#http.batch<GraphContact>(
+          chunk.map((contact) => ({
+            method: "POST",
+            path: folderPath(book),
+            body: bodyOf(fitted(contact.fields)),
+          })),
+        );
+      } catch (cause) {
+        // What's created already has to stay known; the rest isn't tried.
+        if (results.length === 0) throw cause;
+        const error = asMailError(cause);
+        while (results.length < contacts.length) results.push(error);
+        break;
+      }
       for (const [index, answer] of answers.entries()) {
         if (!answer.ok) {
           results.push(answer.error);
           continue;
         }
         const photo = chunk[index]?.photo;
-        if (photo) await this.#putPhoto(answer.body.id, photo, signal);
-        results.push(this.#written(answer.body, book));
+        results.push(
+          this.#written(
+            answer.body,
+            book,
+            photo &&
+              (signal?.aborted
+                ? new MailError("unavailable", "Stopped before it was done.")
+                : await this.#putPhoto(answer.body.id, photo, undefined)),
+          ),
+        );
       }
       onProgress?.(results.length);
     }
@@ -344,82 +387,142 @@ export class GraphContactsProvider implements ContactsProvider {
     };
   }
 
+  async mergeInto(
+    keep: Contact,
+    others: readonly Contact[],
+    fields: ContactFields,
+    signal?: AbortSignal,
+  ): Promise<ContactWrite> {
+    const { whole, unread } = await this.#readWhole([keep, ...others], signal);
+    if (unread[0]) throw unread[0].error;
+    const mine = whole.get(keep.id);
+    if (!mine) throw contactGone();
+    const before = fieldsOf(keep);
+    const after = fitted(fields);
+    const changed = changedFamilies(before, after);
+    const hidden = hiddenOf(
+      mine,
+      others.flatMap((other) => whole.get(other.id) ?? []),
+    );
+    const updated = await this.#patch(
+      keep,
+      { ...patchOf(after, changed, keep, before), ...hidden.merged },
+      signal,
+    );
+    const { contact, photoError } = await this.#adoptPhoto(
+      updated,
+      others,
+      signal,
+    );
+    return {
+      contact,
+      ...(photoError ? { photoError } : {}),
+      // An adopted photo stays: Graph can't take a contact's photo away.
+      undo: (undoSignal) =>
+        this.#patch(
+          contact,
+          { ...patchOf(before, changed, contact, after), ...hidden.before },
+          undoSignal,
+        ),
+    };
+  }
+
   async remove(
     contacts: readonly Contact[],
     signal?: AbortSignal,
   ): Promise<ContactRemoval> {
     // Read them whole first (with what action0 doesn't show), so undo can
-    // create them again as they were; photos for a few.
-    const whole = await this.#http.batch<GraphContact>(
-      contacts.map((contact) => ({
-        method: "GET",
-        path: `me/contacts/${enc(contact.id)}`,
-      })),
-      signal,
-    );
-    const photos = await Promise.all(
-      contacts.map((contact) =>
-        contacts.length <= MAX_PHOTOS
-          ? this.photo(contact, signal).catch(() => undefined)
-          : Promise.resolve(undefined),
-      ),
-    );
-
-    const deletions =
-      contacts.length === 1 && contacts[0]
-        ? [await this.#deleteOne(contacts[0].id, signal)]
-        : await this.#http.batch<undefined>(
-            contacts.map((contact) => ({
-              method: "DELETE",
-              path: `me/contacts/${enc(contact.id)}`,
-            })),
-            signal,
-          );
-    const failed = deletions.find(
-      (result): result is { ok: false; error: MailError } =>
-        !result.ok && result.error.code !== "not-found",
-    );
-    if (failed) throw failed.error;
-
-    return {
-      undo: async (undoSignal) => {
-        const again = contacts.map((contact, index) => {
-          const read = whole[index];
-          return {
+    // create them again as they were; photos for a few. One that can't be
+    // read isn't deleted; one that's gone already needs nothing.
+    const { whole, unread } = await this.#readWhole(contacts, signal);
+    const failed: KeptContact[] = [...unread];
+    const targets = await Promise.all(
+      contacts.flatMap((contact) => {
+        const graph = whole.get(contact.id);
+        if (!graph) return [];
+        const photo =
+          contacts.length <= MAX_PHOTOS
+            ? this.photo(contact, signal).catch(() => "unreadable" as const)
+            : undefined;
+        return [
+          Promise.resolve(photo).then((read) => ({
             contact,
-            body: read?.ok
-              ? recreatable(read.body)
-              : bodyOf(fitted(fieldsOf(contact))),
-            folder: read?.ok ? read.body.parentFolderId : undefined,
-            photo: photos[index],
-          };
-        });
-        const created = await this.#http.batch<GraphContact>(
-          again.map(({ contact, body, folder }) => ({
-            method: "POST",
-            path:
-              folder !== undefined
-                ? `me/contactFolders/${enc(folder)}/contacts`
-                : folderPath(contact.addressBookId),
-            body,
+            graph,
+            photo: read,
           })),
-          undoSignal,
-        );
-        const restored: Contact[] = [];
-        for (const [index, answer] of created.entries()) {
-          if (!answer.ok) throw answer.error;
-          const entry = again[index];
-          if (!entry) continue;
-          if (entry.photo)
-            await this.#putPhoto(answer.body.id, entry.photo, undoSignal);
-          restored.push(toContact(answer.body, entry.contact.addressBookId));
+        ];
+      }),
+    );
+    const deleted: typeof targets = [];
+    for (let start = 0; start < targets.length; start += BATCH_LIMIT) {
+      const chunk = targets.slice(start, start + BATCH_LIMIT);
+      let answers: BatchResult<undefined>[];
+      try {
+        answers =
+          targets.length === 1 && targets[0]
+            ? [await this.#deleteOne(targets[0].contact.id, signal)]
+            : await this.#http.batch<undefined>(
+                chunk.map(({ contact }) => ({
+                  method: "DELETE",
+                  path: `me/contacts/${enc(contact.id)}`,
+                })),
+                signal,
+              );
+      } catch (cause) {
+        const error = asMailError(cause);
+        answers = chunk.map(() => ({ ok: false, error }));
+      }
+      for (const [index, target] of chunk.entries()) {
+        const answer = answers[index];
+        if (answer && !answer.ok && answer.error.code !== "not-found")
+          failed.push({ contact: target.contact, error: answer.error });
+        else deleted.push(target);
+      }
+    }
+    if (failed[0] && failed.length === contacts.length) throw failed[0].error;
+
+    const back = new Map<Contact, Contact>();
+    let photosLost = 0;
+    return {
+      failed,
+      undo: async (undoSignal) => {
+        const missing = deleted.filter(({ contact }) => !back.has(contact));
+        let failure: MailError | undefined;
+        for (let start = 0; start < missing.length; start += BATCH_LIMIT) {
+          const chunk = missing.slice(start, start + BATCH_LIMIT);
+          const created = await this.#http.batch<GraphContact>(
+            chunk.map(({ contact, graph }) => ({
+              method: "POST",
+              path:
+                graph.parentFolderId !== undefined
+                  ? `me/contactFolders/${enc(graph.parentFolderId)}/contacts`
+                  : folderPath(contact.addressBookId),
+              body: recreatable(graph),
+            })),
+            undoSignal,
+          );
+          for (const [index, { contact, photo }] of chunk.entries()) {
+            const answer = created[index];
+            if (!answer?.ok) {
+              failure ??= answer?.error;
+              continue;
+            }
+            back.set(contact, toContact(answer.body, contact.addressBookId));
+            if (
+              photo === "unreadable" ||
+              (photo &&
+                (await this.#putPhoto(answer.body.id, photo, undoSignal)))
+            )
+              photosLost++;
+          }
         }
-        return restored;
+        if (failure) throw failure;
+        return { contacts: [...back.values()], photosLost };
       },
     };
   }
 
-  async createGroup(name: string, signal?: AbortSignal): Promise<ContactGroup> {
+  async createGroup(name: string, signal?: AbortSignal): Promise<CreatedGroup> {
     const displayName = name.trim();
     if (!displayName)
       throw new MailError("provider", "A category needs a name.", {
@@ -438,9 +541,13 @@ export class GraphContactsProvider implements ContactsProvider {
       const existing = (await this.#categories(signal)).find(
         (group) => group.name === displayName,
       );
-      return (
-        existing ?? { id: asContactGroupId(displayName), name: displayName }
-      );
+      return {
+        ...(existing ?? {
+          id: asContactGroupId(displayName),
+          name: displayName,
+        }),
+        existed: true,
+      };
     }
   }
 
@@ -510,12 +617,12 @@ export class GraphContactsProvider implements ContactsProvider {
     signal?: AbortSignal,
   ): Promise<ContactWrite> {
     if (!photo || !this.capabilities.photos.change)
-      throw new MailError(
-        "unavailable",
-        photo
-          ? "Outlook.com accounts can't change their contacts' photos."
-          : "Outlook can't remove a contact's photo.",
-      );
+      throw photo
+        ? photosFixed()
+        : new MailError(
+            "unavailable",
+            "Outlook can't remove a contact's photo.",
+          );
     const previous = await this.photo(contact, signal).catch(() => undefined);
     const after = await this.#replacePhoto(contact, photo, signal);
     return {
@@ -798,23 +905,79 @@ export class GraphContactsProvider implements ContactsProvider {
     }
   }
 
-  /** Sets a contact's photo; a failure leaves the contact without one. */
-  async #putPhoto(id: string, photo: Blob, signal: AbortSignal | undefined) {
+  /** Sets a new contact's photo; resolves to why it couldn't be, if so. */
+  async #putPhoto(
+    id: string,
+    photo: Blob,
+    signal: AbortSignal | undefined,
+  ): Promise<MailError | undefined> {
     try {
       await this.#http.putBlob(
         `me/contacts/${enc(id)}/photo/$value`,
         photo,
         signal,
       );
+      return undefined;
     } catch (error) {
-      if (signal?.aborted) throw error;
+      return asMailError(error);
     }
   }
 
+  /** Gives a contact without a photo the first one the others have. */
+  async #adoptPhoto(
+    contact: Contact,
+    others: readonly Contact[],
+    signal: AbortSignal | undefined,
+  ): Promise<{ readonly contact: Contact; readonly photoError?: MailError }> {
+    try {
+      if (await this.photo(contact, signal)) return { contact };
+      for (const other of others) {
+        const photo = await this.photo(other, signal);
+        if (!photo) continue;
+        if (!this.capabilities.photos.change) throw photosFixed();
+        return { contact: await this.#replacePhoto(contact, photo, signal) };
+      }
+      return { contact };
+    } catch (error) {
+      return { contact, photoError: asMailError(error) };
+    }
+  }
+
+  /**
+   * The contacts with everything Graph has of them, by id, and the ones that
+   * couldn't be read. Contacts that no longer exist are in neither.
+   */
+  async #readWhole(
+    contacts: readonly Contact[],
+    signal: AbortSignal | undefined,
+  ): Promise<{ whole: Map<string, GraphContact>; unread: KeptContact[] }> {
+    const answers = await this.#http.batch<GraphContact>(
+      contacts.map((contact) => ({
+        method: "GET",
+        path: `me/contacts/${enc(contact.id)}`,
+      })),
+      signal,
+    );
+    const whole = new Map<string, GraphContact>();
+    const unread: KeptContact[] = [];
+    for (const [index, contact] of contacts.entries()) {
+      const answer = answers[index];
+      if (answer?.ok) whole.set(contact.id, answer.body);
+      else if (answer && answer.error.code !== "not-found")
+        unread.push({ contact, error: answer.error });
+    }
+    return { whole, unread };
+  }
+
   /** A created contact, with undo deleting it. */
-  #written(created: GraphContact, book: AddressBookId): ContactWrite {
+  #written(
+    created: GraphContact,
+    book: AddressBookId,
+    photoError?: MailError,
+  ): ContactWrite {
     return {
       contact: toContact(created, book),
+      ...(photoError ? { photoError } : {}),
       undo: async (signal) => {
         const result = await this.#deleteOne(created.id, signal);
         if (!result.ok && result.error.code !== "not-found") throw result.error;
@@ -875,13 +1038,58 @@ function writeError(error: unknown): unknown {
       "The contact was changed somewhere else.",
       { status: error.status, cause: error, reason: "contactChanged" },
     );
-  if (error.code === "not-found")
-    return new MailError("not-found", "The contact no longer exists.", {
-      status: error.status ?? 404,
-      cause: error,
-      reason: "contactGone",
-    });
+  if (error.code === "not-found") return contactGone(error);
   return error;
+}
+
+const contactGone = (cause?: MailError) =>
+  new MailError("not-found", "The contact no longer exists.", {
+    status: cause?.status ?? 404,
+    cause,
+    reason: "contactGone",
+  });
+
+const photosFixed = () =>
+  new MailError(
+    "unavailable",
+    "Outlook.com accounts can't change their contacts' photos.",
+  );
+
+/**
+ * What merging changes of the properties action0 doesn't show: empty ones
+ * are filled from the others, lists joined; and how they were `before`.
+ */
+function hiddenOf(
+  mine: GraphContact,
+  others: readonly GraphContact[],
+): { merged: Record<string, unknown>; before: Record<string, unknown> } {
+  const value = (graph: GraphContact, key: string): unknown =>
+    (graph as unknown as Record<string, unknown>)[key];
+  const texts = (graph: GraphContact, key: string) => {
+    const list = value(graph, key);
+    return Array.isArray(list)
+      ? list.filter((item): item is string => typeof item === "string")
+      : [];
+  };
+  const merged: Record<string, unknown> = {};
+  const before: Record<string, unknown> = {};
+  for (const key of HIDDEN_TEXTS) {
+    if (value(mine, key)) continue;
+    const filled = others.map((other) => value(other, key)).find(Boolean);
+    if (filled === undefined) continue;
+    merged[key] = filled;
+    before[key] = null;
+  }
+  for (const key of HIDDEN_LISTS) {
+    const has = texts(mine, key);
+    const all = [
+      ...new Set([...has, ...others.flatMap((other) => texts(other, key))]),
+    ];
+    if (all.length === has.length) continue;
+    merged[key] = all;
+    before[key] = has;
+  }
+  return { merged, before };
 }
 
 function groupOf(category: GraphCategory): ContactGroup {

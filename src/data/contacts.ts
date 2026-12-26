@@ -1,7 +1,6 @@
 import {
   skipToken,
   useQueries,
-  useQuery,
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
@@ -200,39 +199,21 @@ export function useContactsData(): readonly ContactSourceState[] {
   });
 }
 
-/** One source's contacts, loaded when the source can (for the mail link). */
-export function useSourceContacts(source: ContactSource | undefined) {
-  const queryClient = useQueryClient();
-  const access = useSyncExternalStore(
-    source?.provider.subscribe ?? noSubscription,
-    () => source?.provider.access() ?? "missing",
-  );
-  return useQuery({
-    queryKey: queryKeys.contacts(source?.key ?? ""),
-    queryFn:
-      source && access !== "missing"
-        ? ({ signal }) => loadContacts(queryClient, source, signal)
-        : skipToken,
-    staleTime: CONTACTS_REFRESH_MS,
-    refetchInterval: CONTACTS_REFRESH_MS,
-  });
-}
-
-const noSubscription = () => () => undefined;
-
 /**
  * A source's contacts, loading them if needed (e.g. to find a sender
- * before opening the contacts). Undefined when the source can't load.
+ * before opening the contacts), or whenever they're older than `staleTime`.
+ * Undefined when access to them isn't allowed; rejects when loading fails.
  */
 export async function ensureContacts(
   queryClient: QueryClient,
   source: ContactSource,
+  staleTime = CONTACTS_REFRESH_MS,
 ): Promise<ContactSnapshot | undefined> {
   if (source.provider.access() === "missing") return undefined;
   return queryClient.query({
     queryKey: queryKeys.contacts(source.key),
     queryFn: ({ signal }) => loadContacts(queryClient, source, signal),
-    staleTime: CONTACTS_REFRESH_MS,
+    staleTime,
   });
 }
 

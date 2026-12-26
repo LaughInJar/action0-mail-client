@@ -262,6 +262,8 @@ export interface PeopleContactGroupsResponse {
 /** One answer of a People API batch (`people:batchGet`, `people:batchCreateContacts`). */
 export interface PeopleBatchItem {
   httpStatusCode?: number;
+  /** The resource name asked for (`batchGet`); the person's may be a newer one. */
+  requestedResourceName?: string;
   person?: PeoplePerson;
   status?: { code?: number; message?: string };
 }

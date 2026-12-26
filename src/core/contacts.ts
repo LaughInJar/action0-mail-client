@@ -211,6 +211,20 @@ export interface ContactWrite {
    * the fields that were changed (resolving to the contact as it is then).
    */
   readonly undo: (signal?: AbortSignal) => Promise<Contact | undefined>;
+  /**
+   * Why its picture couldn't be stored, although the contact was: it can be
+   * sent again with {@link ContactsProvider.setPhoto}.
+   */
+  readonly photoError?: MailError;
+}
+
+/** A group that was asked for. */
+export interface CreatedGroup extends ContactGroup {
+  /**
+   * There was one with that name already (Outlook's categories, which mail
+   * uses too): taking the change back must not delete it.
+   */
+  readonly existed?: true;
 }
 
 /** A group that was changed (renamed, recoloured), and how to take it back. */
@@ -236,13 +250,30 @@ export interface ProgressOptions {
   readonly signal?: AbortSignal;
 }
 
+/** A contact that couldn't be deleted, and why. */
+export interface KeptContact {
+  readonly contact: Contact;
+  readonly error: MailError;
+}
+
+/** Deleted contacts that are back. */
+export interface RestoredContacts {
+  readonly contacts: readonly Contact[];
+  /** How many had a picture that couldn't be brought back. */
+  readonly photosLost: number;
+}
+
 /** Contacts that were deleted, and how to bring them back. */
 export interface ContactRemoval {
+  /** The ones that are still there (the others are gone). */
+  readonly failed: readonly KeptContact[];
   /**
    * Creates them again: exactly as they were where the provider can
    * (CardDAV), else as new contacts with the same fields, groups and photo.
+   * If some can't be created it rejects, and goes on with those when it's
+   * called again; it resolves to all of them.
    */
-  readonly undo: (signal?: AbortSignal) => Promise<readonly Contact[]>;
+  readonly undo: (signal?: AbortSignal) => Promise<RestoredContacts>;
 }
 
 /**
@@ -284,7 +315,9 @@ export interface ContactsProvider {
   /**
    * Creates many (an import), in batches where the provider has them.
    * Each result is in the place of its contact: the write, or why that one
-   * failed. Rejects only when nothing could be tried.
+   * failed. Rejects only when nothing could be tried. When `signal` aborts,
+   * what is under way is finished and the results so far come back (fewer
+   * than were asked for), so whatever was created is known.
    */
   createMany(
     book: AddressBookId,
@@ -305,12 +338,30 @@ export interface ContactsProvider {
     fields: ContactFields,
     signal?: AbortSignal,
   ): Promise<ContactWrite>;
+  /**
+   * The first half of merging: writes `fields` (see {@link mergeFields}) to
+   * `keep`, and gives it what the others have besides them, so nothing is
+   * lost when they're deleted next: details action0 doesn't show (where
+   * there can only be one, `keep`'s stays), and a picture if it has none.
+   * The others aren't changed. Rejects like {@link update}.
+   */
+  mergeInto(
+    keep: Contact,
+    others: readonly Contact[],
+    fields: ContactFields,
+    signal?: AbortSignal,
+  ): Promise<ContactWrite>;
+  /**
+   * Deletes contacts, after reading them whole (one that can't be read
+   * isn't deleted: it couldn't be brought back). Rejects only when none
+   * was deleted.
+   */
   remove(
     contacts: readonly Contact[],
     signal?: AbortSignal,
   ): Promise<ContactRemoval>;
-  /** Creates a group (only with `groups`). */
-  createGroup(name: string, signal?: AbortSignal): Promise<ContactGroup>;
+  /** Creates a group (only with `groups`), or finds the one with that name. */
+  createGroup(name: string, signal?: AbortSignal): Promise<CreatedGroup>;
   /**
    * Renames a group (only with `renameGroups`). vCard categories: every
    * card with it is rewritten.
@@ -380,8 +431,11 @@ export interface CardToWrite {
 
 /** Reading and writing vCard files (import and export). */
 export interface ContactCards {
-  /** The cards in a .vcf file (vCard 2.1, 3.0 and 4.0); unreadable ones are skipped. */
-  readonly parse: (text: string) => Promise<readonly ParsedCard[]>;
+  /**
+   * The cards in a .vcf file (vCard 2.1, 3.0 and 4.0); unreadable ones are
+   * skipped. Give the file's bytes: old files aren't always UTF-8.
+   */
+  readonly parse: (file: string | Uint8Array) => Promise<readonly ParsedCard[]>;
   /** One .vcf file (vCard 3.0) with these contacts. */
   readonly format: (cards: readonly CardToWrite[]) => Promise<string>;
 }
@@ -678,21 +732,34 @@ export function mergeFields(
   }, base);
 }
 
+/** A value a source has no room for (see {@link fitTo}). */
+export interface LeftOut {
+  readonly field:
+    "emails" | "phones" | "addresses" | "websites" | "birthday" | "groups";
+  /** The value as text; empty for a birthday (without a year) and groups. */
+  readonly value: string;
+}
+
 /**
  * The fields as a source can hold them: kinds it lacks become one it has
- * (where there's room), and what doesn't fit is left out (`dropped`).
+ * (where there's room), and what doesn't fit is left out (`leftOut`).
  */
 export function fitTo(
   capabilities: ContactCapabilities,
   fields: ContactFields,
-): { readonly fields: ContactFields; readonly dropped: boolean } {
-  let dropped = false;
-  const capped = <T>(list: readonly T[], max: number | undefined): T[] => {
+): { readonly fields: ContactFields; readonly leftOut: readonly LeftOut[] } {
+  const leftOut: LeftOut[] = [];
+  const capped = <T extends { readonly value: string }>(
+    field: LeftOut["field"],
+    list: readonly T[],
+    max: number | undefined,
+  ): T[] => {
     if (max === undefined || list.length <= max) return [...list];
-    dropped = true;
+    for (const { value } of list.slice(max)) leftOut.push({ field, value });
     return list.slice(0, max);
   };
   const emails = capped(
+    "emails",
     capabilities.emailKinds
       ? fields.emails
       : fields.emails.map(({ value }) => ({ value, kind: "other" as const })),
@@ -707,7 +774,7 @@ export function fitTo(
     const order: PhoneKind[] = [phone.kind, "mobile", "home", "work", "other"];
     const kind = order.find(room);
     if (!kind) {
-      dropped = true;
+      leftOut.push({ field: "phones", value: phone.value });
       return [];
     }
     counts.set(kind, (counts.get(kind) ?? 0) + 1);
@@ -723,7 +790,7 @@ export function fitTo(
         !(capabilities.oneAddressPerKind && used.has(candidate)),
     );
     if (!kind) {
-      dropped = true;
+      leftOut.push({ field: "addresses", value: addressText(address) });
       return [];
     }
     used.add(kind);
@@ -731,6 +798,7 @@ export function fitTo(
   });
 
   const websites = capped(
+    "websites",
     capabilities.websiteKinds
       ? fields.websites
       : fields.websites.map(({ value }) => ({ value, kind: "work" as const })),
@@ -740,7 +808,10 @@ export function fitTo(
   const birthdayFits =
     fields.birthday !== undefined &&
     !(capabilities.birthdayYear && fields.birthday.year === undefined);
-  if (fields.birthday && !birthdayFits) dropped = true;
+  if (fields.birthday && !birthdayFits)
+    leftOut.push({ field: "birthday", value: "" });
+  if (!capabilities.groups && fields.groupIds.length > 0)
+    leftOut.push({ field: "groups", value: "" });
   const { birthday: _birthday, ...rest } = fields;
   return {
     fields: {
@@ -752,9 +823,136 @@ export function fitTo(
       ...(birthdayFits ? { birthday: fields.birthday } : {}),
       groupIds: capabilities.groups ? fields.groupIds : [],
     },
-    dropped: dropped || (!capabilities.groups && fields.groupIds.length > 0),
+    leftOut,
   };
 }
+
+/** An address on one line. */
+const addressText = (address: PostalAddress) =>
+  [
+    address.street,
+    [address.postalCode, address.city].filter(Boolean).join(" "),
+    address.region,
+    address.country,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+/** The parts of a contact that hold one value each. */
+export type SingleField =
+  | "given"
+  | "middle"
+  | "family"
+  | "nickname"
+  | "company"
+  | "title"
+  | "department"
+  | "birthday"
+  | "notes";
+
+/**
+ * Puts the changes made to a contact onto a newer version of it: `mine`
+ * was made from `base`, which has become `theirs` meanwhile. Lists are
+ * joined value by value (what either side added is there, what either side
+ * took away is gone). Where both sides changed the same single value
+ * differently, that's a conflict, and `prefer` says whose is taken.
+ */
+export function rebaseFields(
+  base: ContactFields,
+  mine: ContactFields,
+  theirs: ContactFields,
+  prefer: "mine" | "theirs" = "mine",
+): {
+  readonly fields: ContactFields;
+  readonly conflicts: readonly SingleField[];
+} {
+  const [from, own, other] = [base, mine, theirs].map(normalized) as [
+    ContactFields,
+    ContactFields,
+    ContactFields,
+  ];
+  const conflicts: SingleField[] = [];
+  const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
+  const single = <T>(
+    field: SingleField,
+    value: (of: ContactFields) => T,
+  ): T => {
+    const [before, ours, now] = [value(from), value(own), value(other)];
+    if (same(ours, before) || same(ours, now)) return now;
+    if (same(now, before)) return ours;
+    conflicts.push(field);
+    return prefer === "mine" ? ours : now;
+  };
+  const list = <T>(
+    value: (of: ContactFields) => readonly T[],
+    key: (item: T) => string,
+  ): readonly T[] => {
+    const [before, ours, now] = [value(from), value(own), value(other)];
+    if (same(now, before)) return ours;
+    if (same(ours, before)) return now;
+    const byKey = (items: readonly T[]) =>
+      new Map(items.map((item) => [key(item), item]));
+    const [was, has] = [byKey(before), byKey(ours)];
+    const kept = now.flatMap((item) => {
+      const at = key(item);
+      const [old, changed] = [was.get(at), has.get(at)];
+      if (changed === undefined) return old === undefined ? [item] : [];
+      // Its kind: the one that was changed here, else theirs.
+      return [old !== undefined && same(old, changed) ? item : changed];
+    });
+    const there = byKey(kept);
+    return [
+      ...kept,
+      ...ours.filter((item) => !was.has(key(item)) && !there.has(key(item))),
+    ];
+  };
+  const birthday = single("birthday", (of) => of.birthday);
+  const fields: ContactFields = {
+    name: {
+      given: single("given", (of) => of.name.given),
+      middle: single("middle", (of) => of.name.middle),
+      family: single("family", (of) => of.name.family),
+    },
+    nickname: single("nickname", (of) => of.nickname),
+    emails: list(
+      (of) => of.emails,
+      (email) => email.value.toLowerCase(),
+    ),
+    phones: list(
+      (of) => of.phones,
+      (phone) => phone.value,
+    ),
+    organization: {
+      company: single("company", (of) => of.organization.company),
+      title: single("title", (of) => of.organization.title),
+      department: single("department", (of) => of.organization.department),
+    },
+    addresses: list((of) => of.addresses, addressKey),
+    ...(birthday ? { birthday } : {}),
+    websites: list(
+      (of) => of.websites,
+      (site) => site.value.toLowerCase(),
+    ),
+    notes: single("notes", (of) => of.notes),
+    groupIds: list(
+      (of) => of.groupIds,
+      (id) => id,
+    ),
+  };
+  return { fields, conflicts };
+}
+
+/** JSON with sorted keys, so equal values compare equal however they were made. */
+const canonical = (value: unknown): string =>
+  value === undefined
+    ? ""
+    : JSON.stringify(value, (_key, inner: unknown) =>
+        inner && typeof inner === "object" && !Array.isArray(inner)
+          ? Object.fromEntries(
+              Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : 1)),
+            )
+          : inner,
+      );
 
 /** Whether two sets of fields are the same (what a save would change). */
 export function sameFields(a: ContactFields, b: ContactFields): boolean {

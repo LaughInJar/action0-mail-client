@@ -186,11 +186,13 @@ Why action0 is built the way it is. Each entry gives the context, the decision, 
 - Google's write scope is asked for on the first change; Outlook's `Contacts.ReadWrite` has its own consent, like the calendar. Nobody reconnects.
 - Deleting is undone by creating the contacts again: CardDAV puts the same card back; Google and Outlook create new contacts with every field they had, read before deleting.
 - Duplicates are merged within one account only.
+- Nothing half done is thrown away: contacts that were deleted stay deleted when others can't be, a merged contact stays when a duplicate can't be deleted, a contact stays when its picture fails; the message names both parts and offers Undo. Taking a merge back because a deletion failed would lose what only the deleted ones had.
+- A contact changed elsewhere while it's being edited keeps both changes; action0 asks only when both changed the same detail.
 - New CardDAV cards and exported files are vCard 3.0.
 
 **Why.** Contacts are as personal as mail, so the rule against keeping mail content applies, and a few thousand contacts load quickly. Handing the snapshot back keeps providers free of caches while still fetching only changes. Asking for the write permission when it's first needed keeps reading working for everyone without a wave of reconnects. Recreating is the only undo Google and Outlook allow, and asking before every delete would go against "undo wherever possible". Merging across accounts would move data between providers, and the same person in two accounts is often intended. vCard 3.0 is what every server and phone reads (iCloud wants it).
 
-**Trade-offs.** Every start loads the address books again; a contact brought back on Google or Outlook has a new id; Outlook keeps pictures for undo only when 20 contacts or fewer are deleted; Google's lists lag behind its writes, so refreshes wait while a change is on its way; pictures can't be changed yet.
+**Trade-offs.** Every start loads the address books again; a contact brought back on Google or Outlook has a new id; Outlook keeps pictures for undo only when 20 contacts or fewer are deleted; Google's lists lag behind its writes, so refreshes wait while a change is on its way; an Outlook contact keeps a picture it got by merging, since Graph can't remove one.
 
 ## A fixed way of working
 

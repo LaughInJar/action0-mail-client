@@ -108,6 +108,8 @@ const enReasons: Reasons = {
   contactChanged: () =>
     "This contact was changed somewhere else meanwhile. It shows as it is now; try again.",
   contactGone: () => "This contact no longer exists.",
+  photoLost: () =>
+    "The previous picture couldn’t be loaded, so it can’t be brought back.",
   addressBookReadOnly: () => "Contacts in this address book can’t be changed.",
   contactsLoginRefused: (p) =>
     `${p.service ?? "The contacts server"} refused the login. Set up the calendar and contacts server again with the right password.`,
@@ -223,6 +225,8 @@ const deReasons: Reasons = {
   contactChanged: () =>
     "Dieser Kontakt wurde inzwischen woanders geändert. Er wird jetzt so angezeigt, wie er ist; versuch es noch einmal.",
   contactGone: () => "Diesen Kontakt gibt es nicht mehr.",
+  photoLost: () =>
+    "Das frühere Foto konnte nicht geladen werden und lässt sich daher nicht zurückholen.",
   addressBookReadOnly: () =>
     "Kontakte in diesem Adressbuch können nicht geändert werden.",
   contactsLoginRefused: (p) =>

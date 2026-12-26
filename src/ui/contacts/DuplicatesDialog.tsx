@@ -14,6 +14,7 @@ import { BUTTON, HINT, PRIMARY } from "../common/formStyles";
 import { IconButton } from "../common/IconButton";
 import { Sheet } from "../common/Sheet";
 import { ContactAvatar } from "./ContactAvatar";
+import { leftOutText } from "./format";
 import { useContactActions } from "./useContactActions";
 
 /** One line of what a merged contact has ("anna@x, +43 …"). */
@@ -120,13 +121,20 @@ export function DuplicatesDialog({
                 <div className="text-xs break-words text-zinc-600 dark:text-zinc-300">
                   {summaryOf(fitted.fields)}
                 </div>
-                {fitted.dropped && <p className={HINT}>{c.dropsValues}</p>}
+                {fitted.leftOut.length > 0 && (
+                  <p className={HINT}>
+                    {c.leavesOut(leftOutText(fitted.leftOut, t))}
+                  </p>
+                )}
               </div>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => {
-                  void run(() => actions.merge(source, set.contacts));
+                  // What doesn't fit is said above.
+                  void run(() =>
+                    actions.merge(source, set.contacts, { shown: true }),
+                  );
                 }}
                 className={BUTTON}
               >

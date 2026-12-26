@@ -116,7 +116,10 @@ export function useVcardFiles() {
         try {
           const parsed = (
             await Promise.all(
-              vcards.map(async (file) => cards.parse(await file.text())),
+              // The bytes: old files aren't always UTF-8.
+              vcards.map(async (file) =>
+                cards.parse(new Uint8Array(await file.arrayBuffer())),
+              ),
             )
           ).flat();
           if (parsed.length === 0) {

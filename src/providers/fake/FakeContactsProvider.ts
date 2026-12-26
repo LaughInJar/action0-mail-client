@@ -98,6 +98,12 @@ export class FakeContactsProvider implements ContactsProvider {
   #revision = 1;
   /** Set to make every change fail (tests). */
   failWrites = false;
+  /** Set to make storing pictures fail, though the contact is saved (tests). */
+  failPhotos = false;
+  /** Set to make changing a group's colour fail (tests). */
+  failColors = false;
+  /** Contacts that can't be deleted, by display name (tests). */
+  readonly undeletable = new Set<string>();
   /** How often {@link load} ran (tests). */
   loads = 0;
 
@@ -151,7 +157,11 @@ export class FakeContactsProvider implements ContactsProvider {
     signal?: AbortSignal,
   ): Promise<ContactWrite> {
     await this.#refuseIfFailing(signal);
-    return this.#create(book, contact);
+    if (!contact.photo || !this.failPhotos) return this.#create(book, contact);
+    return {
+      ...this.#create(book, { fields: contact.fields }),
+      photoError: refused(),
+    };
   }
 
   async createMany(
@@ -162,12 +172,14 @@ export class FakeContactsProvider implements ContactsProvider {
       readonly signal?: AbortSignal;
     } = {},
   ): Promise<readonly (ContactWrite | MailError)[]> {
-    await this.#refuseIfFailing(options.signal);
-    return contacts.map((contact, index) => {
-      const write = this.#create(book, contact);
-      options.onProgress?.(index + 1);
-      return write;
-    });
+    await this.#refuseIfFailing();
+    const results: ContactWrite[] = [];
+    for (const contact of contacts) {
+      if (options.signal?.aborted) break;
+      results.push(this.#create(book, contact));
+      options.onProgress?.(results.length);
+    }
+    return results;
   }
 
   async update(
@@ -176,18 +188,40 @@ export class FakeContactsProvider implements ContactsProvider {
     signal?: AbortSignal,
   ): Promise<ContactWrite> {
     await this.#refuseIfFailing(signal);
-    const before = this.#find(contact);
-    if (before.version !== contact.version)
-      throw new MailError("provider", "The contact was changed.", {
-        status: 412,
-        reason: "contactChanged",
-      });
+    const before = this.#current(contact);
     const after = this.#write(before, fields);
     return {
       contact: after,
       undo: async (undoSignal) => {
         await this.#refuseIfFailing(undoSignal);
-        return this.#write(this.#find(after), before);
+        return this.#write(this.#current(after), before);
+      },
+    };
+  }
+
+  async mergeInto(
+    keep: Contact,
+    others: readonly Contact[],
+    fields: ContactFields,
+    signal?: AbortSignal,
+  ): Promise<ContactWrite> {
+    const write = await this.update(keep, fields, signal);
+    const photo = this.#photos.has(keep.id)
+      ? undefined
+      : others.flatMap((other) => this.#photos.get(other.id) ?? [])[0];
+    if (!photo) return write;
+    const merged = this.#withPhoto(write.contact, photo);
+    return {
+      contact: merged,
+      undo: async (undoSignal) => {
+        await this.#refuseIfFailing(undoSignal);
+        const current = this.#current(merged);
+        return this.#write(
+          this.capabilities.photos.remove
+            ? this.#withPhoto(current, null)
+            : current,
+          keep,
+        );
       },
     };
   }
@@ -197,21 +231,31 @@ export class FakeContactsProvider implements ContactsProvider {
     signal?: AbortSignal,
   ): Promise<ContactRemoval> {
     await this.#refuseIfFailing(signal);
-    const removed = contacts.map((contact) => this.#find(contact));
+    const failed = contacts
+      .filter((contact) => this.undeletable.has(contact.displayName))
+      .map((contact) => ({ contact, error: refused() }));
+    if (failed[0] && failed.length === contacts.length) throw failed[0].error;
+    const removed = contacts
+      .filter((contact) => !this.undeletable.has(contact.displayName))
+      .map((contact) => this.#find(contact));
     const ids = new Set(removed.map((contact) => contact.id));
     this.#contacts = this.#contacts.filter((contact) => !ids.has(contact.id));
     this.#revision++;
     return {
+      failed,
       undo: async (undoSignal) => {
         await this.#refuseIfFailing(undoSignal);
         // Like Google and Outlook: back as new contacts.
-        return removed.map((contact) => {
-          const photo = this.#photos.get(contact.id);
-          return this.#create(contact.addressBookId, {
-            fields: contact,
-            ...(photo ? { photo } : {}),
-          }).contact;
-        });
+        return {
+          contacts: removed.map((contact) => {
+            const photo = this.#photos.get(contact.id);
+            return this.#create(contact.addressBookId, {
+              fields: contact,
+              ...(photo ? { photo } : {}),
+            }).contact;
+          }),
+          photosLost: 0,
+        };
       },
     };
   }
@@ -260,6 +304,7 @@ export class FakeContactsProvider implements ContactsProvider {
     signal?: AbortSignal,
   ): Promise<GroupWrite> {
     await this.#refuseIfFailing(signal);
+    if (this.failColors) throw refused();
     const before = this.#group(group.id);
     const color = this.capabilities.groupColors?.find(
       (candidate) => candidate.id === colorId,
@@ -320,6 +365,7 @@ export class FakeContactsProvider implements ContactsProvider {
     signal?: AbortSignal,
   ): Promise<ContactWrite> {
     await this.#refuseIfFailing(signal);
+    if (this.failPhotos) throw refused();
     if (photo === null && !this.capabilities.photos.remove)
       throw new MailError("unavailable", "Photos can't be removed here.");
     const before = this.#find(contact);
@@ -481,6 +527,17 @@ export class FakeContactsProvider implements ContactsProvider {
     return contact;
   }
 
+  /** The stored contact, refused if it was changed since `contact` was read. */
+  #current(contact: Contact): Contact {
+    const stored = this.#find(contact);
+    if (stored.version !== contact.version)
+      throw new MailError("provider", "The contact was changed.", {
+        status: 412,
+        reason: "contactChanged",
+      });
+    return stored;
+  }
+
   #find(contact: Contact): Contact {
     const found = this.#contacts.find(
       (candidate) => candidate.id === contact.id,
@@ -507,11 +564,7 @@ export class FakeContactsProvider implements ContactsProvider {
 
   async #refuseIfFailing(signal?: AbortSignal) {
     await this.#delay(signal);
-    if (this.failWrites)
-      throw new MailError("provider", "The demo server refused the change.", {
-        status: 500,
-        reason: "demoRefused",
-      });
+    if (this.failWrites) throw refused();
     if (this.#access !== "granted")
       throw new MailError("unavailable", "Changing contacts isn't allowed.", {
         status: 403,
@@ -519,6 +572,12 @@ export class FakeContactsProvider implements ContactsProvider {
       });
   }
 }
+
+const refused = () =>
+  new MailError("provider", "The demo server refused the change.", {
+    status: 500,
+    reason: "demoRefused",
+  });
 
 /** The fields without what the flavour can't hold (Outlook's email kinds). */
 function normalizeFor(

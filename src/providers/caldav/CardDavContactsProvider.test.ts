@@ -241,7 +241,7 @@ describe("CardDavContactsProvider", () => {
       dav.requests.filter((request) => request.method === "DELETE"),
     ).toHaveLength(2);
     const back = await removal.undo();
-    expect(back.map((c) => c.displayName)).toEqual([
+    expect(back.contacts.map((c) => c.displayName)).toEqual([
       "Anna Berger",
       "Max Huber",
     ]);
@@ -249,16 +249,108 @@ describe("CardDavContactsProvider", () => {
     expect(dav.cardText("contacts", "max.vcf")).toBe(max);
   });
 
-  it("puts back what it deleted when a later delete fails", async () => {
+  it("keeps what it deleted when another can't be, and undo brings that back", async () => {
     const { provider, dav } = setup();
     const { byName } = await loaded(provider);
     const a = byName("Anna Berger");
     const m = byName("Max Huber");
-    dav.editCard("contacts", "max.vcf", max.replace("Max", "Maximilian"));
-    await expect(provider.remove([a, m])).rejects.toMatchObject({
-      reason: "contactChanged",
-    });
+    const changed = max.replace("Max", "Maximilian");
+    dav.editCard("contacts", "max.vcf", changed);
+    const removal = await provider.remove([m, a]);
+    expect(removal.failed).toMatchObject([
+      { contact: { id: m.id }, error: { reason: "contactChanged" } },
+    ]);
+    expect(dav.cardText("contacts", "anna.vcf")).toBeUndefined();
+    expect(dav.cardText("contacts", "max.vcf")).toBe(changed);
+
+    const back = await removal.undo();
+    expect(back.contacts.map((c) => c.displayName)).toEqual(["Anna Berger"]);
     expect(dav.cardText("contacts", "anna.vcf")).toBe(anna);
+  });
+
+  it("fails when none of the contacts can be deleted", async () => {
+    const { provider, dav } = setup();
+    const { byName } = await loaded(provider);
+    dav.intercept((request) =>
+      request.method === "DELETE"
+        ? { status: 500, headers: {}, body: "" }
+        : undefined,
+    );
+    await expect(
+      provider.remove([byName("Anna Berger"), byName("Max Huber")]),
+    ).rejects.toMatchObject({ code: "provider", status: 500 });
+  });
+
+  it("goes on with an undo that failed halfway, without doubling anything", async () => {
+    const { provider, dav } = setup();
+    const { byName } = await loaded(provider);
+    const removal = await provider.remove([
+      byName("Anna Berger"),
+      byName("Max Huber"),
+    ]);
+    dav.intercept((request) =>
+      request.method === "PUT" && request.url.endsWith("max.vcf")
+        ? { status: 503, headers: {}, body: "" }
+        : undefined,
+    );
+    await expect(removal.undo()).rejects.toMatchObject({ status: 503 });
+    expect(dav.cardText("contacts", "anna.vcf")).toBe(anna);
+    dav.intercept(undefined);
+    const back = await removal.undo();
+    expect(back.contacts.map((c) => c.displayName)).toEqual([
+      "Anna Berger",
+      "Max Huber",
+    ]);
+    expect(dav.cardText("contacts", "max.vcf")).toBe(max);
+  });
+
+  it("merges a card into another with what action0 doesn't show, undoably", async () => {
+    const annaToo = [
+      "BEGIN:VCARD",
+      "VERSION:3.0",
+      "N:Berger;Anna;;;",
+      "FN:Anna Berger 2",
+      "item1.TEL:+43 1 999",
+      "item1.X-ABLabel:Assistant",
+      "X-SPOUSE:Paul",
+      "X-CUSTOM:kept",
+      "UID:anna2",
+      "END:VCARD",
+      "",
+    ].join("\r\n");
+    const { provider, dav } = setup({
+      addressBooks: {
+        contacts: {
+          "anna.vcf": anna.replace(/^PHOTO.*\r\n/m, ""),
+          "anna2.vcf": annaToo.replace(
+            "UID:anna2",
+            "PHOTO;ENCODING=b;TYPE=JPEG:QUJD\r\nUID:anna2",
+          ),
+        },
+      },
+    });
+    const before = dav.cardText("contacts", "anna.vcf");
+    const { byName } = await loaded(provider);
+    const keep = byName("Anna Berger");
+    const other = byName("Anna Berger 2");
+    const write = await provider.mergeInto(keep, [other], {
+      ...keep,
+      phones: [...keep.phones, ...other.phones],
+    });
+    const text = dav.cardText("contacts", "anna.vcf") ?? "";
+    expect(text).toMatch(
+      /item(\d+)\.TEL:\+43 1 999\r\nitem\1\.X-ABLabel:Assistant/,
+    );
+    expect(text).toContain("X-SPOUSE:Paul\r\n");
+    expect(text).toContain("X-CUSTOM:kept\r\n");
+    expect(text).toContain("PHOTO;ENCODING=b;TYPE=JPEG:QUJD\r\n");
+    expect(text).toContain("UID:anna\r\n");
+    expect(text).not.toContain("UID:anna2");
+    expect(write.contact.photo).toBeDefined();
+    // The other one is only read.
+    expect(dav.cardText("contacts", "anna2.vcf")).toContain("UID:anna2");
+    await write.undo();
+    expect(dav.cardText("contacts", "anna.vcf")).toBe(before);
   });
 
   it("keeps read-only address books read-only", async () => {

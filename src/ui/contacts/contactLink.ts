@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
-import type { ContactSnapshot } from "../../core/contacts";
+import type { Contact, ContactSnapshot } from "../../core/contacts";
 import type { AccountId } from "../../core/ids";
 import type { EmailAddress } from "../../core/model";
 import {
@@ -12,8 +12,9 @@ import {
 } from "../../data/contacts";
 import { queryKeys } from "../../data/keys";
 import { useT } from "../../i18n/context";
-import { useRouter } from "../../state/context";
+import { useRouter, useUiStore } from "../../state/context";
 import type { MenuEntry } from "../common/ContextMenu";
+import { errorMessage } from "../common/errorMessage";
 
 /**
  * The "Add to contacts" / "Show contact" entry for a person in mail of an
@@ -29,6 +30,7 @@ export function useContactLink(): (
   const sources = useContactSources();
   const queryClient = useQueryClient();
   const router = useRouter();
+  const store = useUiStore();
   const t = useT();
   return useCallback(
     (accountId, person) => {
@@ -48,17 +50,18 @@ export function useContactLink(): (
         icon: known ? "user" : "user-plus",
         run: () => {
           const list = listToken({ kind: "source", source: source.key });
-          void ensureContacts(queryClient, source)
-            .catch(() => undefined)
-            .then((snapshot) => {
+          const show = (found: Contact) => {
+            router.openContacts({
+              list: found.other
+                ? listToken({ kind: "other", source: source.key })
+                : list,
+              contact: contactKeyOf(source.key, found.id),
+            });
+          };
+          ensureContacts(queryClient, source).then(
+            (snapshot) => {
               const found = contactWithAddress(snapshot, person.address);
-              if (found)
-                router.openContacts({
-                  list: found.other
-                    ? listToken({ kind: "other", source: source.key })
-                    : list,
-                  contact: contactKeyOf(source.key, found.id),
-                });
+              if (found) show(found);
               // Not allowed to see the contacts: their list says how to allow it.
               else if (source.provider.access() === "missing")
                 router.openContacts({ list });
@@ -70,10 +73,23 @@ export function useContactLink(): (
                     address: person.address,
                   },
                 });
-            });
+            },
+            (error: unknown) => {
+              if (known) {
+                show(known);
+                return;
+              }
+              // Not knowing whether the person is there, a new contact
+              // might be the second one.
+              store.getState().showToast({
+                message: t.contacts.couldntLoad(errorMessage(error, t)),
+                tone: "error",
+              });
+            },
+          );
         },
       };
     },
-    [sources, queryClient, router, t],
+    [sources, queryClient, router, store, t],
   );
 }

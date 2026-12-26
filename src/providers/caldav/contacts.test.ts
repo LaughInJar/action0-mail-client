@@ -117,6 +117,40 @@ describe("CardDavAddressBooks", () => {
     ).toEqual(["j.oe@example.at"]);
   });
 
+  it("searches the other address books when one can't be read", async () => {
+    let now = 0;
+    const dav = fakeDavServer({
+      connected: [KEY],
+      addressBooks: {
+        contacts: { "anna.vcf": anna },
+        shared: { "max.vcf": max },
+      },
+    });
+    const servers = createCalendarServers(dav.bridge);
+    const books = new CardDavAddressBooks({
+      bridge: dav.bridge,
+      key: KEY,
+      servers,
+      now: () => now,
+    });
+    const refuse = (path: string) => {
+      dav.intercept((request) =>
+        request.url.includes(path)
+          ? { status: 403, headers: {}, body: "" }
+          : undefined,
+      );
+    };
+    refuse("/shared/");
+    expect(
+      (await books.search("berger")).map((match) => match.address.address),
+    ).toEqual(["anna@example.org", "anna.berger@work.example"]);
+
+    // None can: that's an error, not "nobody found".
+    now += 60 * 60_000;
+    refuse("/");
+    await expect(books.search("huber")).rejects.toThrow();
+  });
+
   it("goes on loading for the next letter when a search is dropped", async () => {
     // At every point of the load: listing the books, their changes, the cards.
     for (let steps = 1; steps < 40; steps++) {

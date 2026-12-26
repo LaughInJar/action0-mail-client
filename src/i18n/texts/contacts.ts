@@ -116,6 +116,21 @@ const en = {
   discardTitle: "Discard your changes?",
   discardMessage: "The contact keeps what it had.",
   discard: "Discard",
+  goneWhileEditing:
+    "This contact was deleted somewhere else meanwhile. Saving creates it again.",
+  noRoomFor: (values: string) =>
+    `This account has no room for: ${values}. That won’t be saved.`,
+  withoutYear: "the birthday (without a year)",
+  noGroups: "the groups",
+  changedTitle: "Changed somewhere else too",
+  changedMessage: (values: string) =>
+    `The same detail was changed here and somewhere else. ${values}`,
+  changedValue: (field: string, mine: string, theirs: string) =>
+    `${field}: here “${mine}”, elsewhere “${theirs}”.`,
+  nothing: "empty",
+  keepMine: "Save mine",
+  keepTheirs: "Keep the others",
+  keepEditing: "Keep editing",
 
   // Toasts.
   created: (name: string) => `Added ${name}`,
@@ -130,6 +145,39 @@ const en = {
       "Merged 1 set of duplicates",
       `Merged ${String(n)} sets of duplicates`,
     ),
+  restored: "Everything is back",
+  photosLost: (n: number) =>
+    plural(
+      n,
+      "Restored, but one photo couldn’t be brought back",
+      `Restored, but ${String(n)} photos couldn’t be brought back`,
+    ),
+  notDeleted: (n: number, reason: string) =>
+    plural(
+      n,
+      `1 contact couldn’t be deleted: ${reason}`,
+      `${String(n)} contacts couldn’t be deleted: ${reason}`,
+    ),
+  duplicatesLeft: (n: number, reason: string) =>
+    plural(
+      n,
+      `1 duplicate couldn’t be deleted: ${reason}`,
+      `${String(n)} duplicates couldn’t be deleted: ${reason}`,
+    ),
+  setsFailed: (n: number, reason: string) =>
+    plural(
+      n,
+      `1 set couldn’t be merged: ${reason}`,
+      `${String(n)} sets couldn’t be merged: ${reason}`,
+    ),
+  photoNotTaken: (reason: string) =>
+    `The photo couldn’t be taken over: ${reason}`,
+  photoNotSaved: (name: string, reason: string) =>
+    `Saved ${name}, but not the photo: ${reason}`,
+  photoNotRemoved: (name: string, reason: string) =>
+    `Saved ${name}, but the photo couldn’t be removed: ${reason}`,
+  resendPhoto: "Send photo again",
+  photoSaved: "The photo is saved",
   couldntSave: (reason: string) => `Couldn’t save: ${reason}`,
   couldntDelete: (reason: string) => `Couldn’t delete: ${reason}`,
   couldntMerge: (reason: string) => `Couldn’t merge: ${reason}`,
@@ -157,6 +205,8 @@ const en = {
   notAPicture: "That isn’t a picture.",
   couldntReadPicture: "The picture couldn’t be read.",
   groupCreated: (name: string) => `Created the group ${name}`,
+  groupWithoutColour: (name: string, reason: string) =>
+    `Created the group ${name}, but it couldn’t get its colour: ${reason}`,
   groupSaved: (name: string) => `Saved the group ${name}`,
   groupDeleted: (name: string) =>
     `Deleted the group ${name} (its contacts are kept)`,
@@ -172,8 +222,10 @@ const en = {
   },
   mergeAll: (n: number) => `Merge all (${String(n)})`,
   mergedPreview: "Becomes",
-  dropsValues:
-    "Not everything fits into one contact of this account; the rest is left out.",
+  leavesOut: (values: string) =>
+    `Not everything fits into one contact of this account. Left out: ${values}.`,
+  leavesOutTitle: "Not everything fits",
+  mergeAnyway: "Merge anyway",
 
   // Import and export.
   importTitle: "Import contacts",
@@ -218,6 +270,15 @@ const en = {
       n,
       `1 contact couldn’t be imported: ${reason}`,
       `${String(n)} contacts couldn’t be imported: ${reason}`,
+    ),
+  importStopped: "Import stopped",
+  importStopping: "Stopping…",
+  importUndone: "The import is undone",
+  importPhotosLost: (n: number) =>
+    plural(
+      n,
+      "1 photo couldn’t be stored",
+      `${String(n)} photos couldn’t be stored`,
     ),
   noWritableBook: "None of your address books can take new contacts.",
   dropToImport: "Drop vCard files to import their contacts",
@@ -343,6 +404,21 @@ const de: typeof en = {
   discardTitle: "Änderungen verwerfen?",
   discardMessage: "Der Kontakt behält, was er hatte.",
   discard: "Verwerfen",
+  goneWhileEditing:
+    "Dieser Kontakt wurde inzwischen woanders gelöscht. Beim Speichern wird er neu angelegt.",
+  noRoomFor: (values: string) =>
+    `Dieses Konto hat keinen Platz für: ${values}. Das wird nicht gespeichert.`,
+  withoutYear: "den Geburtstag (ohne Jahr)",
+  noGroups: "die Gruppen",
+  changedTitle: "Inzwischen auch woanders geändert",
+  changedMessage: (values: string) =>
+    `Dieselbe Angabe wurde hier und woanders geändert. ${values}`,
+  changedValue: (field: string, mine: string, theirs: string) =>
+    `${field}: hier „${mine}“, woanders „${theirs}“.`,
+  nothing: "leer",
+  keepMine: "Meine speichern",
+  keepTheirs: "Die anderen behalten",
+  keepEditing: "Weiter bearbeiten",
 
   created: (name: string) => `${name} hinzugefügt`,
   saved: (name: string) => `${name} gespeichert`,
@@ -356,6 +432,39 @@ const de: typeof en = {
       "1 Gruppe von Duplikaten zusammengeführt",
       `${String(n)} Gruppen von Duplikaten zusammengeführt`,
     ),
+  restored: "Alles ist wieder da",
+  photosLost: (n: number) =>
+    plural(
+      n,
+      "Wiederhergestellt, aber ein Foto ließ sich nicht zurückholen",
+      `Wiederhergestellt, aber ${String(n)} Fotos ließen sich nicht zurückholen`,
+    ),
+  notDeleted: (n: number, reason: string) =>
+    plural(
+      n,
+      `1 Kontakt konnte nicht gelöscht werden: ${reason}`,
+      `${String(n)} Kontakte konnten nicht gelöscht werden: ${reason}`,
+    ),
+  duplicatesLeft: (n: number, reason: string) =>
+    plural(
+      n,
+      `1 Duplikat konnte nicht gelöscht werden: ${reason}`,
+      `${String(n)} Duplikate konnten nicht gelöscht werden: ${reason}`,
+    ),
+  setsFailed: (n: number, reason: string) =>
+    plural(
+      n,
+      `1 Gruppe konnte nicht zusammengeführt werden: ${reason}`,
+      `${String(n)} Gruppen konnten nicht zusammengeführt werden: ${reason}`,
+    ),
+  photoNotTaken: (reason: string) =>
+    `Das Foto konnte nicht übernommen werden: ${reason}`,
+  photoNotSaved: (name: string, reason: string) =>
+    `${name} gespeichert, aber das Foto nicht: ${reason}`,
+  photoNotRemoved: (name: string, reason: string) =>
+    `${name} gespeichert, aber das Foto konnte nicht entfernt werden: ${reason}`,
+  resendPhoto: "Foto erneut senden",
+  photoSaved: "Das Foto ist gespeichert",
   couldntSave: (reason: string) => `Konnte nicht gespeichert werden: ${reason}`,
   couldntDelete: (reason: string) => `Konnte nicht gelöscht werden: ${reason}`,
   couldntMerge: (reason: string) =>
@@ -388,6 +497,8 @@ const de: typeof en = {
   notAPicture: "Das ist kein Bild.",
   couldntReadPicture: "Das Bild konnte nicht gelesen werden.",
   groupCreated: (name: string) => `Gruppe ${name} angelegt`,
+  groupWithoutColour: (name: string, reason: string) =>
+    `Gruppe ${name} angelegt, aber die Farbe konnte nicht gesetzt werden: ${reason}`,
   groupSaved: (name: string) => `Gruppe ${name} gespeichert`,
   groupDeleted: (name: string) =>
     `Gruppe ${name} gelöscht (ihre Kontakte bleiben)`,
@@ -401,8 +512,10 @@ const de: typeof en = {
   },
   mergeAll: (n: number) => `Alle zusammenführen (${String(n)})`,
   mergedPreview: "Wird zu",
-  dropsValues:
-    "Nicht alles passt in einen Kontakt dieses Kontos; der Rest wird weggelassen.",
+  leavesOut: (values: string) =>
+    `Nicht alles passt in einen Kontakt dieses Kontos. Es fehlen dann: ${values}.`,
+  leavesOutTitle: "Nicht alles hat Platz",
+  mergeAnyway: "Trotzdem zusammenführen",
 
   importTitle: "Kontakte importieren",
   importSummary: (count: number, file: string) =>
@@ -446,6 +559,15 @@ const de: typeof en = {
       n,
       `1 Kontakt konnte nicht importiert werden: ${reason}`,
       `${String(n)} Kontakte konnten nicht importiert werden: ${reason}`,
+    ),
+  importStopped: "Import abgebrochen",
+  importStopping: "Wird abgebrochen …",
+  importUndone: "Der Import ist rückgängig gemacht",
+  importPhotosLost: (n: number) =>
+    plural(
+      n,
+      "1 Foto konnte nicht gespeichert werden",
+      `${String(n)} Fotos konnten nicht gespeichert werden`,
     ),
   noWritableBook: "Keines deiner Adressbücher kann neue Kontakte aufnehmen.",
   dropToImport: "vCard-Dateien ablegen, um ihre Kontakte zu importieren",

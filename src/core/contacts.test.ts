@@ -13,6 +13,7 @@ import {
   mergeFields,
   normalized,
   phoneKey,
+  rebaseFields,
   sameFields,
   type Contact,
   type ContactCapabilities,
@@ -190,7 +191,7 @@ describe("mergeFields", () => {
 
 describe("fitTo", () => {
   it("fits fields into what Outlook can hold, saying when something is left out", () => {
-    const { fields, dropped } = fitTo(OUTLOOK, {
+    const { fields, leftOut } = fitTo(OUTLOOK, {
       ...EMPTY_FIELDS,
       emails: ["a", "b", "c", "d"].map((value) => ({
         value: `${value}@x.example`,
@@ -207,7 +208,10 @@ describe("fitTo", () => {
       ],
       birthday: { month: 1, day: 2 },
     });
-    expect(dropped).toBe(true);
+    expect(leftOut).toEqual([
+      { field: "emails", value: "d@x.example" },
+      { field: "birthday", value: "" },
+    ]);
     expect(fields.emails).toHaveLength(3);
     expect(fields.emails[0]?.kind).toBe("other");
     expect(fields.phones.map((phone) => phone.kind)).toEqual([
@@ -227,7 +231,7 @@ describe("fitTo", () => {
       ...EMPTY_FIELDS,
       emails: [{ value: "a@x.example", kind: "other" as const }],
     };
-    expect(fitTo(OUTLOOK, fields)).toEqual({ fields, dropped: false });
+    expect(fitTo(OUTLOOK, fields)).toEqual({ fields, leftOut: [] });
   });
 });
 
@@ -264,5 +268,69 @@ describe("normalized and sameFields", () => {
   it("compare phone numbers by their last nine digits", () => {
     expect(phoneKey("+43 664 123 4567")).toBe(phoneKey("0664/1234567"));
     expect(phoneKey("12 34")).toBeUndefined();
+  });
+});
+
+describe("rebaseFields", () => {
+  const base: ContactFields = {
+    ...EMPTY_FIELDS,
+    ...named("Anna", "Berger"),
+    emails: [{ value: "anna@example.org", kind: "home" }],
+    phones: [
+      { value: "0664 1111111", kind: "mobile" },
+      { value: "0316 2222222", kind: "home" },
+    ],
+    organization: { company: "Foo", title: "", department: "" },
+  };
+
+  it("keeps what both sides changed", () => {
+    const mine: ContactFields = {
+      ...base,
+      nickname: "Anni",
+      phones: [
+        { value: "0664 1111111", kind: "work" },
+        { value: "0316 3333333", kind: "home" },
+      ],
+    };
+    const theirs: ContactFields = {
+      ...base,
+      phones: [...base.phones, { value: "0699 4444444", kind: "other" }],
+      emails: [],
+      organization: { ...base.organization, title: "Boss" },
+      birthday: { month: 3, day: 14 },
+    };
+    const { fields, conflicts } = rebaseFields(base, mine, theirs);
+    expect(conflicts).toEqual([]);
+    expect(fields.nickname).toBe("Anni");
+    expect(fields.phones).toEqual([
+      { value: "0664 1111111", kind: "work" },
+      { value: "0699 4444444", kind: "other" },
+      { value: "0316 3333333", kind: "home" },
+    ]);
+    expect(fields.emails).toEqual([]);
+    expect(fields.organization.title).toBe("Boss");
+    expect(fields.birthday).toEqual({ month: 3, day: 14 });
+  });
+
+  it("tells which single values both changed, and takes the preferred side's", () => {
+    const at = (company: string, notes: string): ContactFields => ({
+      ...base,
+      organization: { ...base.organization, company },
+      notes,
+    });
+    const mine = at("Bar", "same");
+    const theirs = at("Baz", "same");
+    const kept = rebaseFields(base, mine, theirs);
+    expect(kept.conflicts).toEqual(["company"]);
+    expect(kept.fields.organization.company).toBe("Bar");
+    expect(
+      rebaseFields(base, mine, theirs, "theirs").fields.organization.company,
+    ).toBe("Baz");
+  });
+
+  it("is exactly mine when nothing changed elsewhere", () => {
+    const mine = { ...base, phones: [...base.phones].reverse() };
+    expect(rebaseFields(base, mine, base).fields).toEqual(mine);
+    expect(rebaseFields(base, base, mine).fields).toEqual(mine);
   });
 });
