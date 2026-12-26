@@ -1,3 +1,5 @@
+import { fixViewportHeights } from "./css";
+
 /** Options of {@link buildMailDocument}. */
 export interface MailDocumentOptions {
   /** Allow remote images (https/http). Everything else remote stays blocked. */
@@ -28,8 +30,9 @@ pre { white-space: pre-wrap; }
 
 /**
  * Turns sanitized mail HTML into the `srcdoc` of the sandboxed mail iframe:
- * resolves `cid:` images to `data:` URLs and puts the CSP first in `<head>`,
- * so it governs everything after it.
+ * resolves `cid:` images to `data:` URLs, takes the frame's height out of
+ * the mail's CSS, and puts the CSP first in `<head>`, so it governs
+ * everything after it.
  *
  * Parsing uses `DOMParser`, which creates an inert document: nothing loads
  * or runs.
@@ -50,6 +53,14 @@ export function buildMailDocument(
     // Unresolved (still loading, or missing): no src, so nothing is requested.
     if (url === undefined) image.removeAttribute("src");
     else image.setAttribute("src", url);
+  }
+
+  for (const style of doc.querySelectorAll("style"))
+    style.textContent = fixViewportHeights(style.textContent);
+  for (const element of doc.querySelectorAll("[style]")) {
+    const style = element.getAttribute("style") ?? "";
+    const fixed = fixViewportHeights(style);
+    if (fixed !== style) element.setAttribute("style", fixed);
   }
 
   const csp = doc.createElement("meta");

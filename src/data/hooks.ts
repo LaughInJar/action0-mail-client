@@ -16,6 +16,7 @@ import {
   useAuthStatus,
 } from "../accounts/context";
 import type { AccountHandle } from "../accounts/types";
+import { inlineImages } from "../core/attachments";
 import { MailError } from "../core/errors";
 import type {
   AccountId,
@@ -312,20 +313,6 @@ export function useRawMessage(accountId: AccountId, messageId: MessageId) {
   });
 }
 
-/** Content IDs of image parts that the HTML body references as `cid:`. */
-export function referencedInlineImages(
-  message: Message,
-): Message["attachments"] {
-  const html = message.body.html;
-  if (html === undefined) return [];
-  return message.attachments.filter(
-    (attachment) =>
-      attachment.contentId !== undefined &&
-      attachment.mimeType.toLowerCase().startsWith("image/") &&
-      html.includes(`cid:${attachment.contentId}`),
-  );
-}
-
 /**
  * Inline (`cid:`) images of a message as `data:` URLs keyed by content ID.
  * `data:` URLs work inside the sandboxed mail iframe, unlike blob URLs.
@@ -336,7 +323,7 @@ export function useInlineImages(
   message: Message | undefined,
 ) {
   const handle = useReadyHandle(accountId);
-  const images = message ? referencedInlineImages(message) : [];
+  const images = message ? inlineImages(message) : [];
   return useQuery({
     queryKey: queryKeys.inlineImages(
       accountId ?? NO_ACCOUNT,

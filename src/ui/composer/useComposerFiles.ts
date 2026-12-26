@@ -9,6 +9,7 @@ import {
   objectUrl,
   releaseObjectUrls,
 } from "../common/files";
+import { pastedFiles } from "./clipboard";
 import type { InlineImageRef } from "./RichTextEditor";
 import { useT } from "../../i18n/context";
 
@@ -127,8 +128,9 @@ export function useComposerFiles(
       added.current(files, false);
     };
     const onPaste = (event: ClipboardEvent) => {
-      const files = Array.from(event.clipboardData?.files ?? []);
-      if (event.defaultPrevented || files.length === 0) return;
+      if (event.defaultPrevented) return;
+      const files = pastedFiles(event.clipboardData);
+      if (files.length === 0) return;
       event.preventDefault();
       added.current(files, false);
     };

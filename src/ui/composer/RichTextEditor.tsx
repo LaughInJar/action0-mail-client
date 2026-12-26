@@ -12,6 +12,8 @@ import type { EditorView } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Icon, type IconName } from "../common/Icon";
+import { pastedFiles } from "./clipboard";
+import { tableExtensions } from "./tables";
 import { useT } from "../../i18n/context";
 import { useUi } from "../../state/context";
 
@@ -161,6 +163,8 @@ export interface RichTextEditorProps {
   readonly label?: string;
   /** "Write your message…" by default. */
   readonly placeholder?: string;
+  /** Keeps tables (mail can have them, signatures and events can't here). */
+  readonly tables?: boolean;
   /** Gets the editor once it's there (the composer's AI writes into it). */
   readonly onEditor?: (editor: Editor | null) => void;
   /** Shows the ✨ button, which opens the AI field. */
@@ -183,6 +187,7 @@ export function RichTextEditor({
   id = COMPOSER_BODY_ID,
   label: labelProp,
   placeholder: placeholderProp,
+  tables = false,
   onEditor,
   onAi,
   onTemplates,
@@ -216,6 +221,7 @@ export function RichTextEditor({
       }),
       Placeholder.configure({ placeholder }),
       CidImage,
+      ...(tables ? tableExtensions : []),
     ],
     content: initialHtml,
     autofocus: focusOnOpen ? "start" : false,
@@ -229,7 +235,7 @@ export function RichTextEditor({
         return true;
       },
       handlePaste: (view, event) => {
-        const files = Array.from(event.clipboardData?.files ?? []);
+        const files = pastedFiles(event.clipboardData);
         const add = filesAdded.current;
         if (files.length === 0 || !add) return false;
         insertImages(view, view.state.selection.from, add(files));
@@ -243,7 +249,7 @@ export function RichTextEditor({
         "aria-label": label,
         spellcheck: String(spelling.current),
         class:
-          "min-h-full px-4 py-3 text-sm leading-relaxed outline-none [&_a]:text-blue-700 [&_a]:underline dark:[&_a]:text-blue-300 [&_blockquote]:border-l-2 [&_blockquote]:border-zinc-300 [&_blockquote]:pl-3 [&_blockquote]:text-zinc-600 dark:[&_blockquote]:text-zinc-400 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:m-0 [&_p.is-editor-empty:first-child]:before:pointer-events-none [&_p.is-editor-empty:first-child]:before:float-left [&_p.is-editor-empty:first-child]:before:h-0 [&_p.is-editor-empty:first-child]:before:text-zinc-400 [&_p.is-editor-empty:first-child]:before:content-[attr(data-placeholder)] [&_ul]:list-disc [&_ul]:pl-6",
+          "min-h-full px-4 py-3 text-sm leading-relaxed outline-none [&_a]:text-blue-700 [&_a]:underline dark:[&_a]:text-blue-300 [&_blockquote]:border-l-2 [&_blockquote]:border-zinc-300 [&_blockquote]:pl-3 [&_blockquote]:text-zinc-600 dark:[&_blockquote]:text-zinc-400 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:m-0 [&_p.is-editor-empty:first-child]:before:pointer-events-none [&_p.is-editor-empty:first-child]:before:float-left [&_p.is-editor-empty:first-child]:before:h-0 [&_p.is-editor-empty:first-child]:before:text-zinc-400 [&_p.is-editor-empty:first-child]:before:content-[attr(data-placeholder)] [&_table]:my-1 [&_table]:border-collapse [&_th]:text-left [&_ul]:list-disc [&_ul]:pl-6",
       }),
     },
     onUpdate: ({ editor: current }) => {

@@ -101,6 +101,22 @@ describe("toMessage", () => {
     expect(message.hasAttachments).toBe(false);
   });
 
+  it("counts files that have a Content-ID the text doesn't show", () => {
+    const message = toMessage(
+      gmailMessage("m1", {
+        payload: multipart("mixed", [
+          leafPart("text/html", utf8Base64Url("<p>See attached</p>")),
+          leafPart("image/png", "", {
+            attachmentId: "x",
+            filename: "photo.png",
+            headers: [{ name: "Content-ID", value: "<f_abc>" }],
+          }),
+        ]),
+      }),
+    );
+    expect(message.hasAttachments).toBe(true);
+  });
+
   it("reads how to unsubscribe from mailing lists", () => {
     const message = toMessage(
       gmailMessage("m1", {

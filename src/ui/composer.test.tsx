@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDemoData } from "../providers/fake/demoData";
 import type { FakeMailProvider } from "../providers/fake/FakeMailProvider";
 import { demoHash, renderApp, TEST_NOW } from "../test/renderApp";
+import { mockViewport } from "../test/viewport";
 
 const subject = (name: string) =>
   screen.findByRole("heading", { level: 1, name });
@@ -341,5 +342,50 @@ describe("composer on phones", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
     expect(window.location.hash).not.toContain("compose");
+  });
+
+  it("gives the URL back when the window gets wider, and stays open", async () => {
+    const { user, services } = renderApp({ viewport: "medium" });
+    await subject("Welcome to the demo");
+    await user.keyboard("c");
+    await composer("New message");
+    await waitFor(() => {
+      expect(window.location.hash).toContain("compose=new");
+    });
+    writeBody("Half a mail");
+    act(() => {
+      mockViewport("wide");
+    });
+    await waitFor(() => {
+      expect(window.location.hash).not.toContain("compose");
+    });
+    expect(await composer("New message")).toBeInTheDocument();
+
+    // Back is for the page again: the composer stays.
+    await user.click(screen.getByRole("button", { name: /^Close \(/ }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "New message" })).toBeNull();
+    });
+    await user.keyboard("j");
+    await user.keyboard("c");
+    await composer("New message");
+    act(() => {
+      services.router.back();
+    });
+    expect(await composer("New message")).toBeInTheDocument();
+
+    // Narrower again: Back closes it.
+    act(() => {
+      mockViewport("medium");
+    });
+    await waitFor(() => {
+      expect(window.location.hash).toContain("compose=");
+    });
+    act(() => {
+      services.router.back();
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "New message" })).toBeNull();
+    });
   });
 });

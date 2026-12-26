@@ -1,3 +1,4 @@
+import { fileAttachments } from "../../core/attachments";
 import { asMailboxId, asMessageId, asThreadId } from "../../core/ids";
 import type { Message, MessageSummary } from "../../core/model";
 import { parseInvitation } from "../../core/calendar";
@@ -83,9 +84,7 @@ export function toMessage(message: GmailMessage): Message {
     : undefined;
   return {
     ...toMessageSummary(message),
-    hasAttachments: attachments.some(
-      (attachment) => attachment.contentId === undefined,
-    ),
+    hasAttachments: fileAttachments({ body, attachments }).length > 0,
     cc: parseAddressList(getHeader(headers, "Cc")),
     bcc: parseAddressList(getHeader(headers, "Bcc")),
     replyTo: parseAddressList(getHeader(headers, "Reply-To")),

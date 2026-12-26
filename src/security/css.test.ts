@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { filterCss } from "./css";
+import { filterCss, fixViewportHeights, scopeCss } from "./css";
 
 const blocked = (css: string) => filterCss(css, { allowRemoteImages: false });
 const allowed = (css: string) => filterCss(css, { allowRemoteImages: true });
@@ -81,5 +81,95 @@ describe("filterCss", () => {
     const started = performance.now();
     blocked(many);
     expect(performance.now() - started).toBeLessThan(3000);
+  });
+});
+
+describe("fixViewportHeights", () => {
+  it("takes a window of 600 pixels for heights", () => {
+    expect(
+      fixViewportHeights(
+        "a{height:100vh;margin:-2.5svh .5DVH;top:calc(100lvh - 10px);width:10vmax}",
+      ),
+    ).toBe(
+      "a{height:600px;margin:-15px 3px;top:calc(600px - 10px);width:10vw}",
+    );
+  });
+
+  it("leaves everything else as it is", () => {
+    const css = `.w100vh { background: url("a100vh.png"); width: 100vw; height: 5vmin }`;
+    expect(fixViewportHeights(css)).toBe(css);
+    const text = 'a::after { content: "100vh"; }';
+    expect(fixViewportHeights(text)).toBe(text);
+  });
+});
+
+describe("scopeCss", () => {
+  const scoped = (css: string) =>
+    scopeCss(css, ".q").replace(/\s+/g, " ").trim();
+
+  it("limits every selector to the element", () => {
+    expect(
+      scoped("p, td > a:hover { color: red; mso-line-height-rule: exactly }"),
+    ).toBe(
+      ".q p, .q td > a:hover{ color: red; mso-line-height-rule: exactly }",
+    );
+    expect(scoped(':is(a, b) c, a[title="x, y"] {}')).toBe(
+      '.q :is(a, b) c, .q a[title="x, y"]{}',
+    );
+    expect(scoped("*{margin:0}#outlook a{padding:0}")).toBe(
+      ".q *{margin:0} .q #outlook a{padding:0}",
+    );
+  });
+
+  it("takes the element for the page", () => {
+    expect(
+      scoped(
+        "body{a:b} html{a:b} :root{--x:1} html body p{a:b} html > body.wide{a:b} body>table{a:b}",
+      ),
+    ).toBe(".q{a:b} .q{a:b} .q{--x:1} .q p{a:b} .q.wide{a:b} .q>table{a:b}");
+    expect(scoped("body-text, .body, bodyx{a:b}")).toBe(
+      ".q body-text, .q .body, .q bodyx{a:b}",
+    );
+  });
+
+  it("goes into media queries and leaves animations and fonts alone", () => {
+    expect(
+      scoped(
+        "@media (max-width: 600px) { p { a: b } @supports (a: b) { td { a: b } } }",
+      ),
+    ).toBe(
+      "@media (max-width: 600px) {.q p{ a: b } @supports (a: b) {.q td{ a: b } } }",
+    );
+    const other =
+      "@keyframes spin { from { a: b } to { a: c } } @font-face { font-family: X }";
+    expect(scoped(other)).toBe(other.replace(/\} @font/, "} @font"));
+    expect(
+      scoped('@charset "utf-8"; @import "a.css"; @layer a, b; p{a:b}'),
+    ).toBe("@layer a, b; .q p{a:b}");
+  });
+
+  it("reads old style sheets and drops broken rules, not their neighbours", () => {
+    expect(scoped("<!-- /* Word */ p.MsoNormal {margin:0} -->")).toBe(
+      ".q p.MsoNormal{margin:0}",
+    );
+    expect(scoped("} p{a:b} td{a:b}")).toBe(".q td{a:b}");
+    expect(scoped("a,,b{a:b} i{a:b}")).toBe(".q i{a:b}");
+    expect(scoped("p{a:b} td{a:b")).toBe(".q p{a:b} .q td{a:b}");
+    expect(scoped("@media print { p{a:b")).toBe("@media print {.q p{a:b} }");
+    expect(scoped("p")).toBe("");
+  });
+
+  it("can't be left through strings or escapes", () => {
+    for (const css of [
+      String.raw`a[title="}</style><p>"] { a: b }`,
+      String.raw`p { content: "}" } \7d x { a: b }`,
+      "p { a: '\n} x { a: b }",
+    ]) {
+      const out = scoped(css);
+      expect(out, css).not.toContain("</style");
+      for (const rule of out.split("}").slice(0, -1))
+        if (rule.includes("{") && !rule.includes('"'))
+          expect(rule.trim(), css).toMatch(/^\.q /);
+    }
   });
 });

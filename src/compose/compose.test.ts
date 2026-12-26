@@ -55,6 +55,26 @@ describe("htmlToText", () => {
   });
 });
 
+describe("lists as text", () => {
+  it("keep an item's text next to its marker", () => {
+    // What the editor writes: a paragraph in every item.
+    const mail = editorHtmlToMail(
+      "<ul><li><p>Milk</p></li><li><p>Bread</p><p>dark</p></li><li><p></p></li></ul><ol><li><p>First</p><ul><li><p>nested</p></li></ul></li><li><p>Second</p></li></ol><p>Bye</p>",
+    );
+    expect(htmlToText(mail)).toBe(
+      "- Milk\n- Bread\ndark\n-\n1. First\n- nested\n2. Second\nBye",
+    );
+  });
+
+  it("keep other blocks in an item where they are", () => {
+    expect(
+      htmlToText(
+        "<ul><li><blockquote>quoted</blockquote></li><li><hr></li><li><h3>Title</h3>text</li><li> <b>bold</b></li></ul>",
+      ),
+    ).toBe("-\n> quoted\n-\n---\n- Title\ntext\n- bold");
+  });
+});
+
 describe("editor and mail HTML", () => {
   it("turns paragraphs into Gmail-style lines and back", () => {
     const mail = editorHtmlToMail(
@@ -75,11 +95,43 @@ describe("quotes", () => {
     const quote = replyQuote(original, english);
     expect(quote.html).toMatch(/^<div class="gmail_quote">/);
     expect(quote.html).toContain("Anna Berger &lt;anna@example.org&gt; wrote:");
-    expect(quote.html).toContain(".big{font-size:20px}");
+    expect(quote.html).toMatch(
+      /<div class="(a0-q\w+)"><style>\.\1 \.big\{font-size:20px\}/,
+    );
     expect(quote.html).toContain("<b>there</b>");
     expect(quote.html).not.toContain("<script");
     expect(quote.html).not.toContain("cid:");
     expect(quote.text).toMatch(/wrote:\n> Hello there/);
+  });
+
+  it("limits the original's styles to the quote", () => {
+    const styled = (html: string) => ({ ...original, body: { html } });
+    const html = `<html><head><style>body { background: black } p { color: white }</style></head><body class="wide"><style>td { padding: 0 }</style><p>Hello</p></body></html>`;
+    for (const quoteOf of [replyQuote, forwardQuote]) {
+      const quote = quoteOf(styled(html), english);
+      const doc = new DOMParser().parseFromString(
+        `<p id="mine">My answer</p>${quote.html}`,
+        "text/html",
+      );
+      const wrapper = doc.querySelector("[class^=a0-q]");
+      expect(wrapper?.classList.contains("wide")).toBe(true);
+      const scope = `.${wrapper?.classList[0] ?? ""}`;
+      const css = [...doc.querySelectorAll("style")].map(
+        (style) => style.textContent,
+      );
+      expect(css[0]).toContain(`${scope}{ background: black }`);
+      expect(css[0]).toContain(`${scope} p{ color: white }`);
+      expect(css[1]).toContain(`${scope} td{ padding: 0 }`);
+      expect(doc.querySelector("#mine")?.matches(`${scope} p`)).toBe(false);
+      expect(wrapper?.querySelector("p")?.matches(`${scope} p`)).toBe(true);
+    }
+    // Two quotes don't share a class; mail without styles needs none.
+    expect(replyQuote(styled(html), english).html).not.toBe(
+      replyQuote(styled(html), english).html,
+    );
+    expect(replyQuote(styled("<p>Hi</p>"), english).html).toContain(
+      `padding-left:1ex"><p>Hi</p></blockquote>`,
+    );
   });
 
   it("forwards with a header block and keeps inline images", () => {
@@ -116,6 +168,8 @@ describe("quotes", () => {
     expect(splitQuote("<div>No quote</div>")).toEqual({
       body: "<div>No quote</div>",
     });
+    // Saved again, the quote is the same: its styles aren't limited twice.
+    expect(mailBody("<p>Thanks!</p>", split.quote).html).toBe(html);
   });
 });
 

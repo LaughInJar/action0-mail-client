@@ -58,6 +58,7 @@ import {
 import { encodeBase64 } from "../../lib/base64url";
 import { foldText } from "../../lib/text";
 import { waitFor } from "../../lib/shared";
+import { escapeHtml } from "../../lib/html";
 import { buildMessage } from "../mime/buildMessage";
 import { sendOneClickUnsubscribe } from "../oneClickUnsubscribe";
 import { SenderStore, type OwnAddress } from "../senderStore";
@@ -228,13 +229,6 @@ function checkedName(name: string): string {
       reason: "folderNeedsName",
     });
   return trimmed;
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
 }
 
 /**

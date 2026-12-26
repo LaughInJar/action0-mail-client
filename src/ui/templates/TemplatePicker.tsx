@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { Editor } from "@tiptap/react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  fillSubject,
   fillTemplate,
   recipientNames,
   templateSearchText,
@@ -96,8 +97,8 @@ export function TemplatePicker({
       .focus()
       .insertContent(fillTemplate(template.html, names()))
       .run();
-    if (!session.subject.trim() && template.subject.trim())
-      onSubject(template.subject);
+    const subject = fillSubject(template.subject, names());
+    if (!session.subject.trim() && subject) onSubject(subject);
     onClose();
   };
 

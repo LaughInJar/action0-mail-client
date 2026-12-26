@@ -4,7 +4,8 @@
  */
 import type { AccountId } from "../core/ids";
 import type { EmailAddress } from "../core/model";
-import { escapeHtml, htmlToText } from "./html";
+import { escapeHtml } from "../lib/html";
+import { htmlToText } from "./html";
 
 /** A saved text: what the composer inserts, and an optional subject. */
 export interface MailTemplate {
@@ -32,10 +33,41 @@ const PLACEHOLDER = /\{\s*(first\s+name|vorname|name)\s*\}/gi;
  * names (escaped; empty when unknown).
  */
 export function fillTemplate(html: string, names: RecipientNames): string {
-  return html.replace(PLACEHOLDER, (_match, token: string) => {
-    const kind = token.toLowerCase().replace(/\s+/g, " ");
-    return escapeHtml(kind === "name" ? names.full : names.first);
-  });
+  return html.replace(PLACEHOLDER, (_match, token: string) =>
+    escapeHtml(nameFor(token, names)),
+  );
+}
+
+/** The template's subject (plain text) with its placeholders replaced. */
+export function fillSubject(subject: string, names: RecipientNames): string {
+  return subject
+    .replace(PLACEHOLDER, (_match, token: string) => nameFor(token, names))
+    .trim();
+}
+
+const nameFor = (token: string, { first, full }: RecipientNames) =>
+  token.toLowerCase() === "name" ? full : first;
+
+/**
+ * The templates with a deleted one back at its place: after the one it
+ * followed `before` (or an earlier one, if that's gone too). Everything
+ * changed since stays.
+ */
+export function withTemplateBack(
+  now: readonly MailTemplate[],
+  before: readonly MailTemplate[],
+  deleted: MailTemplate,
+): readonly MailTemplate[] {
+  const has = ({ id }: MailTemplate) => now.some((other) => other.id === id);
+  if (has(deleted)) return now;
+  const previous = before
+    .slice(
+      0,
+      before.findIndex(({ id }) => id === deleted.id),
+    )
+    .findLast(has);
+  const at = now.findIndex(({ id }) => id === previous?.id) + 1;
+  return [...now.slice(0, at), deleted, ...now.slice(at)];
 }
 
 /**

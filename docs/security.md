@@ -142,7 +142,7 @@ The same sanitizer runs wherever HTML from outside is shown: the reader (`src/ui
 
 ### 2. The mail document and its CSP (`src/security/mailDocument.ts`)
 
-`buildMailDocument()` parses the sanitized HTML with `DOMParser` (an inert document: nothing loads or runs), replaces `cid:` images with the `data:` URLs of the inline parts (an unresolved one loses its `src`, so nothing is requested), and puts four elements first in `<head>`: the CSP, a viewport, `<meta name="referrer" content="no-referrer">` and a small base stylesheet (light colour scheme). The CSP:
+`buildMailDocument()` parses the sanitized HTML with `DOMParser` (an inert document: nothing loads or runs), replaces `cid:` images with the `data:` URLs of the inline parts (an unresolved one loses its `src`, so nothing is requested), gives heights that follow the window (`100vh`) a fixed size (`fixViewportHeights`: the frame is as high as the mail, so both would grow without end), and puts four elements first in `<head>`: the CSP, a viewport, `<meta name="referrer" content="no-referrer">` and a small base stylesheet (light colour scheme). The CSP:
 
 ```
 default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:
@@ -179,7 +179,7 @@ Blocking remote images by default also blocks read-tracking pixels.
 
 ### Links
 
-The sanitizer makes every link open in a new tab without opener or referrer. On click, `followLinkClick()` (`src/ui/reader/links.ts`) asks the platform first: the web app lets the link open as it does; the desktop app opens `http(s):` in the default browser, `mailto:` in a new mail, and follows nothing else (`followLink` in `src/platform/native/desktop.ts`).
+The sanitizer makes every link open in a new tab without opener or referrer. In plain-text mail, web and mail addresses become links (`src/core/textLinks.ts`: `http`, `https` and `mailto` only, and the text shown is always the address itself). On click, `followLinkClick()` (`src/ui/reader/links.ts`) asks the platform first: the web app lets the link open as it does; the desktop app opens `http(s):` in the default browser, `mailto:` in a new mail, and follows nothing else (`followLink` in `src/platform/native/desktop.ts`).
 
 ### Attachments
 

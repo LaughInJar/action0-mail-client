@@ -54,6 +54,139 @@ export function filterCss(css: string, policy: RemotePolicy): FilteredCss {
   return { css: filtered, remote: filter.remote };
 }
 
+/** The height mails are laid out for, instead of the frame's (px). */
+const VIEWPORT_HEIGHT = 600;
+
+/** Lengths that follow the height of the window (`vmax` may, `vmin` can't grow with it). */
+const HEIGHT_UNITS = /\d(?:[sld]?v[hb]|[sld]?vmax)\b/i;
+const HEIGHT_LENGTH =
+  /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)([sld]?v(?:h|b|max))$/i;
+
+/**
+ * Gives lengths like `100vh` a fixed size. The reader's frame is as high
+ * as the mail in it: a mail as high as its frame would make both grow
+ * without end.
+ */
+export function fixViewportHeights(css: string): string {
+  if (!HEIGHT_UNITS.test(css)) return css;
+  return tokenize(css)
+    .map((token) => {
+      const [, amount, unit] =
+        token.type === "other" ? (HEIGHT_LENGTH.exec(token.text) ?? []) : [];
+      if (amount === undefined || unit === undefined) return cssText(token);
+      return /max$/i.test(unit)
+        ? `${amount}vw`
+        : `${String((Number(amount) * VIEWPORT_HEIGHT) / 100)}px`;
+    })
+    .join("");
+}
+
+/** At-rules with rules of their own inside. */
+const GROUPS = new Set(["media", "supports", "layer", "container"]);
+
+/** At-rules that only make sense at the start of a style sheet of its own. */
+const SHEET_RULES = new Set(["import", "charset", "namespace"]);
+
+/** What stands between rules and means nothing. */
+const BETWEEN_RULES = /^(?:\s*|\/\*\*\/|<!--|-->)$/;
+
+/** The page itself at the start of a selector. */
+const PAGE = /^(?:html|body|:root)(?![\w\u0080-\uffff\\-])/i;
+
+/**
+ * A style sheet whose rules only apply inside the element that `scope`
+ * selects (".a0-q1"): `p` becomes `.a0-q1 p`, and `body`, `html` and
+ * `:root` that element itself. For mail quoted in another one, whose
+ * styles would otherwise change the text around it.
+ */
+export function scopeCss(css: string, scope: string): string {
+  return scopeRules(tokenize(css), scope);
+}
+
+function scopeRules(tokens: readonly Token[], scope: string): string {
+  let css = "";
+  let i = 0;
+  while (i < tokens.length) {
+    const first = tokens[i];
+    if (!first) break;
+    if (first.type === "other" && BETWEEN_RULES.test(first.text)) {
+      i++;
+      continue;
+    }
+    const start = i;
+    const isBlock = (token: Token | undefined) =>
+      token?.type === "open" && token.text === "{";
+    const isEnd = (token: Token | undefined) =>
+      token?.type === "other" && token.text === ";";
+    while (i < tokens.length && !isBlock(tokens[i])) {
+      if (first.type === "at" && isEnd(tokens[i])) break;
+      const token = tokens[i];
+      i =
+        token?.type === "function" || token?.type === "open"
+          ? closing(tokens, i, tokens.length) + 1
+          : i + 1;
+    }
+    const prelude = tokens.slice(start, i);
+    if (!isBlock(tokens[i])) {
+      // `@layer a, b;` (or the end of a sheet that was cut off).
+      if (first.type === "at" && isEnd(tokens[i])) {
+        if (!SHEET_RULES.has(first.name))
+          css += `${prelude.map(cssText).join("")};\n`;
+      }
+      i++;
+      continue;
+    }
+    const close = closing(tokens, i, tokens.length);
+    const block = tokens.slice(i + 1, close);
+    i = close + 1;
+    if (first.type === "at") {
+      const inside = GROUPS.has(first.name)
+        ? scopeRules(block, scope)
+        : block.map(cssText).join("");
+      css += `${prelude.map(cssText).join("")}{${inside}}\n`;
+    } else {
+      const selectors = selectorsOf(prelude).map((selector) =>
+        scopeSelector(selector, scope),
+      );
+      // Browsers skip the whole rule if one of its selectors is broken.
+      if (selectors.includes(undefined)) continue;
+      css += `${selectors.join(", ")}{${block.map(cssText).join("")}}\n`;
+    }
+  }
+  return css;
+}
+
+/** The selectors of a rule, one by one. */
+function selectorsOf(prelude: readonly Token[]): string[] {
+  const selectors: string[] = [];
+  let selector = "";
+  let depth = 0;
+  for (const token of prelude) {
+    if (token.type === "function" || token.type === "open") depth++;
+    if (token.type === "close") depth--;
+    if (depth === 0 && token.type === "other" && token.text === ",") {
+      selectors.push(selector);
+      selector = "";
+    } else if (!(token.type === "other" && token.text === "/**/"))
+      selector += cssText(token);
+  }
+  return [...selectors, selector];
+}
+
+function scopeSelector(selector: string, scope: string): string | undefined {
+  let rest = selector.trim();
+  if (rest === "" || /[;{}]/.test(rest)) return undefined;
+  let page = false;
+  for (;;) {
+    // `html body` and `html > body` are the one element, too.
+    const next = page ? rest.replace(/^\s*(?:>\s*)?(?=body)/i, "") : rest;
+    if (!PAGE.test(next)) break;
+    rest = next.replace(PAGE, "");
+    page = true;
+  }
+  return page ? `${scope}${rest}` : `${scope} ${rest}`;
+}
+
 class Filter {
   /** Something on another server was seen. */
   remote = false;
@@ -164,19 +297,8 @@ class Filter {
     return allowed;
   }
 
-  /** The bracket that closes the one at `start` (`end` if none does). */
   #closing(start: number, end: number): number {
-    const open: string[] = [];
-    for (let i = start; i < end; i++) {
-      const token = this.#tokens[i];
-      if (token?.type === "function") open.push(")");
-      else if (token?.type === "open") open.push(CLOSERS[token.text] ?? "");
-      else if (token?.type === "close" && open.at(-1) === token.text) {
-        open.pop();
-        if (open.length === 0) return i;
-      }
-    }
-    return end;
+    return closing(this.#tokens, start, end);
   }
 
   /** The `;` that ends the `@import` at `start`, or what comes instead. */
@@ -203,6 +325,37 @@ class Filter {
       if (token?.type === "other" && token.text === ";") return i;
     }
     return end - 1;
+  }
+}
+
+/** The bracket that closes the one at `start` (`end` if none does). */
+function closing(tokens: readonly Token[], start: number, end: number): number {
+  const open: string[] = [];
+  for (let i = start; i < end; i++) {
+    const token = tokens[i];
+    if (token?.type === "function") open.push(")");
+    else if (token?.type === "open") open.push(CLOSERS[token.text] ?? "");
+    else if (token?.type === "close" && open.at(-1) === token.text) {
+      open.pop();
+      if (open.length === 0) return i;
+    }
+  }
+  return end;
+}
+
+/** A token as CSS again. */
+function cssText(token: Token): string {
+  switch (token.type) {
+    case "string":
+      return quoted(token.value);
+    case "url":
+      return `url(${quoted(token.value)})`;
+    case "function":
+    case "at":
+    case "open":
+    case "close":
+    case "other":
+      return token.text;
   }
 }
 

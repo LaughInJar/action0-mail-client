@@ -5,22 +5,15 @@ import { localTime, MAIL_BUDGET, mailText } from "../../ai/mailText";
 import { readerRequest } from "../../ai/prompts";
 import type { Message } from "../../core/model";
 import { useT } from "../../i18n/context";
-import { useRouter, useUi, useUiStore } from "../../state/context";
+import { useUi, useUiStore } from "../../state/context";
 import type { AiEntry, AiPanelState } from "../../state/uiStore";
 import { copyText } from "../common/clipboard";
 import { Icon } from "../common/Icon";
 import { IconButton } from "../common/IconButton";
 import { AiPicker } from "./AiPicker";
-import { openAiSettings } from "./aiSettingsLink";
+import { AiProblem } from "./AiProblem";
 import { AiText } from "./AiText";
-import {
-  aiErrorText,
-  aiLanguage,
-  askAi,
-  needsSettings,
-  useAiChoice,
-  useAiNotice,
-} from "./useAi";
+import { aiLanguage, askAi, isCutOff, useAiChoice, useAiNotice } from "./useAi";
 
 /** Props of {@link AiPanel}. */
 export interface AiPanelProps {
@@ -63,10 +56,9 @@ function OpenPanel({
   const a = t.ai;
   const ai = useAiServices();
   const store = useUiStore();
-  const router = useRouter();
   const choice = useAiChoice("reader");
   const notice = useAiNotice();
-  const { service, model } = choice;
+  const { service, model, problem, reload } = choice;
   const { target, entries } = panel;
   const [question, setQuestion] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -86,10 +78,21 @@ function OpenPanel({
       );
   };
 
-  /** Asks the next question (`null`: the summary), after the chat so far. */
-  const run = async (asked: string | null) => {
+  /**
+   * Asks the next question (`null`: the summary), after the chat so far;
+   * `onStart` once it's really asked.
+   */
+  const run = async (asked: string | null, onStart?: () => void) => {
     if (!service || !model || running.current) return;
-    if (!(await notice(service))) return;
+    // Running from here on: a second click during the note asks nothing.
+    const controller = new AbortController();
+    const stopped = () => controller.signal.aborted;
+    running.current = controller;
+    if (!(await notice(service)) || stopped()) {
+      running.current = null;
+      return;
+    }
+    onStart?.();
     const chat =
       store
         .getState()
@@ -102,12 +105,10 @@ function OpenPanel({
       mail,
       chat,
       asked,
-      model.id,
+      model,
       aiLanguage(t.locale),
       localTime(new Date()),
     );
-    const controller = new AbortController();
-    running.current = controller;
     let index = 0;
     store.getState().updateAiEntries(target, (current) => {
       // A failed or stopped answer is replaced by the new try.
@@ -133,9 +134,10 @@ function OpenPanel({
     } catch (error) {
       update(
         index,
-        controller.signal.aborted
+        stopped()
           ? { status: "stopped" }
-          : { status: "error", error },
+          : // What's there of a long answer is still worth reading.
+            { status: isCutOff(error) ? "done" : "error", error },
       );
     } finally {
       running.current = null;
@@ -169,16 +171,20 @@ function OpenPanel({
   const last = entries.at(-1);
   const read = entries.find((entry) => entry.read)?.read;
   const retry = () => {
-    if (!last) return;
-    // The new answer takes the old one's place.
-    store.getState().updateAiEntries(target, (current) => current.slice(0, -1));
-    void run(last.question);
+    if (!last || !ready) return;
+    void run(last.question, () => {
+      // The new answer takes the old one's place.
+      store
+        .getState()
+        .updateAiEntries(target, (current) => current.slice(0, -1));
+    });
   };
   const ask = () => {
     const text = question.trim();
-    if (!text || writing) return;
-    setQuestion("");
-    void run(text);
+    if (!text || writing || !ready) return;
+    void run(text, () => {
+      setQuestion("");
+    });
   };
 
   return (
@@ -232,6 +238,30 @@ function OpenPanel({
           />
         </div>
       </div>
+      {!model && service && (
+        <div className="space-y-1 px-3 py-3 text-sm">
+          {problem === undefined ? (
+            <p role="status" className="animate-pulse text-zinc-500">
+              {a.loadingModels}
+            </p>
+          ) : (
+            <>
+              <AiProblem
+                error={problem}
+                service={service}
+                before={a.couldntLoadModels}
+              />
+              <button
+                type="button"
+                onClick={reload}
+                className="rounded-md px-2 py-1 font-medium text-violet-700 hover:bg-violet-100 dark:text-violet-300 dark:hover:bg-violet-900/40 pointer-coarse:min-h-11"
+              >
+                {a.tryAgain}
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {entries.length > 0 && (
         <div
           aria-live="polite"
@@ -253,21 +283,8 @@ function OpenPanel({
               {entry.status === "stopped" && (
                 <p className="text-xs text-zinc-500">{a.stopped}</p>
               )}
-              {entry.status === "error" && service && (
-                <p role="alert" className="text-red-700 dark:text-red-400">
-                  {aiErrorText(entry.error, service, t)}{" "}
-                  {needsSettings(entry.error) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        openAiSettings(router);
-                      }}
-                      className="font-medium underline"
-                    >
-                      {a.openSettings}
-                    </button>
-                  )}
-                </p>
+              {entry.error !== undefined && service && (
+                <AiProblem error={entry.error} service={service} />
               )}
             </div>
           ))}
@@ -303,7 +320,7 @@ function OpenPanel({
         />
         <button
           type="submit"
-          disabled={!question.trim() || writing || !service}
+          disabled={!question.trim() || writing || !ready}
           className="rounded-md bg-violet-600 px-3 py-1 text-sm font-medium text-white hover:bg-violet-700 disabled:opacity-50 pointer-coarse:min-h-11"
         >
           {a.askSend}

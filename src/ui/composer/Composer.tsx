@@ -87,6 +87,12 @@ function ComposerWindow({
   const [editor, setEditor] = useState<Editor | null>(null);
   const [aiOpen, setAiOpen] = useState(session.ai === true);
   const [aiFocus, setAiFocus] = useState(0);
+  const [aiWrites, setAiWrites] = useState(false);
+  /**
+   * The AI is rewriting: what the editor shows isn't the draft until it's
+   * done, so saving, closing or sending never gets half a text.
+   */
+  const rewriting = useRef(false);
   const openAi = () => {
     setAiOpen(true);
     setAiFocus((count) => count + 1);
@@ -232,6 +238,10 @@ function ComposerWindow({
 
   /** Checks the mail, then sends it (or does `go`: schedule it). */
   const trySend = (skipSubjectCheck = false, go = actions.send) => {
+    if (aiWrites) {
+      setProblem(t.ai.stillWriting);
+      return;
+    }
     const recipients = [...session.to, ...session.cc, ...session.bcc];
     const invalid = recipients.find((a) => !isValidAddress(a.address));
     if (recipients.length === 0) {
@@ -321,7 +331,7 @@ function ComposerWindow({
     } else if (mod && event.key.toLowerCase() === "j" && aiReady) {
       event.preventDefault();
       openAi();
-    } else if (mod && event.shiftKey && event.key.toLowerCase() === "t") {
+    } else if (mod && event.shiftKey && event.key.toLowerCase() === "e") {
       event.preventDefault();
       setTemplatesOpen(true);
     } else if (event.key === "Escape") {
@@ -706,6 +716,14 @@ function ComposerWindow({
               session={session}
               from={currentSender && fromAddress(currentSender)}
               focusSignal={aiFocus}
+              onWriting={(mode) => {
+                rewriting.current = mode !== null && mode !== "write";
+                setAiWrites(mode !== null);
+                if (mode === null)
+                  setProblem((shown) =>
+                    shown === t.ai.stillWriting ? null : shown,
+                  );
+              }}
               onClose={() => {
                 setAiOpen(false);
                 editor?.commands.focus();
@@ -713,6 +731,7 @@ function ComposerWindow({
             />
           )}
           <RichTextEditor
+            tables
             onEditor={setEditor}
             {...(aiReady ? { onAi: openAi } : {})}
             onTemplates={() => {
@@ -724,7 +743,7 @@ function ComposerWindow({
             imageUrls={files.imageUrls}
             onFiles={(added) => files.addFiles(added, true)}
             onChange={(body) => {
-              update({ body });
+              if (!rewriting.current) update({ body });
             }}
           />
           {session.signature?.html && (
@@ -1044,7 +1063,7 @@ function AttachedFiles({
       {files.map((part) => (
         <li
           key={part.id}
-          className="flex max-w-full items-center gap-1.5 rounded-md border border-zinc-200 py-0.5 pr-0.5 pl-2 text-xs dark:border-zinc-700"
+          className="flex max-w-full items-center gap-1.5 rounded-md border border-zinc-200 py-0.5 pr-0.5 pl-2 text-xs dark:border-zinc-700 pointer-coarse:py-0"
         >
           <Icon name="paperclip" className="size-3.5 shrink-0 text-zinc-500" />
           <span className="truncate">{part.filename}</span>
@@ -1057,7 +1076,7 @@ function AttachedFiles({
             onClick={() => {
               onRemove(part.id);
             }}
-            className="grid size-6 shrink-0 place-items-center rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 pointer-coarse:size-9"
+            className="grid size-6 shrink-0 place-items-center rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 pointer-coarse:size-11"
           >
             <Icon name="x" className="size-3" />
           </button>

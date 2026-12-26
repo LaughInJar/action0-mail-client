@@ -77,6 +77,63 @@ describe("parsePayload", () => {
     ]);
   });
 
+  describe("text in several parts", () => {
+    const text = (content: string) =>
+      leafPart("text/plain", utf8Base64Url(content));
+    const html = (content: string) =>
+      leafPart("text/html", utf8Base64Url(content));
+    const pdf = leafPart("application/pdf", "", {
+      partId: "1",
+      filename: "invoice.pdf",
+      attachmentId: "a2",
+      size: 99,
+    });
+
+    it("is one text, also around attachments", () => {
+      const { body, attachments } = parsePayload(
+        multipart("mixed", [text("Before"), pdf, text("After")]),
+      );
+      expect(body).toEqual({ text: "Before\nAfter" });
+      expect(attachments).toHaveLength(1);
+    });
+
+    it("is one page if any part is HTML, with plain text escaped", () => {
+      const { body } = parsePayload(
+        multipart("mixed", [
+          multipart("alternative", [text("Hello"), html("<p>Hello</p>")]),
+          text("--\nList <list@example.org>"),
+          html("<p>Sent from my phone</p>"),
+        ]),
+      );
+      expect(body.html).toBe(
+        '<p>Hello</p>\n<div style="white-space:pre-wrap">--\nList &lt;list@example.org&gt;</div>\n<p>Sent from my phone</p>',
+      );
+      // The plain version would miss the last part.
+      expect(body.text).toBeUndefined();
+    });
+
+    it("keeps both versions of a mail with a list's footer", () => {
+      const { body } = parsePayload(
+        multipart("mixed", [
+          multipart("alternative", [text("Hello"), html("<p>Hello</p>")]),
+          text("Footer"),
+        ]),
+      );
+      expect(body.text).toBe("Hello\nFooter");
+      expect(body.html).toContain("Footer</div>");
+    });
+
+    it("isn't made of empty parts or of what a page only refers to", () => {
+      expect(
+        parsePayload(multipart("mixed", [html("<p>Hi</p>"), text("\r\n")]))
+          .body,
+      ).toEqual({ html: "<p>Hi</p>" });
+      expect(
+        parsePayload(multipart("related", [html("<p>Hi</p>"), text("x")])).body,
+      ).toEqual({ html: "<p>Hi</p>" });
+    });
+  });
+
   it("uses a synthetic id for small parts Gmail inlined", () => {
     const payload = multipart("mixed", [
       leafPart("text/plain", utf8Base64Url("body"), { partId: "0" }),

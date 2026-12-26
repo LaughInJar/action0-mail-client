@@ -241,6 +241,7 @@ export interface AiEntry {
   /** As far as it's written. */
   readonly answer: string;
   readonly status: "writing" | "done" | "stopped" | "error";
+  /** Why it failed; with `done`, why the answer ends early. */
   readonly error?: unknown;
   /** How many of the conversation's messages were read (not all fit). */
   readonly read?: { readonly included: number; readonly total: number };

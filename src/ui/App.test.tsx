@@ -194,6 +194,25 @@ describe("safe mail rendering", () => {
     ).toBeInTheDocument();
     expect(screen.queryByTitle(/^Message: /)).not.toBeInTheDocument();
   });
+
+  it("makes links of the addresses in plain text", async () => {
+    renderApp({ hash: demoHash("inbox", "club-news") });
+    const site = await screen.findByRole("link", {
+      name: "www.hiking-club.example/tours",
+    });
+    expect(site).toHaveAttribute(
+      "href",
+      "https://www.hiking-club.example/tours",
+    );
+    expect(site).toHaveAttribute("target", "_blank");
+    expect(site).toHaveAttribute("rel", "noopener noreferrer");
+    expect(
+      screen.getByRole("link", { name: "tours@hiking-club.example" }),
+    ).toHaveAttribute("href", "mailto:tours@hiking-club.example");
+    expect(site.parentElement).toHaveTextContent(
+      "tours (closes on Sunday), or write to",
+    );
+  });
 });
 
 describe("keyboard help", () => {

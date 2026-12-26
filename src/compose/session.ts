@@ -2,10 +2,10 @@
  * What a composer edits, and how that becomes a draft. Provider-agnostic;
  * the HTML helpers need a browser DOM.
  */
+import { showsPart } from "../core/attachments";
 import { isValidAddress } from "../core/addresses";
 import {
   fromAddress,
-  showsPart,
   type DraftInput,
   type OutgoingAttachment,
   type Threading,

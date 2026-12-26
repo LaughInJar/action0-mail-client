@@ -111,7 +111,7 @@ export function MonthView({
       </div>
       <div
         onPointerDown={onPointerDown}
-        className="grid min-h-[36rem] flex-1 grid-cols-7 grid-rows-6"
+        className="grid min-h-[36rem] flex-1 grid-cols-7 grid-rows-6 pointer-coarse:min-h-[48rem]"
       >
         {days.map((day, index) => {
           const list = events
@@ -141,7 +141,7 @@ export function MonthView({
                 onClick={() => {
                   onOpenDay(day);
                 }}
-                className={`grid size-6 place-items-center self-start rounded-full text-xs hover:bg-zinc-100 aria-[current=date]:bg-blue-600 aria-[current=date]:font-semibold aria-[current=date]:text-white dark:hover:bg-zinc-800 ${outside ? "text-zinc-400" : "text-zinc-700 dark:text-zinc-200"}`}
+                className={`grid size-6 place-items-center self-start rounded-full text-xs hover:bg-zinc-100 aria-[current=date]:bg-blue-600 aria-[current=date]:font-semibold aria-[current=date]:text-white dark:hover:bg-zinc-800 pointer-coarse:size-11 ${outside ? "text-zinc-400" : "text-zinc-700 dark:text-zinc-200"}`}
               >
                 {dayNumber.format(day)}
               </button>

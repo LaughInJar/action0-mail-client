@@ -1,7 +1,7 @@
 const en = {
   // The composer.
   templates: "Templates",
-  insert: "Insert a template (Ctrl+Shift+T)",
+  insert: "Insert a template (Ctrl+Shift+E)",
   search: "Search templates",
   none: "No templates yet.",
   noMatch: "No templates match.",
@@ -18,7 +18,7 @@ const en = {
   // Settings → Writing.
   section: "Templates",
   sectionHint:
-    "Saved texts to insert into a mail: the Templates button in the composer, or Ctrl+Shift+T. Kept in this browser.",
+    "Saved texts to insert into a mail: the Templates button in the composer, or Ctrl+Shift+E. Kept in this browser.",
   newTemplate: "New template",
   editTemplate: "Edit template",
   account: "For",
@@ -40,7 +40,7 @@ const en = {
 
 const de: typeof en = {
   templates: "Vorlagen",
-  insert: "Vorlage einfügen (Strg+Umschalt+T)",
+  insert: "Vorlage einfügen (Strg+Umschalt+E)",
   search: "Vorlagen durchsuchen",
   none: "Noch keine Vorlagen.",
   noMatch: "Keine passenden Vorlagen.",
@@ -56,7 +56,7 @@ const de: typeof en = {
   needsName: "Gib der Vorlage einen Namen.",
   section: "Vorlagen",
   sectionHint:
-    "Gespeicherte Texte zum Einfügen in eine Mail: die Schaltfläche Vorlagen im Editor oder Strg+Umschalt+T. In diesem Browser gespeichert.",
+    "Gespeicherte Texte zum Einfügen in eine Mail: die Schaltfläche Vorlagen im Editor oder Strg+Umschalt+E. In diesem Browser gespeichert.",
   newTemplate: "Neue Vorlage",
   editTemplate: "Vorlage bearbeiten",
   account: "Für",

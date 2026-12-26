@@ -1,4 +1,10 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { createWorkDemoData, WORK_MAILBOX } from "../providers/fake/demoWork";
 import type { FakeMailProvider } from "../providers/fake/FakeMailProvider";
@@ -207,6 +213,31 @@ describe("Outlook categories", () => {
       within(confirm).getByRole("button", { name: "Delete category" }),
     );
     expect(await toastText("Deleted category “Team”")).toBeInTheDocument();
+  });
+
+  it("takes a slash for a letter: categories don't nest", async () => {
+    const { user, services } = await start();
+    const provider = services.registry.list()[0]?.provider;
+    await act(async () => {
+      await provider?.createMailbox({ name: "A/B test", kind: "label" });
+      await services.queryClient.invalidateQueries();
+    });
+    await openCategories(user);
+    await user.pointer({
+      keys: "[MouseRight]",
+      target: await treeItem(/^A\/B test/),
+    });
+    await user.click(await screen.findByRole("menuitem", { name: "Colour…" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Category “A/B test”",
+    });
+    const [, red] = within(dialog).getAllByRole("radio");
+    if (!red) throw new Error("no swatch");
+    await user.click(red);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(
+      await toastText("Changed the colour of “A/B test”"),
+    ).toBeInTheDocument();
   });
 
   it("manages folders and categories in one list, each with its own New button", async () => {

@@ -3,14 +3,7 @@
  * a plain-text version. Browser-only (uses DOMParser).
  */
 
-/** Escapes text for use in HTML. */
-export function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
+import { escapeHtml } from "../lib/html";
 
 /** Plain text as HTML: escaped, line breaks kept. */
 export function textToHtml(text: string): string {
@@ -89,7 +82,11 @@ export function htmlToText(html: string): string {
     lines.push(line.replace(/[ \t]+$/, ""));
     line = "";
   };
-  const endBlock = () => {
+  /** A list item's "- " that nothing follows yet. */
+  let marker = "";
+  /** Ends the line, except right after "- ": its text stays next to it. */
+  const endBlock = ({ always = false } = {}) => {
+    if (!always && marker !== "" && line === marker) return;
     if (line.trim() !== "") breakLine();
     else line = "";
   };
@@ -124,22 +121,36 @@ export function htmlToText(html: string): string {
       return;
     }
     if (tag === "blockquote") {
-      endBlock();
+      endBlock({ always: true });
       const inner = htmlToText(node.innerHTML);
       for (const quoted of inner.split("\n"))
         lines.push(quoted ? `> ${quoted}` : ">");
       return;
     }
     const block = BLOCKS.has(tag);
-    if (block) endBlock();
+    const always = tag === "li" || tag === "hr";
+    if (block) endBlock({ always });
     if (tag === "li") {
       const parent = node.parentElement;
       const ordered = parent?.tagName.toLowerCase() === "ol";
       const index = parent ? Array.from(parent.children).indexOf(node) + 1 : 1;
-      line += ordered ? `${String(index)}. ` : "- ";
+      marker = ordered ? `${String(index)}. ` : "- ";
+      line = marker;
     }
     if (tag === "hr") {
       lines.push("---");
+      return;
+    }
+    if (tag === "td" || tag === "th") {
+      // `<td><p>one paragraph</p></td>` stays on the row's line.
+      let cell: Element = node;
+      while (
+        cell.childNodes.length === 1 &&
+        /^(?:p|div)$/i.test(cell.firstElementChild?.tagName ?? "")
+      )
+        cell = cell.firstElementChild ?? cell;
+      for (const child of Array.from(cell.childNodes)) walk(child, pre);
+      line += " ";
       return;
     }
     for (const child of Array.from(node.childNodes))
@@ -153,8 +164,7 @@ export function htmlToText(html: string): string {
       )
         line += ` (${href.replace(/^mailto:/i, "")})`;
     }
-    if (tag === "td" || tag === "th") line += " ";
-    if (block) endBlock();
+    if (block) endBlock({ always });
   };
 
   walk(doc.body, false);
