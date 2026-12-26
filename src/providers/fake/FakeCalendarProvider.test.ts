@@ -110,6 +110,9 @@ describe("FakeCalendarProvider", () => {
         videoCall: false,
         repeat: { kind: "weekly", until: "2026-11-10" },
         reminders: [],
+        colorIds: [],
+        showAs: "busy",
+        attachments: [],
       },
       { notify: false },
     );

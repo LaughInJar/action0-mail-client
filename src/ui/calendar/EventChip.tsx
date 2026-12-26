@@ -13,9 +13,10 @@ import { eventColor, eventKey, shortTime, startTime, titleOf } from "./format";
 import { useOpenEventMenu } from "./useEventMenu";
 
 /**
- * An event in a view, in its calendar's colour: a bar (`compact`), a block
+ * An event in a view, in its colour: a bar (`compact`), a block
  * that fills its place in the time grid (`fill`), or a line in a list.
- * Unanswered invitations are outlined, declined ones struck through.
+ * Unanswered invitations are outlined, declined ones struck through, free
+ * time is paler.
  * Right-click, the Menu key or a long press opens its menu (a draggable
  * one's long press lifts it: the grid opens the menu when it isn't moved).
  */
@@ -49,6 +50,7 @@ export function EventChip({
   const title = titleOf(event, t);
   const time = shortTime(event, t, day);
   const answer = event.myResponse;
+  const free = event.showAs === "free";
   const solid = isAllDay(event) || compact || fill;
   const openMenu = useOpenEventMenu();
   const pointerType = useRef("mouse");
@@ -58,9 +60,11 @@ export function EventChip({
   const tone =
     answer === "needsAction"
       ? "border border-dashed border-[var(--event-color)] bg-white text-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
-      : solid
-        ? "border-l-4 border-[var(--event-color)] bg-[color-mix(in_srgb,var(--event-color)_22%,white)] text-zinc-900 dark:bg-[color-mix(in_srgb,var(--event-color)_35%,black)] dark:text-zinc-50"
-        : "text-zinc-800 dark:text-zinc-100";
+      : solid && free
+        ? "border border-l-4 border-[var(--event-color)] bg-[color-mix(in_srgb,var(--event-color)_6%,white)] text-zinc-800 dark:bg-[color-mix(in_srgb,var(--event-color)_12%,black)] dark:text-zinc-100"
+        : solid
+          ? "border-l-4 border-[var(--event-color)] bg-[color-mix(in_srgb,var(--event-color)_22%,white)] text-zinc-900 dark:bg-[color-mix(in_srgb,var(--event-color)_35%,black)] dark:text-zinc-50"
+          : "text-zinc-800 dark:text-zinc-100";
   return (
     <button
       type="button"
@@ -90,7 +94,11 @@ export function EventChip({
       }}
       aria-keyshortcuts="Shift+F10"
       style={eventColor(placed)}
-      aria-label={`${title}, ${time}`}
+      aria-label={
+        free
+          ? `${title}, ${time}, ${t.calendar.showAs.options.free}`
+          : `${title}, ${time}`
+      }
       data-event-key={eventKey(placed)}
       className={`@container relative flex w-full min-w-0 overflow-hidden rounded text-left text-xs leading-tight hover:brightness-95 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none ${tone} ${
         answer === "declined" ? "line-through opacity-60" : ""
@@ -99,7 +107,7 @@ export function EventChip({
       {!solid && (
         <span
           aria-hidden="true"
-          className="size-2 shrink-0 rounded-full bg-[var(--event-color)]"
+          className={`size-2 shrink-0 rounded-full ${free ? "border-2 border-[var(--event-color)]" : "bg-[var(--event-color)]"}`}
         />
       )}
       {!compact && !isAllDay(event) && !fill && (

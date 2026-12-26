@@ -5,6 +5,7 @@ import { useUiStore } from "../../state/context";
 import type { ComposerSession } from "../../state/uiStore";
 import {
   attachmentKind,
+  dragsFiles,
   megabytes,
   objectUrl,
   releaseObjectUrls,
@@ -31,12 +32,6 @@ export interface ComposerFiles {
   /** The account's limit for attachments (bytes). */
   readonly maxBytes: number;
 }
-
-const hasFiles = (event: DragEvent) => {
-  // Synthetic drag events (tests, some browsers' internal drags) may lack types.
-  const types: readonly string[] | undefined = event.dataTransfer?.types;
-  return types?.includes("Files") === true;
-};
 
 /**
  * Files in the composer: adding them (picker, drop, paste) within the
@@ -107,15 +102,15 @@ export function useComposerFiles(
     if (!root) return;
     let depth = 0;
     const onDragEnter = (event: DragEvent) => {
-      if (!hasFiles(event)) return;
+      if (!dragsFiles(event)) return;
       depth++;
       setDragOver(true);
     };
     const onDragOver = (event: DragEvent) => {
-      if (hasFiles(event)) event.preventDefault();
+      if (dragsFiles(event)) event.preventDefault();
     };
     const onDragLeave = (event: DragEvent) => {
-      if (!hasFiles(event)) return;
+      if (!dragsFiles(event)) return;
       depth = Math.max(0, depth - 1);
       if (depth === 0) setDragOver(false);
     };

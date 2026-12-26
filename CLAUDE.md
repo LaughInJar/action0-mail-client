@@ -26,7 +26,7 @@ Once a decision is approved, record it under "Decisions log" below so it persist
 
 Features the user asked for, in order; each goes through the four steps when it's next. Remove an entry once its PR is merged.
 
-1. Home screen widgets for the Android app (Inbox and Agenda; plan approved, see the decisions log).
+1. Colour, busy/free and attachments for calendar events (plan approved, see the decisions log).
 
 _Shelved until the user brings it back: iOS app (needs an Apple Developer account)._
 
@@ -423,3 +423,10 @@ _Approved decisions go here, newest last, one line each with a short rationale._
   - While action0 is open, the widgets follow what it shows. Otherwise the background check (about every 15 minutes, as Android allows; it runs for the widgets even with notifications off, only while a widget exists) loads mail of every account type and the events of Google and Microsoft. CalDAV and iCal events are as action0 last had them (their repeats are only worked out in the app). An account that needs reconnecting is named in the widget; the last data stays.
   - The one exception to not keeping mail on the device: what the widgets show (the newest 25 messages per account, plus the newest 25 unread ones while a widget shows only unread mail, without their text beyond its start; and the events' title, time and place) is kept encrypted with the vault's key, only while a widget exists, and deleted with the last widget or the account (the accounts' addresses and calendars' names stay, encrypted, so a new widget can fill itself).
   - Language and light/dark follow action0. Added from Android's widget list or Settings → App (Android 8+). Home screen only, not the lock screen.
+- **Event colour, busy/free and attachments decisions:**
+  - Colour: Google's 11 event colours or the calendar's (its custom labels, which need more access, aren't included); on Outlook, which has no event colours, one or more of the account's categories, the first coloured one giving the colour; CalDAV the `COLOR` property (RFC 7986) from a small palette. Shown in every view, the details and the Agenda widget.
+  - Busy/free: Busy or Free (Google, CalDAV `TRANSP`); Outlook also Tentative, Out of office and Working elsewhere. New all-day events start as Free, timed ones as Busy. Free events look paler and don't count as a clash for invitations.
+  - Both are in the editor and in the event's context menu, also for invitations from others (they're your own there). Undoable; a series asks "This event / All events" ("this and following" would split it); Google doesn't ask about the guests for them.
+  - Attachments: listed in the details and opened like mail attachments (Google's open in Drive); added in the editor with a paperclip or by dropping files, uploaded on saving, removable, undoable; 25 MB per event at most.
+  - Outlook keeps the files in the event; a new event with guests is created without them, gets its files, then its guests, so the invitation has them. Google's are files in the user's Drive: adding asks once for `drive.file` (only files action0 creates) and needs the Drive API in the Google Cloud project; guests get read access when saving, without a mail from Drive, and the editor says so. A guest Google can't give it to without a mail (no Google account) is named in a lasting message with "Open in Drive". CalDAV keeps them inside the event (2 MB at most, or less if the server says so); links are opened.
+  - Not included: picking files from Drive or OneDrive, Google's focus time and out-of-office event types. Everything ships in one PR.

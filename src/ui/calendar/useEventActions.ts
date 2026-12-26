@@ -2,16 +2,19 @@ import { useMemo } from "react";
 import type {
   EventChanges,
   EventDraft,
+  FileProblem,
   SeriesScope,
   UnsentMail,
 } from "../../core/calendar";
 import type { CalendarSource, PlacedEvent } from "../../data/calendar";
 import {
   hasGuests,
+  onlyMarks,
   useEventWrites,
   type EventEdit,
 } from "../../data/eventEdits";
 import { useT } from "../../i18n/context";
+import { usePlatform } from "../../platform/context";
 import { useUiStore } from "../../state/context";
 import { errorMessage } from "../common/errorMessage";
 import { useAsk } from "../common/useAsk";
@@ -26,6 +29,18 @@ interface ReopenOption {
   readonly reopen?: (why: unknown) => void;
 }
 
+/** Uploading files takes a while: leaving the page meanwhile asks first. */
+function holdPage(pending: Promise<unknown>) {
+  const ask = (event: BeforeUnloadEvent) => {
+    event.preventDefault();
+  };
+  const release = () => {
+    window.removeEventListener("beforeunload", ask);
+  };
+  window.addEventListener("beforeunload", ask);
+  pending.then(release, release);
+}
+
 /** Creating, changing and deleting events, with the questions they need. */
 export interface EventActions {
   /** Creates an event; false if a question was cancelled. */
@@ -36,7 +51,8 @@ export interface EventActions {
   ) => Promise<boolean>;
   /**
    * Changes an event (asking which occurrences, and whether guests hear
-   * about it); false if a question was cancelled.
+   * about it; neither "this and following" nor the guests for changes of
+   * nothing but colour and busy/free); false if a question was cancelled.
    */
   readonly update: (
     placed: PlacedEvent,
@@ -66,6 +82,7 @@ export function useEventActions(): EventActions {
   const writes = useEventWrites();
   const ask = useAsk();
   const store = useUiStore();
+  const { openExternal } = usePlatform();
   const t = useT();
 
   return useMemo((): EventActions => {
@@ -102,6 +119,29 @@ export function useEventActions(): EventActions {
         message: (why) => c.guestsNotTold(done, why),
         sent: c.guestsTold,
         ...(revert ? { revert } : {}),
+      });
+    };
+
+    /** The event is saved, but something about its files didn't work out. */
+    const onFileProblem = (problem: FileProblem) => {
+      const list = new Intl.ListFormat(t.locale);
+      store.getState().showToast({
+        tone: "error",
+        sticky: true,
+        ...(problem.kind === "notShared"
+          ? {
+              message: c.files.notShared(
+                problem.name,
+                list.format(problem.guests),
+              ),
+              action: {
+                label: c.files.openInDrive,
+                run: () => {
+                  openExternal(problem.url);
+                },
+              },
+            }
+          : { message: c.files.notCopied(list.format(problem.names)) }),
       });
     };
 
@@ -180,6 +220,7 @@ export function useEventActions(): EventActions {
               onUnsent: (unsent) => {
                 showUnsent("undone", unsent);
               },
+              onFileProblem,
             });
           } catch (error) {
             showError(t.actions.couldntUndo, error);
@@ -197,7 +238,9 @@ export function useEventActions(): EventActions {
           onUnsent: (unsent) => {
             showUnsent("saved", unsent, revert);
           },
+          onFileProblem,
         });
+        if (draft.attachments.length > 0) holdPage(pending);
         const revert = undoOf(pending, source, guests, "delete");
         pending.catch((error: unknown) => {
           showError(c.couldntSave, error, reopen);
@@ -212,15 +255,18 @@ export function useEventActions(): EventActions {
 
       update: async (placed, changes, options = {}) => {
         const { source, event } = placed;
+        // Only your own business: no guests, and no splitting of the series.
+        const marks = onlyMarks(changes);
         const scope = event.recurring
           ? await askScope(
               "change",
-              options.firstOccurrence ?? false,
+              marks || (options.firstOccurrence ?? false),
               changes.repeat !== undefined,
             )
           : "all";
         if (scope === null) return false;
-        const guests = hasGuests(event) || (changes.guests?.length ?? 0) > 0;
+        const guests =
+          !marks && (hasGuests(event) || (changes.guests?.length ?? 0) > 0);
         const notify = await askNotify(source, guests, "change");
         if (notify === null) return false;
         const pending = writes.update(placed, changes, scope, {
@@ -228,7 +274,9 @@ export function useEventActions(): EventActions {
           onUnsent: (unsent) => {
             showUnsent("saved", unsent, revert);
           },
+          onFileProblem,
         });
+        if (changes.attachments) holdPage(pending);
         const revert = undoOf(pending, source, guests, "change");
         pending.catch((error: unknown) => {
           showError(c.couldntSave, error, options.reopen);
@@ -287,5 +335,5 @@ export function useEventActions(): EventActions {
         return true;
       },
     };
-  }, [writes, ask, store, t]);
+  }, [writes, ask, store, openExternal, t]);
 }

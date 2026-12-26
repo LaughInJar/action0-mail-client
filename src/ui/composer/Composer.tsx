@@ -16,7 +16,8 @@ import type {
   MenuPosition,
   UiActions,
 } from "../../state/uiStore";
-import { formatBytes, formatSendAt } from "../common/format";
+import { AttachedFiles } from "../common/AttachedFiles";
+import { formatSendAt } from "../common/format";
 import { belowElement } from "../common/menuPosition";
 import { SendLaterMenu } from "../schedule/SendLaterMenu";
 import { Icon } from "../common/Icon";
@@ -766,7 +767,10 @@ function ComposerWindow({
             />
           )}
           <AttachedFiles
-            session={session}
+            files={session.attachments
+              .filter((part) => part.contentId === undefined)
+              .map(({ id, filename, size }) => ({ id, name: filename, size }))}
+            className="max-h-28 shrink-0 overflow-y-auto border-t border-zinc-200 px-3 py-2 dark:border-zinc-800"
             onRemove={(id) => {
               update({
                 attachments: session.attachments.filter((p) => p.id !== id),
@@ -1039,49 +1043,5 @@ function QuotedOriginal({
         </div>
       )}
     </div>
-  );
-}
-
-/** The mail's files (not the inline images), removable. */
-function AttachedFiles({
-  session,
-  onRemove,
-}: {
-  session: ComposerSession;
-  onRemove: (id: string) => void;
-}) {
-  const files = session.attachments.filter(
-    (part) => part.contentId === undefined,
-  );
-  const t = useT();
-  if (files.length === 0) return null;
-  return (
-    <ul
-      aria-label={t.reader.attachments}
-      className="flex max-h-28 shrink-0 flex-wrap gap-1.5 overflow-y-auto border-t border-zinc-200 px-3 py-2 dark:border-zinc-800"
-    >
-      {files.map((part) => (
-        <li
-          key={part.id}
-          className="flex max-w-full items-center gap-1.5 rounded-md border border-zinc-200 py-0.5 pr-0.5 pl-2 text-xs dark:border-zinc-700 pointer-coarse:py-0"
-        >
-          <Icon name="paperclip" className="size-3.5 shrink-0 text-zinc-500" />
-          <span className="truncate">{part.filename}</span>
-          <span className="shrink-0 text-zinc-500">
-            {formatBytes(part.size, t.locale)}
-          </span>
-          <button
-            type="button"
-            aria-label={t.composer.removeItem(part.filename)}
-            onClick={() => {
-              onRemove(part.id);
-            }}
-            className="grid size-6 shrink-0 place-items-center rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 pointer-coarse:size-11"
-          >
-            <Icon name="x" className="size-3" />
-          </button>
-        </li>
-      ))}
-    </ul>
   );
 }

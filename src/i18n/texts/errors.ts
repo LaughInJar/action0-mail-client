@@ -35,6 +35,12 @@ const enReasons: Reasons = {
     "Changing Gmail settings wasn’t allowed for this account.",
   peopleApiDisabled: () =>
     "The People API isn't enabled in the Google Cloud project.",
+  driveAccessNeeded: () =>
+    "Files of Google events need access to Google Drive, which isn't allowed yet.",
+  driveApiDisabled: () =>
+    "The Google Drive API isn't enabled in the Google Cloud project.",
+  eventFilesTooBig: () =>
+    "The calendar server doesn't take events with files this big.",
   contactsDeclined: () => "Access to your Google contacts wasn't granted.",
   senderUnreachable: () => "The sender’s server couldn’t be reached.",
   senderRefused: (p) => `The sender’s server refused (${p.status ?? ""}).`,
@@ -149,6 +155,12 @@ const deReasons: Reasons = {
     "Für dieses Konto wurde das Ändern der Gmail-Einstellungen nicht erlaubt.",
   peopleApiDisabled: () =>
     "Die People API ist im Google-Cloud-Projekt nicht aktiviert.",
+  driveAccessNeeded: () =>
+    "Dateien an Google-Terminen brauchen Zugriff auf Google Drive, der noch nicht erlaubt ist.",
+  driveApiDisabled: () =>
+    "Die Google Drive API ist im Google-Cloud-Projekt nicht aktiviert.",
+  eventFilesTooBig: () =>
+    "Der Kalenderserver nimmt keine Termine mit so großen Dateien.",
   contactsDeclined: () =>
     "Der Zugriff auf deine Google-Kontakte wurde nicht erteilt.",
   senderUnreachable: () => "Der Server des Absenders ist nicht erreichbar.",

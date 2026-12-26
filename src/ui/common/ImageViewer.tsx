@@ -1,19 +1,25 @@
 import { useEffect, useRef, useState } from "react";
-import type { AttachmentInfo } from "../../core/model";
-import { errorMessage } from "../common/errorMessage";
-import { objectUrl, releaseObjectUrls } from "../common/files";
-import { Icon } from "../common/Icon";
-import { useFocusTrap } from "../common/useFocusTrap";
+import { errorMessage } from "./errorMessage";
+import { objectUrl, releaseObjectUrls } from "./files";
+import { Icon } from "./Icon";
+import { useFocusTrap } from "./useFocusTrap";
 import { useT } from "../../i18n/context";
 
+/** An image as {@link ImageViewer} shows it. */
+interface ViewedImage {
+  readonly id: string;
+  readonly filename: string;
+  readonly mimeType: string;
+}
+
 /** Props of {@link ImageViewer}. */
-export interface ImageViewerProps {
-  /** The message's image attachments, in order. */
-  readonly images: readonly AttachmentInfo[];
+export interface ImageViewerProps<Image extends ViewedImage> {
+  /** The images of a mail or an event, in order. */
+  readonly images: readonly Image[];
   readonly index: number;
-  readonly load: (image: AttachmentInfo) => Promise<Blob>;
+  readonly load: (image: Image) => Promise<Blob>;
   readonly onIndex: (index: number) => void;
-  readonly onDownload: (image: AttachmentInfo) => void;
+  readonly onDownload: (image: Image) => void;
   readonly onClose: () => void;
 }
 
@@ -23,17 +29,17 @@ type Shown =
   | { readonly id: string; readonly error: string };
 
 /**
- * Full-window viewer for a message's images: ← / → between them, Esc
+ * Full-window viewer for attached images: ← / → between them, Esc
  * closes. Images show as `<img>` from memory, so even SVGs can't run code.
  */
-export function ImageViewer({
+export function ImageViewer<Image extends ViewedImage>({
   images,
   index,
   load,
   onIndex,
   onDownload,
   onClose,
-}: ImageViewerProps) {
+}: ImageViewerProps<Image>) {
   const rootRef = useRef<HTMLDivElement>(null);
   const t = useT();
   const image = images[index];

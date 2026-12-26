@@ -23,6 +23,7 @@ import {
   GoogleContactsProvider,
   OTHER_CONTACTS_SCOPE,
 } from "./contacts";
+import { DRIVE_API_BASE, DRIVE_SCOPE, GoogleDrive } from "./drive";
 import { GmailFilterProvider, SETTINGS_SCOPE } from "./filters";
 import { GmailHttp, PEOPLE_API_BASE } from "./http";
 import { GmailProvider } from "./GmailProvider";
@@ -55,7 +56,8 @@ const OPTIONAL_SCOPES = `${CONTACTS_SCOPES} ${SETTINGS_SCOPE}`;
 
 /**
  * What the apps ask for when connecting. Scopes asked for later (the
- * contacts write scope) go through `requestScopes`, a new sign-in.
+ * contacts write scope, Drive for events' files) go through `requestScopes`,
+ * a new sign-in.
  */
 const NATIVE_SCOPES = [
   GMAIL_SCOPE,
@@ -104,7 +106,7 @@ export function createGmailModule({
       clientId,
       scope: GMAIL_SCOPE,
       optionalScope: OPTIONAL_SCOPES,
-      onDemandScopes: [...CALENDAR_SCOPES, CONTACTS_WRITE_SCOPE],
+      onDemandScopes: [...CALENDAR_SCOPES, CONTACTS_WRITE_SCOPE, DRIVE_SCOPE],
       loginHint: account.email,
       identify,
       tokenStore: sessionTokenStore(account.id, tokenStorage),
@@ -194,16 +196,27 @@ function gmailModule(
     label: "Google / Gmail",
     ...signIn,
 
-    createCalendar: (_account, auth) =>
-      new GoogleCalendarProvider(
+    createCalendar: (_account, auth) => {
+      const session = auth as AuthSession & ScopedSession;
+      return new GoogleCalendarProvider(
         new GmailHttp({
           auth,
           baseUrl: CALENDAR_API_BASE,
           service: "Google Calendar",
           ...net,
         }),
-        auth as AuthSession & ScopedSession,
-      ),
+        session,
+        new GoogleDrive(
+          new GmailHttp({
+            auth,
+            baseUrl: DRIVE_API_BASE,
+            service: "Google Drive",
+            ...net,
+          }),
+          session,
+        ),
+      );
+    },
 
     createFilters: (_account, auth) =>
       new GmailFilterProvider(

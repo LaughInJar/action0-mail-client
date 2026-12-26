@@ -516,18 +516,20 @@ function Calendar({
   );
 
   // An event's context menu (right-click, long press, the Menu key).
-  const menuEvent =
-    contextMenu?.kind === "event"
-      ? findEvent(events, contextMenu.eventKey)
-      : undefined;
-  const menu = contextMenu && menuEvent && (
+  const eventMenu = contextMenu?.kind === "event" ? contextMenu : undefined;
+  const menuEvent = eventMenu && findEvent(events, eventMenu.eventKey);
+  const menu = eventMenu && menuEvent && (
     <EventMenu
-      key={JSON.stringify(contextMenu)}
+      key={JSON.stringify(eventMenu)}
       placed={menuEvent}
-      at={contextMenu.at}
+      at={eventMenu.at}
+      {...(eventMenu.section ? { section: eventMenu.section } : {})}
       onOpen={openEvent}
       onEdit={editEvent}
       onDelete={removeEvent}
+      onMark={(placed, marks) => {
+        void actions.update(placed, marks);
+      }}
       onClose={() => {
         store.getState().setContextMenu(null);
       }}

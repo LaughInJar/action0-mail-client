@@ -23,6 +23,12 @@ export type QueryParams = Readonly<
   Record<string, string | number | boolean | readonly string[] | undefined>
 >;
 
+/** The body of a request. */
+interface Content {
+  readonly payload: string | Blob;
+  readonly contentType: string;
+}
+
 /** Options of {@link GmailHttp}. */
 export interface GmailHttpOptions {
   readonly auth: AuthSession;
@@ -116,9 +122,10 @@ export class GmailHttp {
     if (raw.length > RESUMABLE_UPLOAD_BYTES) {
       const session = await this.#startResumable(
         method,
-        path,
+        new URL(path, GMAIL_UPLOAD_BASE),
         metadata,
-        raw,
+        // The raw message is 7-bit ASCII: characters are bytes.
+        { type: "message/rfc822", size: raw.length },
         signal,
       );
       // Without a readable session URL (CORS), fall back to one request.
@@ -135,15 +142,66 @@ export class GmailHttp {
     return this.#multipart<T>(method, path, metadata, raw, { retry, signal });
   }
 
-  /** Opens a resumable upload session; resolves to its URL. */
+  /**
+   * Uploads a file with JSON metadata to `endpoint` (Drive), creating it.
+   * A resumable session, which can be retried without making two of them;
+   * without a readable session URL (CORS) one multipart request.
+   */
+  async uploadFile<T>(
+    endpoint: URL,
+    metadata: unknown,
+    file: Blob,
+    type: string,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const session = await this.#startResumable(
+      "POST",
+      new URL(endpoint),
+      metadata,
+      { type, size: file.size },
+      signal,
+    );
+    if (session)
+      return this.#limit(() =>
+        this.#request<T>(
+          session,
+          "PUT",
+          { payload: file, contentType: type },
+          signal,
+        ),
+      );
+    const url = new URL(endpoint);
+    url.searchParams.set("uploadType", "multipart");
+    const boundary = this.#boundary();
+    const payload = new Blob([
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`,
+      `${JSON.stringify(metadata)}\r\n--${boundary}\r\nContent-Type: ${type}\r\n\r\n`,
+      file,
+      `\r\n--${boundary}--\r\n`,
+    ]);
+    return this.#limit(() =>
+      this.#request<T>(
+        url,
+        "POST",
+        { payload, contentType: `multipart/related; boundary=${boundary}` },
+        signal,
+        false,
+      ),
+    );
+  }
+
+  #boundary(): string {
+    return `a0_upload_${Math.floor(this.#random() * 1e12).toString(36)}`;
+  }
+
+  /** Opens a resumable upload session at `url`; resolves to its URL. */
   #startResumable(
     method: "POST" | "PUT",
-    path: string,
+    url: URL,
     metadata: unknown,
-    raw: string,
+    file: { readonly type: string; readonly size: number },
     signal: AbortSignal | undefined,
   ): Promise<URL | undefined> {
-    const url = new URL(path, GMAIL_UPLOAD_BASE);
     url.searchParams.set("uploadType", "resumable");
     return this.#limit(async () => {
       const response = await this.#exchange(
@@ -156,9 +214,8 @@ export class GmailHttp {
         signal,
         true,
         {
-          "X-Upload-Content-Type": "message/rfc822",
-          // The raw message is 7-bit ASCII: characters are bytes.
-          "X-Upload-Content-Length": String(raw.length),
+          "X-Upload-Content-Type": file.type,
+          "X-Upload-Content-Length": String(file.size),
         },
       );
       const location = response.headers.get("Location");
@@ -175,7 +232,7 @@ export class GmailHttp {
   ): Promise<T> {
     const url = new URL(path, GMAIL_UPLOAD_BASE);
     url.searchParams.set("uploadType", "multipart");
-    const boundary = `a0_upload_${Math.floor(this.#random() * 1e12).toString(36)}`;
+    const boundary = this.#boundary();
     const payload = [
       `--${boundary}`,
       "Content-Type: application/json; charset=UTF-8",
@@ -252,7 +309,7 @@ export class GmailHttp {
   async #request<T>(
     url: URL,
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
-    content: { payload: string; contentType: string } | undefined,
+    content: Content | undefined,
     signal: AbortSignal | undefined,
     retry = true,
   ): Promise<T> {
@@ -266,7 +323,7 @@ export class GmailHttp {
   async #exchange(
     url: URL,
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
-    content: { payload: string; contentType: string } | undefined,
+    content: Content | undefined,
     signal: AbortSignal | undefined,
     retry: boolean,
     headers: Readonly<Record<string, string>> = {},

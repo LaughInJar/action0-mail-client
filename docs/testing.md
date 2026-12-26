@@ -155,6 +155,7 @@ It returns Testing Library's render result plus `services` (the `AppServices`: a
 | `calendar`        | `createDemoCalendar(TEST_NOW)` | The demo calendar, with events in the week of Monday 2026-10-12                                                                         |
 | `calendarAccess`  | `"granted"`                    | The calendar's access, as if the account had (not) allowed it yet                                                                       |
 | `guestNotices`    | `"ask"`                        | Whether guests hear about changes only when asked (like Google) or always (`"always"`, like Microsoft)                                  |
+| `filesInDrive`    | `false`                        | Events' files need a permission first and are shared with the guests, like Google's                                                     |
 | `syncedReminders` | `false`                        | The calendar keeps reminder snoozes and dismissals itself, like Outlook                                                                 |
 | `reminders`       | `false`                        | Event reminders on. Off by default, so the demo's repeating events can't remind in tests that don't expect it, whatever the time of day |
 | `icsFactory`      | the real `IcsCalendarProvider` | Creates the calendars of iCal subscriptions                                                                                             |

@@ -2,8 +2,10 @@ import type {
   Repeat,
   ResponseStatus,
   Rsvp,
+  ShowAs,
   VideoCall,
 } from "../../core/calendar";
+import type { PaletteKey } from "../../core/eventColors";
 import type { CalendarView } from "../../state/router";
 
 const en = {
@@ -244,6 +246,69 @@ const en = {
   noWritableCalendar:
     "There’s no calendar you can add events to yet. Allow calendar access for a Google or Microsoft account first.",
   newEventHere: "New event",
+
+  // Colour (or categories, like Outlook's) and busy/free of one event.
+  eventColour: {
+    label: "Colour",
+    menu: "Colour…",
+    ofCalendar: "Calendar’s colour",
+    names: {
+      tomato: "Tomato",
+      flamingo: "Flamingo",
+      tangerine: "Tangerine",
+      banana: "Banana",
+      sage: "Sage",
+      basil: "Basil",
+      peacock: "Peacock",
+      blueberry: "Blueberry",
+      lavender: "Lavender",
+      grape: "Grape",
+      graphite: "Graphite",
+    } satisfies Record<PaletteKey, string>,
+    categories: "Categories",
+    categoriesMenu: "Categories…",
+    noCategories:
+      "This account has no categories yet. You can create them in Mail.",
+  },
+  showAs: {
+    label: "Show as",
+    menu: "Show as…",
+    options: {
+      busy: "Busy",
+      free: "Free",
+      tentative: "Tentative",
+      away: "Out of office",
+      elsewhere: "Working elsewhere",
+    } satisfies Record<ShowAs, string>,
+    shownAs: (what: string) => `Shown as: ${what}`,
+  },
+
+  // Files of an event.
+  files: {
+    label: "Attachments",
+    add: "Attach files",
+    remove: (name: string) => `Remove “${name}”`,
+    drop: "Drop files here to attach them to the event",
+    tooBig: (size: string, max: string) =>
+      `That would be ${size} of files; an event here takes ${max} at most.`,
+    tooMany: (max: number) =>
+      `An event here takes ${String(max)} files at most.`,
+    inDrive: "New files go into your Google Drive.",
+    inDriveShared:
+      "New files go into your Google Drive, and the guests can read them there.",
+    driveNeeded:
+      "Google keeps an event’s files in Google Drive. Allow action0 to put them there; it only sees files it created itself.",
+    allowDrive: "Allow Google Drive",
+    fixed: "Files linked from OneDrive can only be removed in Outlook.",
+    loading: "Loading attachments…",
+    couldntLoad: (why: string) => `Couldn’t load the attachments: ${why}`,
+    openFile: (name: string) => `Open ${name}`,
+    notShared: (name: string, guests: string) =>
+      `Saved, but Google Drive didn’t share “${name}” with ${guests}. Share it there yourself if they should read it.`,
+    openInDrive: "Open in Drive",
+    notCopied: (names: string) =>
+      `Saved, but these links stay with the earlier events only: ${names}`,
+  },
 
   // Questions.
   scopeTitle: (kind: "change" | "delete"): string =>
@@ -562,6 +627,68 @@ const de: typeof en = {
   noWritableCalendar:
     "Es gibt noch keinen Kalender, in den du Termine eintragen kannst. Erlaube zuerst den Kalenderzugriff für ein Google- oder Microsoft-Konto.",
   newEventHere: "Neuer Termin",
+
+  eventColour: {
+    label: "Farbe",
+    menu: "Farbe …",
+    ofCalendar: "Farbe des Kalenders",
+    names: {
+      tomato: "Tomate",
+      flamingo: "Flamingo",
+      tangerine: "Mandarine",
+      banana: "Banane",
+      sage: "Salbei",
+      basil: "Basilikum",
+      peacock: "Pfau",
+      blueberry: "Heidelbeere",
+      lavender: "Lavendel",
+      grape: "Weintraube",
+      graphite: "Graphit",
+    },
+    categories: "Kategorien",
+    categoriesMenu: "Kategorien …",
+    noCategories:
+      "Dieses Konto hat noch keine Kategorien. Du kannst sie in den Mails anlegen.",
+  },
+  showAs: {
+    label: "Anzeigen als",
+    menu: "Anzeigen als …",
+    options: {
+      busy: "Gebucht",
+      free: "Frei",
+      tentative: "Mit Vorbehalt",
+      away: "Abwesend",
+      elsewhere: "An anderem Ort tätig",
+    },
+    shownAs: (what) => `Angezeigt als: ${what}`,
+  },
+
+  files: {
+    label: "Anhänge",
+    add: "Dateien anhängen",
+    remove: (name) => `„${name}“ entfernen`,
+    drop: "Dateien hier ablegen, um sie an den Termin anzuhängen",
+    tooBig: (size, max) =>
+      `Das wären ${size} an Dateien; hier passen höchstens ${max} an einen Termin.`,
+    tooMany: (max) =>
+      `Hier passen höchstens ${String(max)} Dateien an einen Termin.`,
+    inDrive: "Neue Dateien kommen in dein Google Drive.",
+    inDriveShared:
+      "Neue Dateien kommen in dein Google Drive, und die Gäste können sie dort lesen.",
+    driveNeeded:
+      "Google legt die Dateien eines Termins in Google Drive ab. Erlaube action0, sie dort zu speichern; es sieht nur Dateien, die es selbst angelegt hat.",
+    allowDrive: "Google Drive erlauben",
+    fixed:
+      "Dateien, die von OneDrive verlinkt sind, lassen sich nur in Outlook entfernen.",
+    loading: "Anhänge werden geladen …",
+    couldntLoad: (why) => `Die Anhänge konnten nicht geladen werden: ${why}`,
+    openFile: (name) => `${name} öffnen`,
+    notShared: (name, guests) =>
+      `Gespeichert, aber Google Drive hat „${name}“ nicht für ${guests} freigegeben. Gib die Datei dort selbst frei, wenn sie gelesen werden soll.`,
+    openInDrive: "In Drive öffnen",
+    notCopied: (names) =>
+      `Gespeichert, aber diese Links bleiben nur bei den früheren Terminen: ${names}`,
+  },
 
   scopeTitle: (kind) =>
     kind === "change"

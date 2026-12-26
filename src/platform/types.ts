@@ -188,6 +188,8 @@ export interface WidgetEvent {
   readonly start: number | string;
   readonly end: number | string;
   readonly place: string;
+  /** "#rrggbb", if it isn't its calendar's. */
+  readonly color?: string;
 }
 
 /**

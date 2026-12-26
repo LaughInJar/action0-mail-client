@@ -142,6 +142,9 @@ pub struct Event {
     pub end: When,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub place: String,
+    /// "#rrggbb", if it isn't its calendar's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// An instant (epoch ms), or a day of an all-day event ("2026-12-24"; an
@@ -462,6 +465,8 @@ pub async fn refresh(
         });
     }
 
+    // The colours of Outlook's categories, once per account.
+    let mut categories: HashMap<&str, HashMap<String, String>> = HashMap::new();
     for calendar in feed.calendars.iter().filter(|_| present.agenda) {
         if calendar.updated > now {
             continue;
@@ -474,7 +479,13 @@ pub async fn refresh(
                     .into()
             }
             (Some(Loaded::Yes(token)), Loader::Microsoft) => {
-                graph_events(http, apis, token, &calendar.id, now)
+                let source = calendar.source.as_str();
+                if !categories.contains_key(source) {
+                    // Without them the events show in their calendar's colour.
+                    let loaded = graph_categories(http, apis, token).await;
+                    categories.insert(source, loaded.unwrap_or_default());
+                }
+                graph_events(http, apis, token, &calendar.id, &categories[source], now)
                     .await
                     .into()
             }
@@ -800,6 +811,34 @@ const COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMER
     .remove(b'(')
     .remove(b')');
 
+/// Google's event colours by `colorId`, as the app shows them
+/// (`GOOGLE_COLORS` in `src/core/eventColors.ts`).
+fn google_color(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "1" => "#7986cb",
+        "2" => "#33b679",
+        "3" => "#8e24aa",
+        "4" => "#e67c73",
+        "5" => "#f6bf26",
+        "6" => "#f4511e",
+        "7" => "#039be5",
+        "8" => "#616161",
+        "9" => "#3f51b5",
+        "10" => "#0b8043",
+        "11" => "#d50000",
+        _ => return None,
+    })
+}
+
+/// Outlook's category colours (`preset0` … `preset24`), as the app shows
+/// them (`OUTLOOK_CATEGORY_COLORS` in `src/providers/microsoft/folders.ts`).
+const CATEGORY_COLORS: [&str; 25] = [
+    "#e74856", "#ff8c00", "#ab620d", "#fff100", "#47d041", "#30c6cc", "#73aa24", "#4cb4e7",
+    "#8764b8", "#f495bf", "#a0aebe", "#5a7384", "#b1adab", "#5d5a58", "#000000", "#750b1c",
+    "#ca5010", "#8e562e", "#986f0b", "#0b6a0b", "#038387", "#5c7e01", "#004e8c", "#5c2e91",
+    "#9b0062",
+];
+
 /// A Google calendar's events (repeating ones as their occurrences).
 async fn google_events(
     http: &reqwest::Client,
@@ -814,6 +853,7 @@ async fn google_events(
         items: Vec<Item>,
     }
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Item {
         id: String,
         #[serde(default)]
@@ -824,6 +864,8 @@ async fn google_events(
         location: String,
         start: Option<Time>,
         end: Option<Time>,
+        #[serde(default)]
+        color_id: String,
         #[serde(default)]
         attendees: Vec<Attendee>,
     }
@@ -867,7 +909,7 @@ async fn google_events(
         .append_pair("maxResults", &MAX_EVENTS.to_string())
         .append_pair(
             "fields",
-            "items(id,status,summary,location,start,end,attendees(self,responseStatus))",
+            "items(id,status,summary,location,start,end,colorId,attendees(self,responseStatus))",
         );
     let list: List = get_json(http, url.as_str(), token).await?;
     Ok(list
@@ -887,17 +929,57 @@ async fn google_events(
                 start: when(item.start)?,
                 end: when(item.end)?,
                 place: item.location,
+                color: google_color(&item.color_id).map(Into::into),
             })
         })
         .collect())
 }
 
-/// An Outlook calendar's events (repeating ones as their occurrences).
+/// The colours of an account's Outlook categories by name (without those
+/// that have none).
+async fn graph_categories(
+    http: &reqwest::Client,
+    apis: &Apis,
+    token: &str,
+) -> Result<HashMap<String, String>, String> {
+    #[derive(Deserialize)]
+    struct List {
+        #[serde(default)]
+        value: Vec<Category>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Category {
+        display_name: String,
+        #[serde(default)]
+        color: Option<String>,
+    }
+    let url = format!("{}outlook/masterCategories", apis.graph);
+    let list: List = get_json(http, &url, token).await?;
+    Ok(list
+        .value
+        .into_iter()
+        .filter_map(
+            |Category {
+                 display_name,
+                 color,
+             }| {
+                let preset: usize = color?.strip_prefix("preset")?.parse().ok()?;
+                let color = CATEGORY_COLORS.get(preset)?;
+                Some((display_name, (*color).to_string()))
+            },
+        )
+        .collect())
+}
+
+/// An Outlook calendar's events (repeating ones as their occurrences), in
+/// the colour of their first category that has one.
 async fn graph_events(
     http: &reqwest::Client,
     apis: &Apis,
     token: &str,
     calendar: &str,
+    categories: &HashMap<String, String>,
     now: u64,
 ) -> Result<Vec<Event>, String> {
     #[derive(Deserialize)]
@@ -921,6 +1003,8 @@ async fn graph_events(
         location: Option<Location>,
         #[serde(default)]
         response_status: Option<Response>,
+        #[serde(default)]
+        categories: Vec<String>,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -961,7 +1045,7 @@ async fn graph_events(
         .append_pair("$top", &MAX_EVENTS.to_string())
         .append_pair(
             "$select",
-            "id,subject,start,end,isAllDay,isCancelled,location,responseStatus",
+            "id,subject,start,end,isAllDay,isCancelled,location,responseStatus,categories",
         );
     let request = http
         .get(url)
@@ -988,6 +1072,11 @@ async fn graph_events(
                     .location
                     .and_then(|location| location.display_name)
                     .unwrap_or_default(),
+                color: item
+                    .categories
+                    .iter()
+                    .find_map(|name| categories.get(name))
+                    .cloned(),
             })
         })
         .collect())
@@ -1260,6 +1349,7 @@ mod tests {
             start: When::At(NOW),
             end: When::At(NOW + 3_600_000),
             place: String::new(),
+            color: None,
         }
     }
 
@@ -1537,6 +1627,7 @@ mod tests {
                     "end": { "dateTime": "2026-12-28T08:15:00.0000000" },
                     "location": { "displayName": "Room 1" },
                     "responseStatus": { "response": "organizer" },
+                    "categories": ["Plain", "Gone", "Team"],
                 },
                 {
                     "id": "e2", "subject": "Holiday", "isAllDay": true,
@@ -1554,6 +1645,16 @@ mod tests {
                     "end": { "dateTime": "2026-12-28T08:15:00.0000000" },
                 },
             ] })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/graph/outlook/masterCategories"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "value": [
+                { "displayName": "Plain", "color": "none" },
+                { "displayName": "Team", "color": "preset7" },
+                { "displayName": "Odd", "color": "preset99" },
+            ] })))
+            .expect(1)
             .mount(&server)
             .await;
 
@@ -1591,6 +1692,7 @@ mod tests {
                     start: When::At(1_798_444_800_000),
                     end: When::At(1_798_445_700_000),
                     place: "Room 1".into(),
+                    color: Some("#4cb4e7".into()),
                 },
                 Event {
                     id: "e2".into(),
@@ -1598,6 +1700,7 @@ mod tests {
                     start: When::Day("2026-12-31".into()),
                     end: When::Day("2027-01-02".into()),
                     place: String::new(),
+                    color: None,
                 },
             ])
         );
@@ -1624,6 +1727,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [
                 {
                     "id": "e1_20261228", "summary": "Yoga", "location": "Studio",
+                    "colorId": "11",
                     "start": { "dateTime": "2026-12-28T08:00:00Z" },
                     "end": { "dateTime": "2026-12-28T09:00:00Z" },
                 },
@@ -1661,6 +1765,8 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].id, "me%40example.com/e1_20261228");
         assert_eq!(events[0].place, "Studio");
+        assert_eq!(events[0].color.as_deref(), Some("#d50000"));
+        assert_eq!(events[1].color, None);
         assert_eq!(events[1].start, When::Day("2026-12-31".into()));
         // Only the app knows these.
         assert_eq!(kept.calendars[1].events, Some(vec![event("kept")]));

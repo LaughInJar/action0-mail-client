@@ -2,7 +2,11 @@ import { useEffect, useRef } from "react";
 import { useAccounts, useSignedIn } from "../../accounts/context";
 import { inboxListOf, isSplit } from "../../core/focus";
 import { upcomingRange } from "../../core/reminders";
-import { useEventsOf, useShownCalendars } from "../../data/calendar";
+import {
+  useEventColors,
+  useEventsOf,
+  useShownCalendars,
+} from "../../data/calendar";
 import {
   messageListOptions,
   useMailboxesOf,
@@ -66,7 +70,8 @@ export function WidgetFeed({ widgets }: { widgets: WidgetControls }) {
     })),
   );
 
-  const { statuses, shown } = useShownCalendars();
+  const { sources, statuses, shown } = useShownCalendars();
+  const eventColors = useEventColors(present?.agenda ? sources : []);
   const events = useEventsOf(
     present?.agenda ? shown : [],
     upcomingRange(useNow().getTime()),
@@ -107,7 +112,9 @@ export function WidgetFeed({ widgets }: { widgets: WidgetControls }) {
           handles.find((handle) => handle.account.id === source.accountId)
             ?.account.type,
         ),
-        events: loaded ? widgetEvents(loaded) : null,
+        events: loaded
+          ? widgetEvents(loaded, calendar, eventColors.get(source.key))
+          : null,
         signIn: false,
       };
     }),

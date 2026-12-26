@@ -165,6 +165,8 @@ export type ContextMenuState = { readonly at: MenuPosition } & (
       /** A calendar event (see `eventKey`). */
       readonly kind: "event";
       readonly eventKey: string;
+      /** Its colours (or categories), or what it can show as. */
+      readonly section?: "color" | "showAs";
     }
 );
 

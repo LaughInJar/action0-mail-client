@@ -273,7 +273,7 @@ class WidgetViews(private val base: Context, private val feed: Feed?, private va
     views.setTextViewText(R.id.action0_widget_details, details)
     views.color(R.id.action0_widget_event, R.color.action0_widget_text)
     views.color(R.id.action0_widget_details, R.color.action0_widget_muted)
-    bar(views, line.calendar.color)
+    bar(views, event.color ?: line.calendar.color)
     views.setContentDescription(R.id.action0_widget_row, "$title, $details")
     views.opens(
       R.id.action0_widget_row,

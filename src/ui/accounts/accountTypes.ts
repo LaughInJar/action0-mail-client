@@ -23,6 +23,8 @@ export const GOOGLE_CLOUD_LINKS = {
     "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
   calendarApi:
     "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com",
+  driveApi:
+    "https://console.cloud.google.com/apis/library/drive.googleapis.com",
   peopleApi:
     "https://console.cloud.google.com/apis/library/people.googleapis.com",
   authPlatform: "https://console.cloud.google.com/auth/overview",

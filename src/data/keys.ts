@@ -87,6 +87,14 @@ export const queryKeys = {
       : (["acct", source, "calendar"] as const),
   calendars: (source: string) =>
     [...queryKeys.calendarSource(source), "calendars"] as const,
+  /** The colours (or categories) a source's events can have. */
+  eventColors: (source: string) =>
+    [...queryKeys.calendarSource(source), "colors"] as const,
+  /** The files of an event, and the bytes of one (never persisted). */
+  eventFiles: (source: string, eventId: string) =>
+    [...queryKeys.calendarSource(source), "files", eventId] as const,
+  eventFile: (source: string, eventId: string, fileId: string) =>
+    [...queryKeys.eventFiles(source, eventId), fileId] as const,
   /** Prefix of every event list of a source. */
   calendarEvents: (source: string) =>
     [...queryKeys.calendarSource(source), "events"] as const,

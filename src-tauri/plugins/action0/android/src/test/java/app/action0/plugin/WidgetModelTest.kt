@@ -51,7 +51,7 @@ class WidgetModelTest {
         "signIn":true,"updated":7},
         {"key":"b","email":"b@x.org","color":"#16a34a","unread":0,"rows":null,"signIn":false}],
       "calendars":[{"source":"a","label":"a@x.org","id":"c","color":"#039be5","loader":"app",
-        "events":[{"id":"e1","title":"Lunch","start":5,"end":9,"place":"Café"},
+        "events":[{"id":"e1","title":"Lunch","start":5,"end":9,"place":"Café","color":"#d50000"},
           {"id":"e2","title":"Off","start":"2026-12-26","end":"2026-12-27"}],"signIn":false}]}"""
     val feed = Feed.parse(json)!!
     assertEquals("dark", feed.theme)
@@ -62,6 +62,8 @@ class WidgetModelTest {
     assertEquals(Moment.At(9), feed.calendars[0].events!![0].end)
     assertEquals(Moment.Day("2026-12-26"), feed.calendars[0].events!![1].start)
     assertEquals("", feed.calendars[0].events!![1].place)
+    assertEquals("#d50000", feed.calendars[0].events!![0].color)
+    assertNull(feed.calendars[0].events!![1].color)
     assertNull(Feed.parse(""))
     assertNull(Feed.parse("{"))
   }

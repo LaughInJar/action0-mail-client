@@ -24,6 +24,10 @@ export interface MenuEntry {
   readonly pressed?: boolean;
   /** One of a set of choices, with a check when it's the current one. */
   readonly checked?: boolean;
+  /** Choosing it leaves the menu open: one of several that can be checked. */
+  readonly keepOpen?: boolean;
+  /** A dot in this CSS colour in place of an icon (`""`: an empty one). */
+  readonly swatch?: string;
   /** Starts a new group: a line above it. */
   readonly divider?: boolean;
 }
@@ -39,6 +43,8 @@ export interface ContextMenuProps {
   /** A short text below the entries (e.g. why something is missing). */
   readonly note?: ReactNode;
   readonly onClose: () => void;
+  /** Esc, where that's different from closing (default: {@link onClose}). */
+  readonly onEscape?: () => void;
 }
 
 /** Space kept between the menu and the edges of the screen. */
@@ -83,7 +89,10 @@ function moveFocus(
 /** Whether any entry has an icon: the others keep its space, so labels line up. */
 function hasIcons(entries: readonly MenuEntry[]): boolean {
   return entries.some(
-    (entry) => entry.icon !== undefined || entry.checked !== undefined,
+    (entry) =>
+      entry.icon !== undefined ||
+      entry.checked !== undefined ||
+      entry.swatch !== undefined,
   );
 }
 
@@ -106,11 +115,18 @@ function useFreshPress() {
   return fresh;
 }
 
-function PopupMenu({ label, at, entries, note, onClose }: ContextMenuProps) {
+function PopupMenu({
+  label,
+  at,
+  entries,
+  note,
+  onClose,
+  onEscape = onClose,
+}: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const icons = hasIcons(entries);
   const fresh = useFreshPress();
-  useFocusTrap(menuRef, true, onClose);
+  useFocusTrap(menuRef, true, onEscape);
 
   // Keep the menu on screen (it opens where the pointer or the item is).
   useLayoutEffect(() => {
@@ -173,7 +189,7 @@ function PopupMenu({ label, at, entries, note, onClose }: ContextMenuProps) {
             onChoose={(event) => {
               // detail 0: chosen with the keyboard.
               if (event.detail !== 0 && !fresh.current) return;
-              onClose();
+              if (!entry.keepOpen) onClose();
               entry.run();
             }}
           />
@@ -188,7 +204,14 @@ function PopupMenu({ label, at, entries, note, onClose }: ContextMenuProps) {
   );
 }
 
-function SheetMenu({ label, title, entries, note, onClose }: ContextMenuProps) {
+function SheetMenu({
+  label,
+  title,
+  entries,
+  note,
+  onClose,
+  onEscape = onClose,
+}: ContextMenuProps) {
   const titleId = useId();
   const menuRef = useRef<HTMLDivElement>(null);
   const icons = hasIcons(entries);
@@ -196,7 +219,7 @@ function SheetMenu({ label, title, entries, note, onClose }: ContextMenuProps) {
   return (
     <Sheet
       labelledBy={titleId}
-      onEscape={onClose}
+      onEscape={onEscape}
       onBackdrop={() => {
         if (fresh.current) onClose();
       }}
@@ -228,7 +251,7 @@ function SheetMenu({ label, title, entries, note, onClose }: ContextMenuProps) {
             first={false}
             onChoose={(event) => {
               if (event.detail !== 0 && !fresh.current) return;
-              onClose();
+              if (!entry.keepOpen) onClose();
               entry.run();
             }}
           />
@@ -262,7 +285,13 @@ function Entry({
       )}
       <button
         type="button"
-        role={entry.checked === undefined ? "menuitem" : "menuitemradio"}
+        role={
+          entry.checked === undefined
+            ? "menuitem"
+            : entry.keepOpen
+              ? "menuitemcheckbox"
+              : "menuitemradio"
+        }
         aria-checked={entry.checked}
         tabIndex={-1}
         disabled={entry.disabled}
@@ -274,7 +303,14 @@ function Entry({
             : "text-zinc-800 dark:text-zinc-100"
         }`}
       >
-        {entry.checked ? (
+        {entry.swatch !== undefined ? (
+          <span aria-hidden="true" className="grid size-4 place-items-center">
+            <span
+              style={entry.swatch ? { backgroundColor: entry.swatch } : {}}
+              className={`size-3.5 rounded-full ${entry.swatch ? "" : "border border-zinc-400"}`}
+            />
+          </span>
+        ) : entry.checked ? (
           <Icon
             name="check"
             className="size-4 shrink-0 text-blue-600 dark:text-blue-400"
@@ -288,6 +324,12 @@ function Entry({
           icons && <span aria-hidden="true" className="size-4 shrink-0" />
         )}
         <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+        {entry.swatch !== undefined && entry.checked && (
+          <Icon
+            name="check"
+            className="size-4 shrink-0 text-blue-600 dark:text-blue-400"
+          />
+        )}
       </button>
     </>
   );

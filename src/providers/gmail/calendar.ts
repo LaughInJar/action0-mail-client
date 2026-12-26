@@ -11,18 +11,25 @@ import {
   type CalendarId,
   type CalendarProvider,
   type DateRange,
+  type DraftFile,
   type EditableEvent,
+  type EventAttachment,
+  type EventAttachments,
   type EventChange,
   type EventChanges,
+  type EventColors,
   type EventDraft,
   type EventTime,
+  type FileProblem,
   type RespondOptions,
   type ResponseStatus,
   type Rsvp,
   type SeriesScope,
+  type ShowAs,
   type WriteOptions,
 } from "../../core/calendar";
 import { isMailError, MailError } from "../../core/errors";
+import { GOOGLE_COLORS } from "../../core/eventColors";
 import type { EmailAddress } from "../../core/model";
 import {
   dayOf,
@@ -34,6 +41,7 @@ import {
   splitSeries,
 } from "../../core/recurrence";
 import { localZone } from "../../core/timeZones";
+import { notShared, type GoogleDrive } from "./drive";
 import type { GmailHttp } from "./http";
 
 /** Base URL of the Google Calendar API. */
@@ -94,6 +102,19 @@ export interface GoogleEvent {
   readonly hangoutLink?: string;
   readonly conferenceData?: GoogleConference;
   readonly reminders?: GoogleReminders;
+  /** One of the 11 event colours ("1"–"11"); absent: the calendar's. */
+  readonly colorId?: string;
+  /** `transparent`: free; `opaque` (the default): busy. */
+  readonly transparency?: string;
+  readonly attachments?: readonly GoogleAttachment[];
+}
+
+/** A file in Drive (or an add-on's link) attached to an event. */
+interface GoogleAttachment {
+  readonly fileUrl?: string;
+  readonly fileId?: string;
+  readonly title?: string;
+  readonly mimeType?: string;
 }
 
 /** A reminder: `popup` (on screen) or `email`. */
@@ -181,6 +202,31 @@ function reminderBody(
 /** What Google allows per event, by email ones included. */
 const MAX_REMINDERS = 5;
 
+/** What Google allows per event. */
+const MAX_FILES = 25;
+
+/** Files of an event together: Drive takes more, mails to guests don't. */
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+
+const attachmentId = (attachment: GoogleAttachment) =>
+  attachment.fileId ?? attachment.fileUrl ?? "";
+
+/** An event's files, as links to Drive. */
+function filesOf(event: GoogleEvent): EventAttachment[] {
+  return (event.attachments ?? []).map((attachment) => ({
+    id: attachmentId(attachment),
+    name: attachment.title ?? "",
+    mimeType: attachment.mimeType ?? "",
+    url: attachment.fileUrl ?? "",
+  }));
+}
+
+const showAsOf = (event: GoogleEvent): ShowAs =>
+  event.transparency === "transparent" ? "free" : "busy";
+
+const transparencyOf = (showAs: ShowAs) =>
+  showAs === "free" ? "transparent" : "opaque";
+
 const enc = encodeURIComponent;
 
 /** Event ids are unique per calendar only: `<calendar>/<event>`. */
@@ -246,6 +292,7 @@ export function toCalendarEvent(
   )?.uri;
   const meetingUrl = video ?? event.hangoutLink;
   const description = event.description?.trim();
+  const color = GOOGLE_COLORS.find(({ id }) => id === event.colorId)?.color;
   return {
     id: asEventId(eventIdOf(calendarId, event.id)),
     calendarId: asCalendarId(calendarId),
@@ -271,15 +318,19 @@ export function toCalendarEvent(
       event.recurringEventId !== undefined || event.recurrence !== undefined,
     ...(event.recurringEventId ? { seriesId: event.recurringEventId } : {}),
     organizedByMe: !event.organizer || event.organizer.self === true,
+    ...(event.colorId ? { colorIds: [event.colorId] } : {}),
+    ...(color ? { color } : {}),
+    ...(showAsOf(event) === "free" ? { showAs: "free" as const } : {}),
+    ...(event.attachments?.length ? { hasAttachments: true as const } : {}),
     ...(reminders.length > 0 ? { reminders } : {}),
     ...(event.iCalUID ? { uid: event.iCalUID } : {}),
     ...(event.htmlLink ? { webLink: event.htmlLink } : {}),
   };
 }
 
-/** Query of changes: whether guests hear about it, and Meet requests. */
+/** Query of changes: whether guests hear about it, Meet requests, and files. */
 function writeParams(options: WriteOptions): string {
-  return `conferenceDataVersion=1&sendUpdates=${options.notify ? "all" : "none"}`;
+  return `conferenceDataVersion=1&supportsAttachments=true&sendUpdates=${options.notify ? "all" : "none"}`;
 }
 
 /** What a new event copied from `event` keeps. */
@@ -294,6 +345,16 @@ function copyOf(event: GoogleEvent): Record<string, unknown> {
     ...(event.recurrence ? { recurrence: event.recurrence } : {}),
     ...(event.conferenceData ? { conferenceData: event.conferenceData } : {}),
     ...(event.reminders ? { reminders: event.reminders } : {}),
+    ...lookOf(event),
+  };
+}
+
+/** What the user set about an event for themselves, and its files. */
+function lookOf(event: GoogleEvent): Record<string, unknown> {
+  return {
+    ...(event.colorId ? { colorId: event.colorId } : {}),
+    ...(event.transparency ? { transparency: event.transparency } : {}),
+    ...(event.attachments ? { attachments: event.attachments } : {}),
   };
 }
 
@@ -389,7 +450,23 @@ function snapshotOf(event: GoogleEvent): Record<string, unknown> {
     recurrence: event.recurrence ?? null,
     conferenceData: event.conferenceData ?? null,
     reminders: event.reminders ?? { useDefault: true },
+    colorId: event.colorId ?? null,
+    transparency: event.transparency ?? "opaque",
+    attachments: event.attachments ?? [],
   };
+}
+
+/** The guests among `guests` who aren't invited to `event` yet (addresses). */
+function newGuests(
+  guests: readonly EmailAddress[] | undefined,
+  event?: GoogleEvent,
+): string[] {
+  const invited = new Set(
+    event?.attendees?.map((attendee) => attendee.email?.toLowerCase()),
+  );
+  return (guests ?? [])
+    .map((guest) => guest.address)
+    .filter((address) => !invited.has(address.toLowerCase()));
 }
 
 /** True if a Google event has a video call it created (Meet). */
@@ -408,6 +485,16 @@ function sameTime(
   return timeOf(time(a)) === timeOf(time(b));
 }
 
+/** Files uploaded and shared for a change that is about to be written. */
+interface ReadyFiles {
+  /** All files the event has then. */
+  readonly attachments: readonly GoogleAttachment[];
+  /** Writes the change; if that fails, the files go away again. */
+  readonly with: <T>(write: () => Promise<T>) => Promise<T>;
+  /** Moves new files to Drive's trash and stops sharing the others. */
+  readonly discard: () => Promise<void>;
+}
+
 /**
  * {@link CalendarProvider} for a Google account (Calendar API v3). Access is
  * optional: it needs {@link CALENDAR_SCOPES}, which the account grants with
@@ -418,16 +505,44 @@ export class GoogleCalendarProvider implements CalendarProvider {
   readonly canEdit = true;
   readonly guestNotices = "ask";
   readonly maxReminders = MAX_REMINDERS;
+  readonly showAsOptions: readonly ShowAs[] = ["busy", "free"];
+  readonly attachments: EventAttachments;
   readonly #http: GmailHttp;
   readonly #session: ScopedSession;
+  readonly #drive: GoogleDrive;
 
   /**
    * @param http Client for {@link CALENDAR_API_BASE}.
    * @param session The account's session, for on-demand calendar scopes.
+   * @param drive Where events' files go.
    */
-  constructor(http: GmailHttp, session: ScopedSession) {
+  constructor(http: GmailHttp, session: ScopedSession, drive: GoogleDrive) {
     this.#http = http;
     this.#session = session;
+    this.#drive = drive;
+    this.attachments = {
+      maxBytes: MAX_FILE_BYTES,
+      maxFiles: MAX_FILES,
+      inDrive: true,
+      access: () => (drive.allowed ? "granted" : "missing"),
+      requestAccess: drive.requestAccess,
+      list: async (event, signal) => {
+        const { calendarId, eventId } = splitEventId(event.id);
+        try {
+          return filesOf(await this.#event(calendarId, eventId, signal));
+        } catch (error) {
+          throw accessError(error);
+        }
+      },
+      // They all open in Drive.
+      load: (_event, file) =>
+        Promise.reject(
+          new MailError("provider", `No content for "${file.name}".`, {
+            reason: "noContent",
+            params: { name: file.name },
+          }),
+        ),
+    };
   }
 
   readonly access = (): CalendarAccess =>
@@ -495,6 +610,10 @@ export class GoogleCalendarProvider implements CalendarProvider {
       }),
     );
     return lists.flat();
+  }
+
+  listColors(): Promise<EventColors> {
+    return Promise.resolve({ several: false, colors: GOOGLE_COLORS });
   }
 
   /** Sets your attendee answer (Google sends the organizer an update). */
@@ -572,6 +691,9 @@ export class GoogleCalendarProvider implements CalendarProvider {
           videoCall: hasConference(current),
           repeat: repeatOf(master.recurrence, time(master.start)),
           reminders: remindersOf(current, defaults),
+          colorIds: current.colorId ? [current.colorId] : [],
+          showAs: showAsOf(current),
+          attachments: filesOf(current),
         },
         videoCallFixed: false,
         firstOccurrence:
@@ -591,6 +713,12 @@ export class GoogleCalendarProvider implements CalendarProvider {
     options: WriteOptions,
   ): Promise<EventChange & { readonly event: CalendarEvent }> {
     const calendarId = draft.calendarId;
+    const [colorId] = draft.colorIds;
+    const files = await this.#addFiles(
+      draft.attachments,
+      newGuests(draft.guests),
+      options,
+    );
     const body = {
       id: newEventId(),
       summary: draft.title,
@@ -606,13 +734,23 @@ export class GoogleCalendarProvider implements CalendarProvider {
         : {}),
       ...(draft.videoCall ? { conferenceData: meetRequest() } : {}),
       reminders: reminderBody(draft.reminders),
+      ...(colorId ? { colorId } : {}),
+      transparency: transparencyOf(draft.showAs),
+      ...(files.attachments.length > 0
+        ? { attachments: files.attachments }
+        : {}),
     };
     try {
-      const created = await this.#insert(calendarId, body, options);
+      const created = await files.with(() =>
+        this.#insert(calendarId, body, options),
+      );
       const event = toCalendarEvent(calendarId, created);
       return {
         event,
-        undo: (undo) => this.#remove(calendarId, created.id, undo),
+        undo: async (undo) => {
+          await this.#remove(calendarId, created.id, undo);
+          await files.discard();
+        },
       };
     } catch (error) {
       throw accessError(error);
@@ -783,14 +921,21 @@ export class GoogleCalendarProvider implements CalendarProvider {
       if (!moved) throw repeatFixedError();
       body.recurrence = moved;
     }
+    if (changes.colorIds !== undefined)
+      body.colorId = changes.colorIds[0] ?? null;
+    if (changes.showAs !== undefined)
+      body.transparency = transparencyOf(changes.showAs);
+    const files = await this.#changeFiles(current, changes, options);
+    if (changes.attachments !== undefined) body.attachments = files.attachments;
     const before = snapshotOf(current);
     const undoBody = Object.fromEntries(
       Object.keys(body).map((key) => [key, before[key]]),
     );
-    await this.#patch(calendarId, current.id, body, options);
+    await files.with(() => this.#patch(calendarId, current.id, body, options));
     return {
       undo: async (undo) => {
         await this.#patch(calendarId, current.id, undoBody, undo);
+        await files.discard();
       },
     };
   }
@@ -841,6 +986,8 @@ export class GoogleCalendarProvider implements CalendarProvider {
           start,
         ) ?? []),
       ];
+    const files = await this.#changeFiles(master, changes, options);
+    const colorId = changes.colorIds ? changes.colorIds[0] : master.colorId;
     const body = {
       id: newEventId(),
       summary: changes.title ?? master.summary ?? "",
@@ -866,19 +1013,140 @@ export class GoogleCalendarProvider implements CalendarProvider {
       ...((changes.videoCall ?? hasConference(master))
         ? { conferenceData: master.conferenceData ?? meetRequest() }
         : {}),
+      ...(colorId ? { colorId } : {}),
+      transparency: changes.showAs
+        ? transparencyOf(changes.showAs)
+        : (master.transparency ?? "opaque"),
+      attachments: files.attachments,
     };
-    const created = await splitSeries({
-      create: () => this.#insert(calendarId, body, options),
-      shorten: async () => {
-        await this.#patch(calendarId, master.id, { recurrence: old }, options);
-      },
-      remove: ({ id }) =>
-        this.#remove(calendarId, id, { notify: options.notify }),
-    });
+    const created = await files.with(() =>
+      splitSeries({
+        create: () => this.#insert(calendarId, body, options),
+        shorten: async () => {
+          await this.#patch(
+            calendarId,
+            master.id,
+            { recurrence: old },
+            options,
+          );
+        },
+        remove: ({ id }) =>
+          this.#remove(calendarId, id, { notify: options.notify }),
+      }),
+    );
     return {
       undo: async (undo) => {
         await this.#patch(calendarId, master.id, { recurrence: rules }, undo);
         await this.#remove(calendarId, created.id, undo);
+        await files.discard();
+      },
+    };
+  }
+
+  /**
+   * An event's files after `changes`: new ones uploaded, and what guests who
+   * are new have to read shared with them.
+   */
+  async #changeFiles(
+    current: GoogleEvent,
+    changes: EventChanges,
+    options: WriteOptions,
+  ): Promise<ReadyFiles> {
+    const removed = new Set(changes.attachments?.removed);
+    const kept = (current.attachments ?? []).filter(
+      (attachment) => !removed.has(attachmentId(attachment)),
+    );
+    const added = newGuests(changes.guests, current);
+    const staying =
+      changes.guests ??
+      (current.attendees ?? [])
+        .filter((attendee) => !attendee.self && !attendee.resource)
+        .flatMap((attendee) => person(attendee) ?? []);
+    return this.#addFiles(
+      changes.attachments?.added ?? [],
+      staying.map((guest) => guest.address),
+      options,
+      kept,
+      added,
+    );
+  }
+
+  /**
+   * Uploads files for an event before it's written, so the invitation has
+   * them and the guests can open them. Files that are there already (`kept`)
+   * are shared with the guests who are new.
+   */
+  async #addFiles(
+    files: readonly DraftFile[],
+    guests: readonly string[],
+    options: WriteOptions,
+    kept: readonly GoogleAttachment[] = [],
+    added: readonly string[] = [],
+  ): Promise<ReadyFiles> {
+    const { signal } = options;
+    const drive = this.#drive;
+    const undo: (() => Promise<void>)[] = [];
+    /** Best effort: what's left over is a file in the user's own Drive. */
+    const discard = async () => {
+      for (const step of undo.splice(0)) await step().catch(() => undefined);
+    };
+    const problems: FileProblem[] = [];
+    const attachments = [...kept];
+    const share = async (
+      fileId: string,
+      name: string,
+      url: string,
+      readers: readonly string[],
+    ) => {
+      const shared = await drive.share(fileId, readers, signal);
+      const problem = notShared({ name, url }, shared);
+      if (problem) problems.push(problem);
+      return shared;
+    };
+    try {
+      for (const file of files) {
+        const uploaded = await drive.upload(file, signal);
+        undo.push(() => drive.trash(uploaded.id));
+        const url =
+          uploaded.webViewLink ??
+          `https://drive.google.com/file/d/${enc(uploaded.id)}/view`;
+        const title = uploaded.name ?? file.name;
+        attachments.push({
+          fileUrl: url,
+          fileId: uploaded.id,
+          title,
+          mimeType: uploaded.mimeType ?? file.mimeType,
+        });
+        await share(uploaded.id, title, url, guests);
+      }
+      for (const { fileId, fileUrl, title } of kept) {
+        if (fileId === undefined || added.length === 0) continue;
+        const { permissions } = await share(
+          fileId,
+          title ?? "",
+          fileUrl ?? "",
+          added,
+        );
+        if (permissions.length > 0)
+          undo.push(() => drive.unshare(fileId, permissions));
+      }
+    } catch (error) {
+      await discard();
+      throw error;
+    }
+    return {
+      attachments,
+      discard,
+      with: async (write) => {
+        let result;
+        try {
+          result = await write();
+        } catch (error) {
+          await discard();
+          throw error;
+        }
+        for (const problem of problems) options.onFileProblem?.(problem);
+        return result;
       },
     };
   }

@@ -4,7 +4,7 @@ import type { ContactsAccess } from "../../core/contacts";
 import { StaticAuthSession } from "../../auth/staticSession";
 import { asAccountId } from "../../core/ids";
 import type { Account } from "../../core/model";
-import { createDemoCalendar } from "./demoCalendar";
+import { createDemoCalendar, createWorkDemoCalendar } from "./demoCalendar";
 import { createDemoArrival, createDemoData, DEMO_EMAIL } from "./demoData";
 import {
   FakeCalendarProvider,
@@ -51,6 +51,10 @@ export interface DemoModuleOptions {
   readonly now?: () => number;
   /** Replaces the demo calendar (used by tests). */
   readonly calendar?: () => FakeCalendarData;
+  /** Replaces the work demo account's calendar (used by tests). */
+  readonly workCalendar?: () => FakeCalendarData;
+  /** Events' files go to a drive like Google's, allowed on request (tests). */
+  readonly filesInDrive?: boolean;
   /** Calendar access as if the account hadn't allowed it yet (tests). */
   readonly calendarAccess?: CalendarAccess;
   /** Whether guests hear about changes only when asked (Google-like, default) or always (tests). */
@@ -77,6 +81,8 @@ export function createDemoModule({
   arrivalEveryMs = 2 * 60_000,
   now,
   calendar = () => createDemoCalendar(now?.() ?? Date.now()),
+  workCalendar = () => createWorkDemoCalendar(now?.() ?? Date.now()),
+  filesInDrive = false,
   calendarAccess = "granted",
   guestNotices = "ask",
   syncedReminders = false,
@@ -94,22 +100,14 @@ export function createDemoModule({
     restore: () => new StaticAuthSession(),
     createCalendar: (account) => {
       const work = account.email === WORK_EMAIL;
-      return new FakeCalendarProvider(
-        work
-          ? {
-              calendars: [],
-              events: [],
-              me: { address: WORK_EMAIL },
-              now: now?.() ?? Date.now(),
-            }
-          : calendar(),
-        {
-          latencyMs,
-          access: calendarAccess,
-          guestNotices,
-          syncedReminders,
-        },
-      );
+      return new FakeCalendarProvider(work ? workCalendar() : calendar(), {
+        latencyMs,
+        access: calendarAccess,
+        // The work account's is like Outlook's.
+        guestNotices: work ? "always" : guestNotices,
+        syncedReminders: work || syncedReminders,
+        filesInDrive,
+      });
     },
     createFilters: (account) =>
       new FakeFilterProvider(

@@ -1,7 +1,17 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import type { EditableEvent, Repeat } from "../../core/calendar";
+import {
+  defaultShowAs,
+  type EditableEvent,
+  type Repeat,
+  type ShowAs,
+} from "../../core/calendar";
 import { localZone } from "../../core/timeZones";
-import type { SourceStatus } from "../../data/calendar";
+import {
+  useCalendarSources,
+  useEventColors,
+  useFileAccess,
+  type SourceStatus,
+} from "../../data/calendar";
 import {
   useDefaultCalendar,
   useEventForEdit,
@@ -18,7 +28,10 @@ import { useAsk } from "../common/useAsk";
 import { AddressField } from "../composer/AddressField";
 import { RichTextEditor } from "../composer/RichTextEditor";
 import { parseDay } from "./dates";
+import { EventColorField } from "./EventColorField";
+import { EventFilesField } from "./EventFilesField";
 import {
+  carriedColors,
   changesOf,
   discardQuestion,
   draftOf,
@@ -36,16 +49,17 @@ import {
   TIMED_REMINDERS,
 } from "./reminderLabels";
 import { useEventActions } from "./useEventActions";
+import { draftFiles, filesProblem, useEventFileDrop } from "./useEventFiles";
 import { useReopenEditor } from "./useReopenEditor";
 
 const calendarKey = ({ source, calendar }: WritableCalendar) =>
   `${source.key}|${calendar.id}`;
 
 /**
- * Creates an event or changes one: title, time, repeats, calendar, video
- * call, location, guests and description. Its values live in the UI store
- * while it's open, so leaving with changes can ask first. Ctrl/⌘+Enter
- * saves, Escape cancels.
+ * Creates an event or changes one: title, time, repeats, calendar, colour,
+ * busy/free, video call, location, guests, description and files. Its values
+ * live in the UI store while it's open, so leaving with changes can ask
+ * first. Ctrl/⌘+Enter saves, Escape cancels.
  */
 export function EventEditor({
   mode,
@@ -188,6 +202,7 @@ function Form({
     guests: useId(),
     description: useId(),
     problem: useId(),
+    showAs: useId(),
   };
 
   const placed = mode.kind === "edit" ? mode.placed : undefined;
@@ -223,6 +238,7 @@ function Form({
           startTime: initial.startTime,
           endDate: initial.endDate,
           endTime: initial.endTime,
+          ...(current.values.showAsChosen ? {} : { showAs: initial.showAs }),
         },
       });
     // Only when the editor opens or the route suggests another time.
@@ -253,6 +269,26 @@ function Form({
   const invalid = endsBeforeStart(values);
   const videoCall = calendar?.videoCall;
   const videoFixed = editable?.videoCallFixed === true && values.videoCall;
+  const colors = useEventColors(useCalendarSources());
+  const ownColors = colors.get(source?.key ?? "");
+  const showAsOptions = source?.provider.showAsOptions ?? [];
+  const attachments = source?.provider.attachments;
+  const [fileProblem, setFileProblem] = useState<string | null>(null);
+  const tooMuch = attachments
+    ? filesProblem(values.files, attachments, t)
+    : null;
+  // Google wants a permission of its own for new files.
+  const needsAccess = useFileAccess(source) !== "granted";
+  const fileBlocked =
+    tooMuch !== null ||
+    (needsAccess && values.files.some((file) => file.content !== undefined));
+  const addFiles = (files: readonly File[]) => {
+    if (!attachments || files.length === 0) return;
+    const all = [...values.files, ...draftFiles(files)];
+    const problem = filesProblem(all, attachments, t);
+    setFileProblem(problem);
+    if (problem === null) update({ files: all });
+  };
   const zone =
     editable && "dateTime" in editable.draft.start
       ? editable.draft.start.timeZone
@@ -264,7 +300,7 @@ function Form({
   };
 
   const save = async () => {
-    if (busy || invalid) return;
+    if (busy || invalid || fileBlocked) return;
     setBusy(true);
     try {
       if (mode.kind === "new") {
@@ -341,6 +377,10 @@ function Form({
     };
   });
   const formRef = useRef<HTMLFormElement>(null);
+  const dropping = useEventFileDrop(
+    formRef,
+    attachments ? addFiles : undefined,
+  );
   useEffect(() => {
     const listener = (event: globalThis.KeyboardEvent) => {
       if (
@@ -396,8 +436,13 @@ function Form({
         void save();
       }}
       noValidate
-      className="flex min-h-0 flex-1 flex-col"
+      className="relative flex min-h-0 flex-1 flex-col"
     >
+      {dropping && (
+        <div className="pointer-events-none absolute inset-1 z-10 grid place-items-center rounded-lg border-2 border-dashed border-blue-500 bg-blue-50/90 p-4 text-center text-sm font-medium text-blue-900 dark:bg-blue-950/90 dark:text-blue-100">
+          {c.files.drop}
+        </div>
+      )}
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-sm">
         <div>
           <label htmlFor={ids.title} className="sr-only">
@@ -430,6 +475,9 @@ function Form({
                   .join();
                 update({
                   allDay,
+                  ...(values.showAsChosen
+                    ? {}
+                    : { showAs: defaultShowAs(allDay) }),
                   ...(allDay && values.reminders.join() === defaults
                     ? { reminders: [] }
                     : !allDay &&
@@ -675,8 +723,21 @@ function Form({
                   const untouched =
                     values.allDay ||
                     values.reminders.join() === defaults(chosen);
+                  const options = next?.source.provider.showAsOptions ?? [];
                   update({
                     calendar: event.target.value,
+                    ...(next && next.source !== chosen?.source
+                      ? {
+                          colorIds: carriedColors(
+                            values.colorIds,
+                            ownColors,
+                            colors.get(next.source.key),
+                          ),
+                          ...(options.includes(values.showAs)
+                            ? {}
+                            : { showAs: "busy" as const }),
+                        }
+                      : {}),
                     ...(untouched && !values.allDay
                       ? {
                           reminders: (
@@ -710,6 +771,46 @@ function Form({
             )
           )}
         </Row>
+
+        {ownColors && calendar && (
+          <Row icon={ownColors.several ? "tag" : "droplet"}>
+            <EventColorField
+              colors={ownColors}
+              calendarColor={calendar.color}
+              value={values.colorIds}
+              onChange={(colorIds) => {
+                update({ colorIds });
+              }}
+            />
+          </Row>
+        )}
+
+        {showAsOptions.length > 1 && (
+          <Row icon="eye">
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor={ids.showAs} className="text-zinc-500">
+                {c.showAs.label}
+              </label>
+              <select
+                id={ids.showAs}
+                value={values.showAs}
+                onChange={(event) => {
+                  update({
+                    showAs: event.target.value as ShowAs,
+                    showAsChosen: true,
+                  });
+                }}
+                className={`${field} max-w-full`}
+              >
+                {showAsOptions.map((option) => (
+                  <option key={option} value={option}>
+                    {c.showAs.options[option]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </Row>
+        )}
 
         {videoCall && (
           <Row icon="video">
@@ -787,6 +888,23 @@ function Form({
             }}
           />
         </div>
+
+        {attachments && attachments.maxBytes > 0 && (
+          <Row icon="paperclip">
+            <EventFilesField
+              attachments={attachments}
+              files={values.files}
+              hasGuests={values.guests.length > 0}
+              needsAccess={needsAccess}
+              problem={fileProblem ?? tooMuch}
+              onAdd={addFiles}
+              onChange={(files) => {
+                setFileProblem(null);
+                update({ files });
+              }}
+            />
+          </Row>
+        )}
       </div>
 
       <div className="flex items-center gap-2 border-t border-zinc-200 p-3 pb-[calc(0.75rem+var(--safe-bottom))] dark:border-zinc-800">
@@ -810,7 +928,7 @@ function Form({
         </button>
         <button
           type="submit"
-          disabled={busy || invalid}
+          disabled={busy || invalid || fileBlocked}
           className="rounded-md bg-blue-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60 pointer-coarse:min-h-11"
         >
           {t.common.save}

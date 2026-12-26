@@ -264,10 +264,15 @@ function stripMailbox(
 export function useMailboxActions(): MailboxActions {
   const queryClient = useQueryClient();
   const registry = useAccountRegistry();
-  const refresh = (accountId: AccountId) =>
-    queryClient.invalidateQueries({
+  const refresh = (accountId: AccountId) => {
+    // Outlook's categories are its events' colours, too.
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.eventColors(accountId),
+    });
+    return queryClient.invalidateQueries({
       queryKey: queryKeys.mailboxes(accountId),
     });
+  };
 
   const { mutateAsync: create } = useMutation({
     mutationFn: ({ accountId, spec }: CreateVariables) =>

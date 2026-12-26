@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { asCalendarId, asEventId, type EventDraft } from "../../core/calendar";
+import { attachmentData, attachmentsOf, encodeFiles } from "./attachments";
 import {
   answer,
   changeEvent,
@@ -36,6 +37,9 @@ const draft: EventDraft = {
   videoCall: false,
   repeat: { kind: "weekly" },
   reminders: [10],
+  colorIds: [],
+  showAs: "busy",
+  attachments: [],
 };
 
 /** The text with folded lines joined again. */
@@ -107,6 +111,89 @@ describe("writing events", () => {
       uid: "uid-1",
     });
     expect(first?.myResponse).toBeUndefined();
+  });
+
+  it("writes colour, free time and files, and reads them back", async () => {
+    const ICAL = await loadIcal();
+    const file = {
+      id: "f1",
+      name: "Größe, a;b.txt",
+      mimeType: "text/plain",
+      size: 5,
+      content: new Blob(["hello"], { type: "text/plain" }),
+    };
+    const context = {
+      ICAL,
+      me,
+      now: NOW,
+      files: await encodeFiles([file]),
+    };
+    const { root } = await roundTrip(
+      newEventObject(
+        context,
+        {
+          ...draft,
+          repeat: null,
+          colorIds: ["gold"],
+          showAs: "free",
+          attachments: [file],
+        },
+        "uid-look",
+      ),
+    );
+    const text = unfolded(root);
+    expect(text).toContain("COLOR:gold");
+    expect(text).toContain("TRANSP:TRANSPARENT");
+    expect(text).toMatch(/ATTACH;.*VALUE=BINARY.*:aGVsbG8=/);
+    const [event] = events(
+      ICAL,
+      root,
+      "2026-10-19T00:00:00Z",
+      "2026-10-20T00:00:00Z",
+    );
+    expect(event).toMatchObject({
+      colorIds: ["gold"],
+      color: "#f6bf26",
+      showAs: "free",
+      hasAttachments: true,
+    });
+    const master = masterOf(root)!;
+    const [read] = attachmentsOf(master);
+    expect(read).toMatchObject({
+      name: "Größe, a;b.txt",
+      mimeType: "text/plain",
+      size: 5,
+    });
+    expect(await attachmentData(master, read!.id)?.text()).toBe("hello");
+
+    // Off again: what's left says nothing about them.
+    changeEvent(context, master, {
+      colorIds: [],
+      showAs: "busy",
+      attachments: { added: [], removed: [read!.id] },
+    });
+    expect(unfolded(root)).not.toMatch(/COLOR|TRANSPARENT|ATTACH/);
+  });
+
+  it("only offers web addresses among linked files, and names them", async () => {
+    const ICAL = await loadIcal();
+    const { root } = await roundTrip(
+      newEventObject({ ICAL, me, now: NOW }, draft, "uid-links"),
+    );
+    const master = masterOf(root)!;
+    for (const link of [
+      "https://example.org/files/plan%20b.pdf",
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "cid:part1",
+    ])
+      master.addPropertyWithValue("attach", link);
+    expect(attachmentsOf(master)).toEqual([
+      expect.objectContaining({
+        name: "plan b.pdf",
+        url: "https://example.org/files/plan%20b.pdf",
+      }),
+    ]);
   });
 
   it("keeps the clock time of a weekly series across the change from summer time", async () => {

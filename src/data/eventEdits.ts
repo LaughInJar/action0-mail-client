@@ -15,6 +15,7 @@ import {
   type EventDraft,
   type EventTime,
   type SeriesScope,
+  type ShowAs,
   type WriteOptions,
 } from "../core/calendar";
 import { moveLike } from "../core/recurrence";
@@ -29,6 +30,26 @@ export function canChange(placed: PlacedEvent): boolean {
     placed.source.provider.canEdit &&
     !placed.calendar.readOnly &&
     placed.event.organizedByMe
+  );
+}
+
+/**
+ * True if its colour and busy/free are yours to change: also on invitations
+ * from others, where they're only your own.
+ */
+export function canMark({ source, calendar, event }: PlacedEvent): boolean {
+  return (
+    source.provider.canEdit && !calendar.readOnly && event.inCalendar !== false
+  );
+}
+
+/** Changes that are only your own, which guests never hear about: colour and busy/free. */
+export type EventMarks = Pick<EventChanges, "colorIds" | "showAs">;
+
+/** True if a change is nothing but {@link EventMarks}. */
+export function onlyMarks(changes: EventChanges): boolean {
+  return Object.keys(changes).every(
+    (key) => key === "colorIds" || key === "showAs",
   );
 }
 
@@ -128,6 +149,19 @@ function affects(
   return scope === "all" || timeOf(cached.start) >= timeOf(event.start);
 }
 
+/** Colour and busy/free as an event has them. */
+function lookOf(
+  colorIds: readonly string[] | undefined,
+  color: string | undefined,
+  showAs: ShowAs,
+): Pick<CalendarEvent, "colorIds" | "color" | "showAs"> {
+  return {
+    ...(colorIds && colorIds.length > 0 ? { colorIds } : {}),
+    ...(color !== undefined ? { color } : {}),
+    ...(showAs !== "busy" ? { showAs } : {}),
+  };
+}
+
 /** An occurrence with the changes made to `event` (others of its series move as much). */
 function changed(
   cached: CalendarEvent,
@@ -137,7 +171,16 @@ function changed(
   const same = cached.id === event.id;
   const moved = (time: EventTime, from: EventTime, to?: EventTime) =>
     !to ? time : same ? to : moveLike(time, from, to);
-  const { location, description, ...rest } = cached;
+  const {
+    location,
+    description,
+    colorIds,
+    color,
+    showAs = "busy",
+    hasAttachments,
+    ...rest
+  } = cached;
+  const files = changes.attachments;
   const place =
     changes.location === undefined ? location : changes.location || undefined;
   const text =
@@ -153,6 +196,16 @@ function changed(
     end: moved(cached.end, event.end, changes.end),
     ...(place ? { location: place } : {}),
     ...(text ? { description: text } : {}),
+    ...lookOf(
+      changes.colorIds ?? colorIds,
+      // The colour belongs to what it had.
+      changes.colorIds === undefined ? color : undefined,
+      changes.showAs ?? showAs,
+    ),
+    // Whether files are left after some were removed shows once it reloads.
+    ...(hasAttachments || (files?.added.length ?? 0) > 0
+      ? { hasAttachments: true as const }
+      : {}),
     ...(changes.reminders !== undefined
       ? { reminders: changes.reminders }
       : {}),
@@ -192,6 +245,8 @@ function provisional(draft: EventDraft): CalendarEvent {
     recurring: draft.repeat !== null,
     organizedByMe: true,
     ...(draft.reminders.length > 0 ? { reminders: draft.reminders } : {}),
+    ...lookOf(draft.colorIds, undefined, draft.showAs),
+    ...(draft.attachments.length > 0 ? { hasAttachments: true as const } : {}),
   };
 }
 
@@ -234,6 +289,10 @@ function inverse(event: CalendarEvent, changes: EventChanges): EventChanges {
     ...(changes.reminders !== undefined
       ? { reminders: event.reminders ?? [] }
       : {}),
+    ...(changes.colorIds !== undefined
+      ? { colorIds: event.colorIds ?? [] }
+      : {}),
+    ...(changes.showAs !== undefined ? { showAs: event.showAs ?? "busy" } : {}),
     ...(changes.guests !== undefined
       ? {
           guests: event.attendees

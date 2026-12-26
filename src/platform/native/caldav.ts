@@ -98,6 +98,7 @@ export function toDavResponse(raw: ArrayBuffer): DavResponse {
     url: meta.url,
     headers,
     body: new TextDecoder().decode(bytes.subarray(4 + length)),
+    bytes: bytes.subarray(4 + length),
   };
 }
 

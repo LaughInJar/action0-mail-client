@@ -1,8 +1,12 @@
 import {
+  defaultShowAs,
   timeOf,
+  type DraftFile,
   type EventChanges,
+  type EventColors,
   type EventDraft,
   type EventTime,
+  type FileChanges,
   type Repeat,
 } from "../../core/calendar";
 import type { EmailAddress } from "../../core/model";
@@ -85,6 +89,10 @@ export function newValues(
     repeat: "none",
     until: "",
     reminders: allDay ? [] : reminders,
+    colorIds: [],
+    showAs: defaultShowAs(allDay),
+    showAsChosen: false,
+    files: [],
   };
 }
 
@@ -152,6 +160,10 @@ export function valuesOf(draft: EventDraft, calendar: string): EventFormValues {
     repeat: repeat?.kind ?? "none",
     until: repeat && repeat.kind !== "custom" ? (repeat.until ?? "") : "",
     reminders: draft.reminders,
+    colorIds: draft.colorIds,
+    showAs: draft.showAs,
+    showAsChosen: true,
+    files: draft.attachments,
   };
 }
 
@@ -190,6 +202,9 @@ export function draftOf(
     videoCall: values.videoCall,
     repeat: repeatOf(values),
     reminders: [...new Set(values.reminders)].sort((a, b) => a - b),
+    colorIds: values.colorIds,
+    showAs: values.showAs,
+    attachments: values.files,
   };
 }
 
@@ -208,8 +223,26 @@ const minutesOf = (reminders: readonly number[]) =>
 const sameRepeat = (a: Repeat | null, b: Repeat | null) =>
   JSON.stringify(a) === JSON.stringify(b);
 
+const sameSet = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((entry) => b.includes(entry));
+
+/** Files that came and went; `undefined` if none did. */
+function fileChanges(
+  before: readonly DraftFile[],
+  after: readonly DraftFile[],
+): FileChanges | undefined {
+  const added = after.filter((file) => file.content !== undefined);
+  const removed = before
+    .filter(({ id }) => !after.some((file) => file.id === id))
+    .map(({ id }) => id);
+  return added.length > 0 || removed.length > 0
+    ? { added, removed }
+    : undefined;
+}
+
 /** What changed between an event as it was and as the editor has it. */
 export function changesOf(before: EventDraft, after: EventDraft): EventChanges {
+  const files = fileChanges(before.attachments, after.attachments);
   return {
     ...(after.title !== before.title ? { title: after.title } : {}),
     ...(!sameTime(after.start, before.start) || !sameTime(after.end, before.end)
@@ -231,7 +264,32 @@ export function changesOf(before: EventDraft, after: EventDraft): EventChanges {
     ...(minutesOf(after.reminders) !== minutesOf(before.reminders)
       ? { reminders: after.reminders }
       : {}),
+    ...(sameSet(after.colorIds, before.colorIds)
+      ? {}
+      : { colorIds: after.colorIds }),
+    ...(after.showAs !== before.showAs ? { showAs: after.showAs } : {}),
+    ...(files ? { attachments: files } : {}),
   };
+}
+
+/**
+ * The colours a new event keeps when it goes into another account's
+ * calendar: the same one of its palette, or categories of the same name.
+ */
+export function carriedColors(
+  colorIds: readonly string[],
+  from: EventColors | undefined,
+  to: EventColors | undefined,
+): readonly string[] {
+  if (from === to) return colorIds;
+  const kept = colorIds.flatMap((id) => {
+    const key = from?.colors.find((color) => color.id === id)?.key;
+    const same = to?.colors.find((color) =>
+      key === undefined ? color.id === id : color.key === key,
+    );
+    return same ? [same.id] : [];
+  });
+  return to?.several === true ? kept : kept.slice(0, 1);
 }
 
 /**

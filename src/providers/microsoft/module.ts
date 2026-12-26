@@ -115,7 +115,7 @@ export function createMicrosoftModule({
     personal.has(account.id) ||
     /@(outlook|hotmail|live|msn)\.[a-z.]+$/i.test(account.email);
   const parts = {
-    createCalendar: (_account: Account, auth: AuthSession) => {
+    createCalendar: (account: Account, auth: AuthSession) => {
       const session = auth as ScopedTokenSession;
       return new GraphCalendarProvider(
         new GraphHttp({
@@ -125,6 +125,10 @@ export function createMicrosoftModule({
           ...net,
         }),
         session,
+        {
+          personal: isPersonal(account),
+          mail: new GraphHttp({ auth, ...net }),
+        },
       );
     },
     createProvider: (account: Account, auth: AuthSession) =>

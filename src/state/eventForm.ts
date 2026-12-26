@@ -1,4 +1,9 @@
-import type { EditableEvent, Repeat } from "../core/calendar";
+import type {
+  DraftFile,
+  EditableEvent,
+  Repeat,
+  ShowAs,
+} from "../core/calendar";
 import type { EmailAddress } from "../core/model";
 
 /**
@@ -26,6 +31,12 @@ export interface EventFormValues {
   readonly until: string;
   /** Reminders, minutes before the start. */
   readonly reminders: readonly number[];
+  /** Its colour (at most one) or categories; none for the calendar's colour. */
+  readonly colorIds: readonly string[];
+  readonly showAs: ShowAs;
+  /** `showAs` was chosen, so switching "all day" leaves it. */
+  readonly showAsChosen: boolean;
+  readonly files: readonly DraftFile[];
 }
 
 /** The open editor's values. */

@@ -1,10 +1,12 @@
 import {
   timeOf,
+  type Calendar,
   type CalendarEvent,
+  type EventColors,
   type EventTime,
 } from "../../core/calendar";
 import type { MessageSummary, ProviderType } from "../../core/model";
-import type { CalendarSource } from "../../data/calendar";
+import { colorOfEvent, type CalendarSource } from "../../data/calendar";
 import type { WidgetEvent, WidgetFeed, WidgetMail } from "../../platform/types";
 
 /** Messages handed over per account (the native side keeps what a widget shows). */
@@ -25,21 +27,32 @@ export function widgetMail(messages: readonly MessageSummary[]): WidgetMail[] {
 const when = (time: EventTime): number | string =>
   "date" in time ? time.date : Date.parse(time.dateTime) || 0;
 
-/** Events as the Agenda widget shows them: without cancelled and declined ones. */
-export function widgetEvents(events: readonly CalendarEvent[]): WidgetEvent[] {
+/**
+ * A calendar's events as the Agenda widget shows them: without cancelled and
+ * declined ones, and with their own colours.
+ */
+export function widgetEvents(
+  events: readonly CalendarEvent[],
+  calendar: Calendar,
+  colors: EventColors | undefined,
+): WidgetEvent[] {
   return events
     .filter(
       (event) =>
         event.status !== "cancelled" && event.myResponse !== "declined",
     )
     .sort((a, b) => timeOf(a.start) - timeOf(b.start))
-    .map((event) => ({
-      id: event.id,
-      title: event.title.trim(),
-      start: when(event.start),
-      end: when(event.end),
-      place: event.location?.trim() ?? "",
-    }));
+    .map((event) => {
+      const color = colorOfEvent(event, calendar, colors);
+      return {
+        id: event.id,
+        title: event.title.trim(),
+        start: when(event.start),
+        end: when(event.end),
+        place: event.location?.trim() ?? "",
+        ...(color === calendar.color ? {} : { color }),
+      };
+    });
 }
 
 /**
