@@ -25,6 +25,7 @@ import {
   PRIMARY,
 } from "../common/formStyles";
 import { IconButton } from "../common/IconButton";
+import { showRetryToast } from "../common/retryToast";
 import { Sheet } from "../common/Sheet";
 import { bookLabel } from "./format";
 import { useContactActions } from "./useContactActions";
@@ -61,6 +62,7 @@ export function ImportDialog({
   const [mode, setMode] = useState<ImportExisting>("skip");
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [stopping, setStopping] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const target = books.find((entry) => entry.token === token) ?? books[0];
   const snapshot = target
@@ -69,9 +71,15 @@ export function ImportDialog({
   const preview = useMemo(
     () =>
       target
-        ? previewImport(target.source, snapshot, target.book.id, file.cards)
+        ? previewImport(
+            target.source,
+            snapshot,
+            target.book.id,
+            file.cards,
+            mode,
+          )
         : undefined,
-    [target, snapshot, file.cards],
+    [target, snapshot, file.cards, mode],
   );
   const existing = preview?.existing.filter(Boolean).length ?? 0;
   const count = file.cards.length;
@@ -80,8 +88,10 @@ export function ImportDialog({
     .map((card) => card.displayName || displayNameOf(card.fields) || c.unnamed);
   /** Cancel: stops a running import (its toast still offers Undo), else closes. */
   const cancel = () => {
-    if (abort.current) abort.current.abort();
-    else onClose();
+    if (abort.current) {
+      abort.current.abort();
+      setStopping(true);
+    } else onClose();
   };
 
   const start = async () => {
@@ -103,25 +113,43 @@ export function ImportDialog({
         onProgress: setProgress,
         signal: controller.signal,
       });
-      const summary = c.imported(result.created, result.merged, result.skipped);
+      const changed = result.created + result.merged > 0;
       store.getState().showToast({
-        message:
-          result.failed > 0
-            ? `${summary}. ${c.importFailed(result.failed, errorMessage(result.error, t))}`
-            : summary,
-        tone: result.failed > 0 && result.created === 0 ? "error" : "info",
-        revert: () => {
-          result.undo().catch((cause: unknown) => {
-            store.getState().showToast({
-              message: `${t.actions.couldntUndo}: ${errorMessage(cause, t)}`,
-              tone: "error",
-            });
-          });
-        },
+        message: [
+          ...(result.stopped ? [c.importStopped] : []),
+          c.imported(result.created, result.merged, result.skipped),
+          ...(result.photosLost > 0
+            ? [c.importPhotosLost(result.photosLost)]
+            : []),
+          ...(result.failed > 0
+            ? [c.importFailed(result.failed, errorMessage(result.error, t))]
+            : []),
+        ].join(". "),
+        tone: result.failed > 0 && !changed ? "error" : "info",
+        ...(changed
+          ? {
+              revert: () => {
+                result.undo().catch((cause: unknown) => {
+                  showRetryToast(store, t, cause, {
+                    message: (why) => `${t.actions.couldntUndo}: ${why}`,
+                    label: t.common.tryAgain,
+                    retry: async () => {
+                      await result.undo();
+                      store.getState().showToast({
+                        message: c.importUndone,
+                        tone: "info",
+                      });
+                    },
+                  });
+                });
+              },
+            }
+          : {}),
       });
       onClose();
     } catch (cause) {
       setProgress(null);
+      setStopping(false);
       setError(errorMessage(cause, t));
     } finally {
       abort.current = null;
@@ -206,7 +234,9 @@ export function ImportDialog({
               value={progress}
               className="h-2 w-full accent-blue-600"
             />
-            <p className={HINT}>{c.importing(progress, count)}</p>
+            <p className={HINT}>
+              {stopping ? c.importStopping : c.importing(progress, count)}
+            </p>
           </div>
         )}
       </div>
@@ -219,7 +249,12 @@ export function ImportDialog({
             {error}
           </p>
         )}
-        <button type="button" onClick={cancel} className={BUTTON}>
+        <button
+          type="button"
+          disabled={stopping}
+          onClick={cancel}
+          className={BUTTON}
+        >
           {c.cancel}
         </button>
         <button

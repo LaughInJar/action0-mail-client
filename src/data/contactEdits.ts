@@ -4,14 +4,19 @@ import {
   asContactId,
   displayNameOf,
   fieldsOf,
+  sameFields,
   type AddressBookId,
   type Contact,
   type ContactFields,
   type ContactGroup,
   type ContactSnapshot,
+  type ContactWrite,
+  type CreatedGroup,
+  type KeptContact,
   type NewContact,
 } from "../core/contacts";
-import { whileBusy, type ContactSource } from "./contacts";
+import { asMailError, isMailError, MailError } from "../core/errors";
+import { ensureContacts, whileBusy, type ContactSource } from "./contacts";
 import { queryKeys } from "./keys";
 import { pauseReloads } from "./reloads";
 
@@ -22,22 +27,75 @@ export interface AppliedContactChange<T> {
   readonly undo: () => Promise<void>;
 }
 
+/** Contacts that were deleted, perhaps not all of them. */
+export interface AppliedRemoval extends AppliedContactChange<undefined> {
+  /** The ones that are still there, and why. */
+  readonly failed: readonly KeptContact[];
+}
+
+/** Contacts that were merged; the change's result is the merged one. */
+export interface AppliedMerge extends AppliedContactChange<Contact> {
+  /** Others that couldn't be deleted (the merged contact has their data too). */
+  readonly failed: readonly KeptContact[];
+  /** Why another contact's picture couldn't be taken over. */
+  readonly photoError?: MailError;
+}
+
+/** What undoing a deletion reports. */
+export interface RemovalOptions {
+  /** Contacts are back, but this many without their picture. */
+  readonly onPhotosLost?: (count: number) => void;
+}
+
 /** Changes to contacts: optimistic, rolled back when the provider refuses. */
 export interface ContactWrites {
+  /** The contact as it's known now (undefined: it's gone). */
+  readonly latest: (
+    source: ContactSource,
+    contact: Contact,
+  ) => Contact | undefined;
+  /** Loads what changed at the provider meanwhile (into {@link latest}). */
+  readonly reload: (source: ContactSource) => Promise<void>;
   readonly create: (
     source: ContactSource,
     book: AddressBookId,
     contact: NewContact,
-  ) => Promise<AppliedContactChange<Contact>>;
+  ) => Promise<
+    AppliedContactChange<Contact> & {
+      /** Why its picture isn't there, although the contact is. */
+      readonly photoError?: MailError;
+    }
+  >;
+  /** Creates many at once (an import); rejects when nothing could be tried. */
+  readonly createMany: (
+    source: ContactSource,
+    book: AddressBookId,
+    contacts: readonly NewContact[],
+    options?: {
+      readonly onProgress?: (done: number) => void;
+      /** Stops after what's under way: fewer are created then. */
+      readonly signal?: AbortSignal;
+    },
+  ) => Promise<{
+    readonly created: readonly Contact[];
+    readonly failed: number;
+    /** The first failure. */
+    readonly error?: MailError;
+    /** How many of the created ones are without their picture. */
+    readonly photosLost: number;
+    readonly undo: () => Promise<void>;
+  }>;
   readonly update: (
     source: ContactSource,
     contact: Contact,
     fields: ContactFields,
   ) => Promise<AppliedContactChange<Contact>>;
+  /** Deletes contacts; rejects only when none could be. */
   readonly remove: (
     source: ContactSource,
     contacts: readonly Contact[],
-  ) => Promise<AppliedContactChange<undefined>>;
+    options?: RemovalOptions,
+  ) => Promise<AppliedRemoval>;
   /** Adds one of Google's "Other contacts" to the contacts. */
   readonly addOther: (
     source: ContactSource,
@@ -45,25 +103,41 @@ export interface ContactWrites {
   ) => Promise<AppliedContactChange<Contact>>;
   /**
    * Merges `others` into `keep` with `fields` (see `mergeFields`): `keep`
-   * gets them, the others are deleted.
+   * gets them, and what action0 doesn't show; then the others are deleted.
+   * Rejects when the merged contact couldn't be written (nothing is deleted
+   * then); once it is, it stays, even if others can't be deleted.
    */
   readonly merge: (
     source: ContactSource,
     keep: Contact,
     others: readonly Contact[],
     fields: ContactFields,
-  ) => Promise<AppliedContactChange<Contact>>;
-  /** Creates a group (not undone with the change that needed it). */
+    options?: RemovalOptions,
+  ) => Promise<AppliedMerge>;
+  /** Creates a group for a change that needs it (see {@link dropUnused}). */
   readonly createGroup: (
     source: ContactSource,
     name: string,
-  ) => Promise<ContactGroup>;
+  ) => Promise<CreatedGroup>;
+  /**
+   * Deletes the groups made for a change that failed or was undone, unless
+   * a contact is in them by now. Never rejects: an empty group does no harm.
+   */
+  readonly dropUnused: (
+    source: ContactSource,
+    groups: readonly CreatedGroup[],
+  ) => Promise<void>;
   /** Creates a group on its own ("New group"), undoably. */
   readonly addGroup: (
     source: ContactSource,
     name: string,
     colorId?: string,
-  ) => Promise<AppliedContactChange<ContactGroup>>;
+  ) => Promise<
+    AppliedContactChange<ContactGroup> & {
+      /** Why it doesn't have the colour, although it's there. */
+      readonly colorError?: MailError;
+    }
+  >;
   readonly renameGroup: (
     source: ContactSource,
     group: ContactGroup,
@@ -93,6 +167,19 @@ export interface ContactWrites {
 export function useContactWrites(): ContactWrites {
   const queryClient = useQueryClient();
   return useMemo(() => createContactWrites(queryClient), [queryClient]);
+}
+
+/**
+ * Undoes steps one after the other. When one fails, calling it again goes on
+ * with that one.
+ */
+export function inOrder(
+  undos: readonly (() => Promise<void>)[],
+): () => Promise<void> {
+  let next = 0;
+  return async () => {
+    for (let undo = undos[next]; undo; undo = undos[++next]) await undo();
+  };
 }
 
 let pendingIds = 0;
@@ -134,10 +221,20 @@ export function createContactWrites(queryClient: QueryClient): ContactWrites {
         if (before) queryClient.setQueryData(keyOf(source), before);
         throw error;
       }
-    }).finally(() => {
-      // Only now: while the source is busy, a reload gives back the cache.
-      resume?.();
-    });
+    })
+      .finally(() => {
+        // Only now: while the source is busy, a reload gives back the cache.
+        resume?.();
+      })
+      .catch((error: unknown) => {
+        // Changed or deleted elsewhere: show it as it is.
+        if (
+          isMailError(error) &&
+          (error.reason === "contactChanged" || error.reason === "contactGone")
+        )
+          refresh(source);
+        throw error;
+      });
   };
 
   const withContacts =
@@ -221,6 +318,12 @@ export function createContactWrites(queryClient: QueryClient): ContactWrites {
   const refresh = (source: ContactSource) => {
     void queryClient.invalidateQueries({ queryKey: keyOf(source) });
   };
+  /** A picture the provider is asked for changed: ask again. */
+  const showPhoto = (source: ContactSource, contact: Contact) => {
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.contactPhoto(source.key, contact.id),
+    });
+  };
   const withPhoto = (contact: Contact, photo: Blob | null): Contact => {
     const { photo: _photo, ...rest } = contact;
     return photo && typeof URL.createObjectURL === "function"
@@ -228,31 +331,50 @@ export function createContactWrites(queryClient: QueryClient): ContactWrites {
       : rest;
   };
 
-  /** Brings removed contacts back (as the provider returns them). */
-  const restoring = async (
-    source: ContactSource,
-    undo: () => Promise<readonly Contact[]>,
+  const remove: ContactWrites["remove"] = async (
+    source,
+    contacts,
+    { onPhotosLost } = {},
   ) => {
-    await run(
-      source,
-      (snapshot) => snapshot,
-      undo,
-      (restored) => putting(restored),
-    );
-  };
-
-  const remove: ContactWrites["remove"] = async (source, contacts) => {
     const ids = new Set(contacts.map((contact) => contact.id as string));
     const removal = await run(
       source,
       without(ids),
       () => source.provider.remove(contacts),
-      () => without(ids),
-    );
+      ({ failed }) =>
+        (snapshot) =>
+          putting(failed.map(({ contact }) => contact))(without(ids)(snapshot)),
+    ).catch((error: unknown) => {
+      // Perhaps they're gone although no answer came.
+      refresh(source);
+      throw error;
+    });
+    // They may have been changed elsewhere: show them as they are.
+    if (removal.failed.length > 0) refresh(source);
     return {
       result: undefined,
-      undo: () => restoring(source, () => removal.undo()),
+      failed: removal.failed,
+      undo: async () => {
+        const { photosLost } = await run(
+          source,
+          (snapshot) => snapshot,
+          () => removal.undo(),
+          (restored) => putting(restored.contacts),
+        ).catch((error: unknown) => {
+          // Some may be back: show those.
+          refresh(source);
+          throw error;
+        });
+        if (photosLost > 0) onPhotosLost?.(photosLost);
+      },
     };
+  };
+
+  const latest: ContactWrites["latest"] = (source, contact) => {
+    const snapshot = queryClient.getQueryData<ContactSnapshot>(keyOf(source));
+    return snapshot
+      ? snapshot.contacts.find((candidate) => candidate.id === contact.id)
+      : contact;
   };
 
   const update: ContactWrites["update"] = async (source, contact, fields) => {
@@ -265,17 +387,49 @@ export function createContactWrites(queryClient: QueryClient): ContactWrites {
     return {
       result: write.contact,
       undo: async () => {
+        const now = latest(source, write.contact) ?? write.contact;
+        // Something else (its picture) changed since: another version of
+        // the contact, but the fields can still go back.
+        const moved =
+          now.version !== write.contact.version &&
+          sameFields(fieldsOf(now), fieldsOf(write.contact));
         await run(
           source,
-          replacing(withFields(write.contact, fieldsOf(contact))),
-          () => write.undo(),
+          replacing(withFields(now, fieldsOf(contact))),
+          async () =>
+            moved
+              ? (await source.provider.update(now, fieldsOf(contact))).contact
+              : write.undo(),
           (restored) => (restored ? replacing(restored) : (s) => s),
         );
       },
     };
   };
 
+  const dropUnused: ContactWrites["dropUnused"] = async (source, groups) => {
+    for (const group of groups) {
+      if (group.existed) continue;
+      const used = queryClient
+        .getQueryData<ContactSnapshot>(keyOf(source))
+        ?.contacts.some((contact) => contact.groupIds.includes(group.id));
+      if (used) continue;
+      try {
+        // vCard categories are only on cards: without one there's nothing.
+        if (source.provider.capabilities.emptyGroups)
+          await source.provider.deleteGroup(group);
+        patch(source, ungrouping(group.id));
+      } catch {
+        // It stays, empty.
+      }
+    }
+  };
+
   return {
+    latest,
+    reload: async (source) => {
+      await ensureContacts(queryClient, source, 0);
+    },
+    dropUnused,
     create: async (source, book, contact) => {
       const pending: Contact = {
         ...contact.fields,
@@ -291,6 +445,7 @@ export function createContactWrites(queryClient: QueryClient): ContactWrites {
       );
       return {
         result: write.contact,
+        ...(write.photoError ? { photoError: write.photoError } : {}),
         undo: async () => {
           const ids = new Set<string>([write.contact.id]);
           await run(
@@ -299,6 +454,38 @@ export function createContactWrites(queryClient: QueryClient): ContactWrites {
             () => write.undo(),
             () => without(ids),
           );
+        },
+      };
+    },
+    createMany: async (source, book, contacts, options) => {
+      const results = await run(
+        source,
+        (snapshot) => snapshot,
+        () => source.provider.createMany(book, contacts, options),
+        (done) =>
+          putting(
+            done.flatMap((result) =>
+              result instanceof MailError ? [] : [result.contact],
+            ),
+          ),
+      );
+      const written = results.filter(
+        (result): result is ContactWrite => !(result instanceof MailError),
+      );
+      const created = written.map((write) => write.contact);
+      const error = results.find((result) => result instanceof MailError);
+      /** The ones an undo still has to delete. */
+      let left = created;
+      return {
+        created,
+        failed: results.length - created.length,
+        ...(error ? { error } : {}),
+        photosLost: written.filter((write) => write.photoError).length,
+        undo: async () => {
+          if (left.length === 0) return;
+          const { failed } = await remove(source, left);
+          left = failed.map(({ contact }) => contact);
+          if (failed[0]) throw failed[0].error;
         },
       };
     },
@@ -333,50 +520,90 @@ export function createContactWrites(queryClient: QueryClient): ContactWrites {
         },
       };
     },
-    merge: async (source, keep, others, fields) => {
-      const updated = await update(source, keep, fields);
-      let removed: AppliedContactChange<undefined>;
-      try {
-        removed = await remove(source, others);
-      } catch (error) {
-        await updated.undo().catch(() => undefined);
-        throw error;
-      }
-      return {
-        result: updated.result,
-        undo: async () => {
-          await removed.undo();
-          await updated.undo();
-        },
+    merge: async (source, keep, others, fields, options) => {
+      const write = await run(
+        source,
+        replacing(withFields(keep, fields)),
+        () => source.provider.mergeInto(keep, others, fields),
+        (done) => replacing(done.contact),
+      );
+      // It may have another's now.
+      showPhoto(source, keep);
+      const undoWrite = async () => {
+        await run(
+          source,
+          replacing(withFields(write.contact, fieldsOf(keep))),
+          () => write.undo(),
+          (restored) => (restored ? replacing(restored) : (s) => s),
+        );
+        showPhoto(source, keep);
       };
+      const done = {
+        result: write.contact,
+        ...(write.photoError ? { photoError: write.photoError } : {}),
+      };
+      try {
+        const removed = await remove(source, others, options);
+        return {
+          ...done,
+          failed: removed.failed,
+          undo: inOrder([removed.undo, undoWrite]),
+        };
+      } catch (cause) {
+        // The merged contact stays: it has everything, whatever is gone.
+        const error = asMailError(cause);
+        return {
+          ...done,
+          failed: others.map((contact) => ({ contact, error })),
+          undo: undoWrite,
+        };
+      }
     },
     addGroup: async (source, name, colorId) => {
-      let group = await run(
+      const { existed, ...created } = await run(
         source,
         (snapshot) => snapshot,
         () => source.provider.createGroup(name),
-        (created) => grouping(created),
+        ({ existed: _existed, ...group }) => grouping(group),
       );
       const setColor = source.provider.setGroupColor?.bind(source.provider);
-      if (colorId !== undefined && colorId !== group.colorId && setColor) {
-        const created = group;
-        group = await run(
-          source,
-          (snapshot) => snapshot,
-          async () => (await setColor(created, colorId)).group,
-          (colored) => regrouping(created.id, colored),
-        );
-      }
-      const added = group;
+      let added: ContactGroup = created;
+      let uncolor: (() => Promise<void>) | undefined;
+      let colorError: MailError | undefined;
+      if (colorId !== undefined && colorId !== created.colorId && setColor)
+        try {
+          const write = await run(
+            source,
+            (snapshot) => snapshot,
+            () => setColor(created, colorId),
+            (done) => regrouping(created.id, done.group),
+          );
+          added = write.group;
+          uncolor = async () => {
+            await run(
+              source,
+              regrouping(created.id, created),
+              () => write.undo(),
+              (restored) => regrouping(created.id, restored ?? created),
+            );
+          };
+        } catch (error) {
+          // The group is there: only its colour is another one.
+          colorError = asMailError(error);
+        }
       return {
         result: added,
+        ...(colorError ? { colorError } : {}),
         undo: async () => {
-          await run(
-            source,
-            ungrouping(added.id),
-            () => source.provider.deleteGroup(added),
-            () => ungrouping(added.id),
-          );
+          // One that was there before only gets its colour back.
+          if (existed) await uncolor?.();
+          else
+            await run(
+              source,
+              ungrouping(added.id),
+              () => source.provider.deleteGroup(added),
+              () => ungrouping(added.id),
+            );
         },
       };
     },
@@ -460,6 +687,7 @@ export function createContactWrites(queryClient: QueryClient): ContactWrites {
         () => source.provider.setPhoto(contact, photo),
         (done) => replacing(done.contact),
       );
+      showPhoto(source, contact);
       return {
         result: write.contact,
         undo: async () => {
@@ -469,6 +697,7 @@ export function createContactWrites(queryClient: QueryClient): ContactWrites {
             () => write.undo(),
             (restored) => (restored ? replacing(restored) : (s) => s),
           );
+          showPhoto(source, contact);
         },
       };
     },
@@ -477,13 +706,7 @@ export function createContactWrites(queryClient: QueryClient): ContactWrites {
         source,
         (snapshot) => snapshot,
         () => source.provider.createGroup(name),
-        (group) => (snapshot) => ({
-          ...snapshot,
-          groups: [
-            ...snapshot.groups.filter(({ id }) => id !== group.id),
-            group,
-          ],
-        }),
+        ({ existed: _existed, ...group }) => grouping(group),
       ),
   };
 }

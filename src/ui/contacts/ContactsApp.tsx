@@ -255,16 +255,30 @@ function Contacts({
 
   /** The editor shown: the one opened here, or the one the URL names (a reload). */
   const active = editing ?? routeEditor;
+  // The contact being edited, kept when it's deleted elsewhere meanwhile:
+  // what was typed must not go with it.
+  const [edited, setEdited] = useState<ContactRow | null>(null);
+  const activeRow =
+    active?.kind === "edit" ? findContact(states, active.key) : undefined;
+  const nextEdited =
+    active?.kind !== "edit"
+      ? null
+      : (activeRow ?? (edited?.key === active.key ? edited : null));
+  if (
+    nextEdited?.key !== edited?.key ||
+    nextEdited?.contact !== edited?.contact
+  )
+    setEdited(nextEdited);
   const editorTarget = ((): EditorTarget | undefined => {
     if (!active) return undefined;
     if (active.kind === "edit") {
-      const row = findContact(states, active.key);
-      if (!row) return undefined;
+      if (!nextEdited) return undefined;
       return {
         kind: "edit",
-        source: row.source,
-        contact: row.contact,
-        snapshot: stateOf(row.source.key)?.snapshot,
+        source: nextEdited.source,
+        contact: nextEdited.contact,
+        snapshot: stateOf(nextEdited.source.key)?.snapshot,
+        ...(activeRow ? {} : { gone: true }),
       };
     }
     const initial = targetBook(books, list, last);
@@ -321,12 +335,13 @@ function Contacts({
       (a, b) => completeness(b) - completeness(a),
     );
     const merged = await actions.merge(source, contacts);
+    // Failed or cancelled: the selection is still what it's about.
+    if (!merged) return;
     store.getState().updateContactSelection(() => selection.EMPTY_SELECTION);
-    if (merged)
-      router.openContacts(
-        place({ contact: contactKeyOf(source.key, merged.id) }),
-        { replace: route.contact !== undefined },
-      );
+    router.openContacts(
+      place({ contact: contactKeyOf(source.key, merged.id) }),
+      { replace: route.contact !== undefined },
+    );
   };
   const addOther = async (row: ContactRow) => {
     if (!(await actions.ensureWritable(row.source))) return;

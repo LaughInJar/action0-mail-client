@@ -95,6 +95,7 @@ export type MailErrorReason =
   | "contactsAccessNeeded"
   | "contactChanged"
   | "contactGone"
+  | "photoLost"
   | "addressBookReadOnly"
   | "contactsLoginRefused"
   | "vcardUnreadable";
@@ -135,6 +136,17 @@ export class MailError extends Error {
     this.params = options.params ?? {};
     this.draft = options.draft;
   }
+}
+
+/** Any error as a {@link MailError} (its message kept). */
+export function asMailError(error: unknown): MailError {
+  return error instanceof MailError
+    ? error
+    : new MailError(
+        "provider",
+        error instanceof Error ? error.message : String(error),
+        { cause: error },
+      );
 }
 
 /** Narrows `error` to a {@link MailError}, optionally of a specific code. */

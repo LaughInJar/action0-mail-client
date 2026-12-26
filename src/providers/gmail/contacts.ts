@@ -22,6 +22,7 @@ import {
   type ContactGroup,
   type ContactPhoto,
   type ContactRemoval,
+  type KeptContact,
   type ContactsAccess,
   type ContactSnapshot,
   type ContactsProvider,
@@ -35,7 +36,7 @@ import {
   type Typed,
   type ValueKind,
 } from "../../core/contacts";
-import { isMailError, MailError } from "../../core/errors";
+import { asMailError, isMailError, MailError } from "../../core/errors";
 import { encodeBase64 } from "../../lib/base64url";
 import type { GmailHttp } from "./http";
 import type {
@@ -67,6 +68,28 @@ export const CONTACTS_WRITE_SCOPE = "https://www.googleapis.com/auth/contacts";
 /** Everything action0 reads of a contact. */
 const PERSON_FIELDS =
   "names,nicknames,emailAddresses,phoneNumbers,organizations,addresses,birthdays,urls,biographies,memberships,photos,metadata";
+/**
+ * What a contact can have besides those, which action0 doesn't show: read
+ * before deleting and merging, so nothing gets lost. (`fileAses` is
+ * writable too, but the API doesn't give it out.)
+ */
+const HIDDEN_LISTS = [
+  "calendarUrls",
+  "clientData",
+  "events",
+  "externalIds",
+  "imClients",
+  "interests",
+  "locales",
+  "locations",
+  "miscKeywords",
+  "occupations",
+  "relations",
+  "sipAddresses",
+  "userDefined",
+] as const;
+/** A contact whole. */
+const WHOLE_FIELDS = `${PERSON_FIELDS},genders,${HIDDEN_LISTS.join(",")}`;
 /** What "Other contacts" have. */
 const OTHER_FIELDS = "names,emailAddresses,phoneNumbers,photos";
 /** Google's one address book: the user's contacts. */
@@ -112,32 +135,10 @@ const FAMILIES = {
 type Family = keyof typeof FAMILIES;
 
 /** The writable person fields of a contact (what a recreated contact keeps). */
-const WRITABLE = new Set([
-  "addresses",
-  "biographies",
-  "birthdays",
-  "calendarUrls",
-  "clientData",
-  "emailAddresses",
-  "events",
-  "externalIds",
-  "fileAses",
+const WRITABLE = new Set<string>([
+  ...Object.values(FAMILIES),
+  ...HIDDEN_LISTS,
   "genders",
-  "imClients",
-  "interests",
-  "locales",
-  "locations",
-  "memberships",
-  "miscKeywords",
-  "names",
-  "nicknames",
-  "occupations",
-  "organizations",
-  "phoneNumbers",
-  "relations",
-  "sipAddresses",
-  "urls",
-  "userDefined",
 ]);
 
 /** Where the change tracking of both lists stands. */
@@ -264,10 +265,9 @@ export class GoogleContactsProvider implements ContactsProvider {
         signal,
         { retry: false },
       );
-      const withPhoto = contact.photo
-        ? await this.#setPhoto(person, contact.photo, signal)
-        : person;
-      return this.#created(withPhoto);
+      return this.#created(
+        await this.#withPhoto(person, contact.photo, signal),
+      );
     });
   }
 
@@ -312,6 +312,58 @@ export class GoogleContactsProvider implements ContactsProvider {
     });
   }
 
+  mergeInto(
+    keep: Contact,
+    others: readonly Contact[],
+    fields: ContactFields,
+    signal?: AbortSignal,
+  ): Promise<ContactWrite> {
+    return this.#mutate(async () => {
+      this.#requireWrite();
+      const { people, unread } = await this.#readWhole(others, signal);
+      if (unread[0]) throw unread[0].error;
+      const absorbed = [...people.values()].map(createable);
+      const { before, person, after } = await this.#update(
+        keep,
+        fields,
+        signal,
+        { absorbed },
+      );
+      const pictured = before.photo
+        ? undefined
+        : others.find((other) => other.photo);
+      let contact = after;
+      let photoError: MailError | undefined;
+      if (pictured)
+        try {
+          const picture = await this.#picture(pictured, signal);
+          if (picture === "unreadable") throw photoLost();
+          if (picture !== "none")
+            contact = await this.#putPhoto(after, picture, signal);
+        } catch (error) {
+          photoError = asMailError(error);
+        }
+      return {
+        contact,
+        ...(photoError ? { photoError } : {}),
+        undo: (undoSignal) =>
+          this.#mutate(async () => {
+            const current =
+              contact === after
+                ? after
+                : await this.#putPhoto(contact, null, undoSignal);
+            const undone = await this.#update(
+              current,
+              fieldsOf(before),
+              undoSignal,
+              { hidden: person },
+            );
+            return undone.after;
+          }),
+      };
+    });
+  }
+
   remove(
     contacts: readonly Contact[],
     signal?: AbortSignal,
@@ -323,55 +375,70 @@ export class GoogleContactsProvider implements ContactsProvider {
           reason: "addressBookReadOnly",
         });
       // What's needed to bring them back: the whole person (so nothing
-      // action0 doesn't show gets lost) and the photo.
-      const people = await this.#batchGet(contacts, signal).catch(
-        () => new Map<string, PeoplePerson>(),
+      // action0 doesn't show gets lost) and the picture. One that can't be
+      // read isn't deleted; one that's gone already needs nothing.
+      const { people, unread } = await this.#readWhole(contacts, signal);
+      const failed: KeptContact[] = [...unread];
+      const targets = await Promise.all(
+        contacts
+          .filter((contact) => people.has(contact.id))
+          .map(async (contact) => ({
+            contact,
+            person: createable(people.get(contact.id) ?? {}),
+            picture: await this.#picture(contact, signal),
+          })),
       );
-      const photos = await Promise.all(
-        contacts.map((contact) =>
-          this.photo(contact, signal).catch(() => undefined),
-        ),
-      );
-      try {
-        if (contacts.length === 1 && contacts[0]) {
-          await this.#http
-            .delete(`./${contacts[0].id}:deleteContact`, signal)
-            .catch((error: unknown) => {
-              if (!isMailError(error, "not-found")) throw error;
-            });
-        } else {
-          for (const chunk of chunks(contacts, DELETE_BATCH))
+      const deleted: typeof targets = [];
+      for (const chunk of chunks(targets, DELETE_BATCH)) {
+        const [only] = chunk;
+        try {
+          if (targets.length === 1 && only)
+            await this.#http
+              .delete(`./${only.contact.id}:deleteContact`, signal)
+              .catch((error: unknown) => {
+                if (!isMailError(error, "not-found")) throw error;
+              });
+          else
             await this.#http.post(
               "./people:batchDeleteContacts",
-              { resourceNames: chunk.map((contact) => contact.id) },
+              { resourceNames: chunk.map(({ contact }) => contact.id) },
               signal,
             );
+          deleted.push(...chunk);
+        } catch (cause) {
+          const error = asMailError(writeError(cause));
+          failed.push(...chunk.map(({ contact }) => ({ contact, error })));
         }
-      } catch (error) {
-        throw writeError(error);
       }
+      if (failed[0] && failed.length === contacts.length) throw failed[0].error;
+
+      const back = new Map<Contact, Contact>();
+      let photosLost = 0;
       return {
+        failed,
         undo: (undoSignal) =>
           this.#mutate(async () => {
+            const missing = deleted.filter(({ contact }) => !back.has(contact));
             const results = await this.#createPersons(
-              contacts.map((contact, index) => {
-                const raw = people.get(contact.id);
-                const photo = photos[index];
-                return {
-                  person: raw ? createable(raw) : personOf(fieldsOf(contact)),
-                  ...(photo ? { photo } : {}),
-                };
-              }),
+              missing.map(({ person, picture }) => ({
+                person,
+                ...(typeof picture === "string" ? {} : { photo: picture }),
+              })),
               { ...(undoSignal ? { signal: undoSignal } : {}) },
             );
-            const failed = results.find(
-              (result): result is MailError => result instanceof MailError,
-            );
-            if (failed) throw failed;
-            return results.flatMap((result) => {
-              const restored = result instanceof MailError ? [] : [result];
-              return restored.flatMap((person) => contactOf(person) ?? []);
-            });
+            let failure: MailError | undefined;
+            for (const [index, { contact, picture }] of missing.entries()) {
+              const result = results[index];
+              if (!result || result instanceof MailError) {
+                failure ??= result ?? stopped();
+                continue;
+              }
+              const restored = contactOf(result.person);
+              if (restored) back.set(contact, restored);
+              if (picture === "unreadable" || result.photoError) photosLost++;
+            }
+            if (failure) throw failure;
+            return { contacts: [...back.values()], photosLost };
           }),
       };
     });
@@ -479,14 +546,20 @@ export class GoogleContactsProvider implements ContactsProvider {
         throw new MailError("unavailable", "Other contacts can't be changed.", {
           reason: "addressBookReadOnly",
         });
-      const previous = await this.photo(contact, signal);
+      const previous = await this.#picture(contact, signal);
       const after = await this.#putPhoto(contact, photo, signal);
       return {
         contact: after,
         undo: (undoSignal) =>
-          this.#mutate(() =>
-            this.#putPhoto(after, previous ?? null, undoSignal),
-          ),
+          this.#mutate(() => {
+            // Deleting the new one would leave the contact without any.
+            if (previous === "unreadable") throw photoLost();
+            return this.#putPhoto(
+              after,
+              previous === "none" ? null : previous,
+              undoSignal,
+            );
+          }),
       };
     });
   }
@@ -504,7 +577,7 @@ export class GoogleContactsProvider implements ContactsProvider {
           signal,
           { retry: false },
         );
-        return this.#created(person);
+        return this.#created({ person });
       } catch (error) {
         throw writeError(error);
       }
@@ -526,13 +599,51 @@ export class GoogleContactsProvider implements ContactsProvider {
     }
   }
 
+  /**
+   * A contact's picture as Google keeps it (the shown one is smaller), to
+   * put it back or give it to another contact; `unreadable` when there is
+   * one that doesn't load.
+   */
+  async #picture(
+    contact: Contact,
+    signal: AbortSignal | undefined,
+  ): Promise<Blob | "none" | "unreadable"> {
+    if (contact.photo?.kind !== "url") return "none";
+    const { url } = contact.photo;
+    const original: Contact = {
+      ...contact,
+      photo: { kind: "url", url: sized(url, 0) },
+    };
+    return (
+      (await this.photo(original, signal)) ??
+      (await this.photo(contact, signal)) ??
+      "unreadable"
+    );
+  }
+
+  /** Gives a person that was just created its picture, if it gets one. */
+  async #withPhoto(
+    person: PeoplePerson,
+    photo: Blob | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<CreatedPerson> {
+    if (!photo) return { person };
+    try {
+      return { person: await this.#setPhoto(person, photo, signal) };
+    } catch (error) {
+      // The person is there: only the picture is missing.
+      return { person, photoError: asMailError(writeError(error)) };
+    }
+  }
+
   /** A created person as a write whose undo deletes it again. */
-  #created(person: PeoplePerson): ContactWrite {
+  #created({ person, photoError }: CreatedPerson): ContactWrite {
     const contact = contactOf(person);
     if (!contact)
       throw new MailError("provider", "Google Contacts: no contact came back.");
     return {
       contact,
+      ...(photoError ? { photoError } : {}),
       undo: (signal) =>
         this.#mutate(async () => {
           await this.#http
@@ -547,18 +658,29 @@ export class GoogleContactsProvider implements ContactsProvider {
 
   /**
    * Changes the families of fields that differ, on the person as Google
-   * has it now; entries that stay the same are sent back untouched.
+   * has it now; entries that stay the same are sent back untouched. Merging
+   * also adds what other people have (`absorbed`, as {@link createable}),
+   * and its undo puts the lists action0 doesn't show back as they were in
+   * `hidden`. Resolves with the person as it was, too.
    */
   async #update(
     contact: Contact,
     fields: ContactFields,
     signal: AbortSignal | undefined,
-  ): Promise<{ before: Contact; after: Contact }> {
+    {
+      absorbed = [],
+      hidden,
+    }: {
+      readonly absorbed?: readonly PeoplePerson[];
+      readonly hidden?: PeoplePerson;
+    } = {},
+  ): Promise<{ before: Contact; person: PeoplePerson; after: Contact }> {
     this.#requireWrite();
     try {
+      const whole = absorbed.length > 0 || hidden !== undefined;
       const person = await this.#http.get<PeoplePerson>(
         `./${contact.id}`,
-        { personFields: PERSON_FIELDS },
+        { personFields: whole ? WHOLE_FIELDS : PERSON_FIELDS },
         signal,
       );
       if (contact.version !== undefined && person.etag !== contact.version)
@@ -569,13 +691,18 @@ export class GoogleContactsProvider implements ContactsProvider {
       const families = (Object.keys(FAMILIES) as Family[]).filter(
         (family) => !sameFamily(family, normalized(before), wanted),
       );
-      if (families.length === 0) return { before, after: before };
+      const changes: PeoplePerson = {};
+      for (const family of families)
+        writeFamily(changes, family, pooled(person, absorbed), wanted);
+      if (absorbed.length > 0) absorb(changes, person, absorbed);
+      if (hidden) putBack(changes, person, hidden);
+      const mask = Object.keys(changes).join(",");
+      if (!mask) return { before, person, after: before };
       const body: PeoplePerson = {
         ...(person.etag === undefined ? {} : { etag: person.etag }),
         metadata: { sources: person.metadata?.sources ?? [] },
+        ...changes,
       };
-      for (const family of families) writeFamily(body, family, person, wanted);
-      const mask = families.map((family) => FAMILIES[family]).join(",");
       const updated = await this.#http.patch<PeoplePerson>(
         `./${contact.id}:updateContact?updatePersonFields=${mask}&personFields=${PERSON_FIELDS}`,
         body,
@@ -583,7 +710,7 @@ export class GoogleContactsProvider implements ContactsProvider {
       );
       const after = contactOf(updated);
       if (!after) throw changed();
-      return { before, after };
+      return { before, person, after };
     } catch (error) {
       throw writeError(error);
     }
@@ -591,7 +718,8 @@ export class GoogleContactsProvider implements ContactsProvider {
 
   /**
    * Creates people in batches, then gives those with a photo theirs.
-   * Results are in the order asked for.
+   * Results are in the order asked for; fewer when `signal` aborts (then
+   * the batch under way is finished, without its pictures).
    */
   async #createPersons(
     items: readonly { readonly person: PeoplePerson; readonly photo?: Blob }[],
@@ -599,10 +727,12 @@ export class GoogleContactsProvider implements ContactsProvider {
       readonly onProgress?: (done: number) => void;
       readonly signal?: AbortSignal;
     },
-  ): Promise<(PeoplePerson | MailError)[]> {
+  ): Promise<(CreatedPerson | MailError)[]> {
     this.#requireWrite();
-    const results: (PeoplePerson | MailError)[] = [];
+    const { signal } = options;
+    const results: (CreatedPerson | MailError)[] = [];
     for (const chunk of chunks(items, CREATE_BATCH)) {
+      if (signal?.aborted) break;
       let answer: { createdPeople?: PeopleBatchItem[] };
       try {
         answer = await this.#http.post<{ createdPeople?: PeopleBatchItem[] }>(
@@ -611,17 +741,13 @@ export class GoogleContactsProvider implements ContactsProvider {
             contacts: chunk.map(({ person }) => ({ contactPerson: person })),
             readMask: PERSON_FIELDS,
           },
-          options.signal,
+          undefined,
           { retry: false },
         );
       } catch (error) {
         // Nothing of this batch was created; the rest isn't tried.
         if (results.length === 0) throw writeError(error);
-        const failed = writeError(error);
-        const reason =
-          failed instanceof MailError
-            ? failed
-            : new MailError("provider", String(failed));
+        const reason = asMailError(writeError(error));
         while (results.length < items.length) results.push(reason);
         break;
       }
@@ -642,11 +768,9 @@ export class GoogleContactsProvider implements ContactsProvider {
           continue;
         }
         results.push(
-          item.photo
-            ? await this.#setPhoto(person, item.photo, options.signal).catch(
-                () => person,
-              )
-            : person,
+          item.photo && signal?.aborted
+            ? { person, photoError: stopped() }
+            : await this.#withPhoto(person, item.photo, undefined),
         );
       }
       options.onProgress?.(results.length);
@@ -759,25 +883,53 @@ export class GoogleContactsProvider implements ContactsProvider {
     }
   }
 
-  /** The whole people behind these contacts, by resource name. */
-  async #batchGet(
+  /**
+   * The whole people behind these contacts, by the contacts' ids, and the
+   * ones that couldn't be read. Contacts that no longer exist are in neither.
+   */
+  async #readWhole(
     contacts: readonly Contact[],
     signal: AbortSignal | undefined,
-  ): Promise<Map<string, PeoplePerson>> {
+  ): Promise<{ people: Map<string, PeoplePerson>; unread: KeptContact[] }> {
     const people = new Map<string, PeoplePerson>();
+    const unread: KeptContact[] = [];
     for (const chunk of chunks(contacts, GET_BATCH)) {
-      const answer = await this.#http.get<{ responses?: PeopleBatchItem[] }>(
-        "./people:batchGet",
-        {
-          resourceNames: chunk.map((contact) => contact.id),
-          personFields: PERSON_FIELDS,
-        },
-        signal,
-      );
-      for (const { person } of answer.responses ?? [])
-        if (person?.resourceName) people.set(person.resourceName, person);
+      const answers = new Map<string, PeopleBatchItem>();
+      let failure: MailError | undefined;
+      try {
+        const { responses = [] } = await this.#http.get<{
+          responses?: PeopleBatchItem[];
+        }>(
+          "./people:batchGet",
+          {
+            resourceNames: chunk.map((contact) => contact.id),
+            personFields: WHOLE_FIELDS,
+          },
+          signal,
+        );
+        for (const item of responses) {
+          const id = item.requestedResourceName ?? item.person?.resourceName;
+          if (id) answers.set(id, item);
+        }
+      } catch (error) {
+        failure = asMailError(writeError(error));
+      }
+      for (const contact of chunk) {
+        const answer = answers.get(contact.id);
+        if (answer?.person) people.set(contact.id, answer.person);
+        else if (!isGone(answer))
+          unread.push({
+            contact,
+            error:
+              failure ??
+              new MailError(
+                "provider",
+                `Google Contacts: ${answer?.status?.message ?? "the contact couldn't be read."}`,
+              ),
+          });
+      }
     }
-    return people;
+    return { people, unread };
   }
 
   /**
@@ -977,6 +1129,26 @@ function changed(cause?: unknown): MailError {
   );
 }
 
+/** The old picture didn't load, so it can't be put anywhere. */
+const photoLost = () =>
+  new MailError("unavailable", "The previous picture couldn't be loaded.", {
+    reason: "photoLost",
+  });
+
+/** Not done because the user stopped before it. */
+const stopped = () =>
+  new MailError("unavailable", "Stopped before it was done.");
+
+/** A person of a batch that no longer exists. */
+const isGone = (item: PeopleBatchItem | undefined) =>
+  item?.httpStatusCode === 404 || item?.status?.code === 5;
+
+/** A created person, and why its picture isn't there. */
+interface CreatedPerson {
+  readonly person: PeoplePerson;
+  readonly photoError?: MailError;
+}
+
 function chunks<T>(list: readonly T[], size: number): T[][] {
   const result: T[][] = [];
   for (let at = 0; at < list.length; at += size)
@@ -1074,8 +1246,12 @@ function photoOf(person: PeoplePerson): ContactPhoto | undefined {
   );
   const photo = photos.find((p) => p.metadata?.primary) ?? photos[0];
   if (!photo?.url) return undefined;
-  return { kind: "url", url: photo.url.replace(/=s\d+(-[a-z]+)?$/, "=s200") };
+  return { kind: "url", url: sized(photo.url, 200) };
 }
+
+/** A photo URL for another size (0: as it was uploaded). */
+const sized = (url: string, size: number) =>
+  url.replace(/=s\d+(-[a-z]+)?$/, `=s${String(size)}`);
 
 /** A person as a contact (undefined without a resource name). */
 export function contactOf(
@@ -1228,6 +1404,118 @@ function normalizedAddress(address: PostalAddress): PostalAddress {
   );
 }
 
+/**
+ * A list with its main entry (the one that's shown) changed in its place, or
+ * taken out when `change` gives nothing. A first one goes to the front.
+ */
+function withMain<T extends PeopleEntry>(
+  list: readonly T[] | undefined,
+  change: (shown: T | undefined) => T | "",
+): T[] {
+  const entries = own(list);
+  const shown = main(list);
+  const changed = change(shown);
+  if (!shown) return changed ? [changed, ...entries] : entries;
+  return entries.flatMap((entry) =>
+    entry !== shown ? [entry] : changed ? [changed] : [],
+  );
+}
+
+/**
+ * The person with the addresses, numbers and links of others behind its
+ * own, so merged ones are written as Google had them (PO boxes, labels).
+ */
+function pooled(
+  person: PeoplePerson,
+  others: readonly PeoplePerson[],
+): PeoplePerson {
+  if (others.length === 0) return person;
+  const all = (
+    key: "emailAddresses" | "phoneNumbers" | "urls" | "addresses",
+  ) => ({
+    [key]: [
+      ...own<PeopleEntry>(person[key]),
+      ...others.flatMap((other): PeopleEntry[] => other[key] ?? []),
+    ],
+  });
+  return {
+    ...person,
+    ...all("emailAddresses"),
+    ...all("phoneNumbers"),
+    ...all("urls"),
+    ...all("addresses"),
+  };
+}
+
+const entriesOf = (person: PeoplePerson, key: string): PeopleEntry[] => {
+  const list = person[key];
+  return Array.isArray(list) ? own(list as PeopleEntry[]) : [];
+};
+
+/** What an entry says, to tell whether two say the same. */
+const saying = ({ metadata: _metadata, ...entry }: PeopleEntry) =>
+  canonical(bare({ ...entry, formattedProtocol: undefined }));
+
+/**
+ * Adds to `body` what `others` have that `person` doesn't, of what action0
+ * doesn't show: every list Google keeps, further nicknames and jobs, and
+ * the gender if there's none.
+ */
+function absorb(
+  body: PeoplePerson,
+  person: PeoplePerson,
+  others: readonly PeoplePerson[],
+) {
+  for (const key of [
+    ...HIDDEN_LISTS,
+    "nicknames",
+    "organizations",
+    "genders",
+  ]) {
+    const has =
+      (body[key] as PeopleEntry[] | undefined) ?? entriesOf(person, key);
+    const result = [...has];
+    for (const entry of others.flatMap((other) => entriesOf(other, key))) {
+      if (key === "genders" && result.length > 0) break;
+      const known =
+        key === "organizations"
+          ? result.some((job) => covers(job, entry))
+          : result.some((candidate) =>
+              key === "nicknames"
+                ? text(candidate.value) === text(entry.value)
+                : saying(candidate) === saying(entry),
+            );
+      if (!known) result.push(entry);
+    }
+    if (result.length > has.length) body[key] = result;
+  }
+}
+
+/** Whether a job says everything another one does. */
+const covers = (job: PeopleOrganization, other: PeopleOrganization) =>
+  (["name", "title", "department"] as const).every(
+    (part) => !text(other[part]) || text(other[part]) === text(job[part]),
+  );
+
+/** Puts the lists {@link absorb} adds to back as they were in `before`. */
+function putBack(
+  body: PeoplePerson,
+  person: PeoplePerson,
+  before: PeoplePerson,
+) {
+  for (const key of [
+    ...HIDDEN_LISTS,
+    "nicknames",
+    "organizations",
+    "genders",
+  ]) {
+    const was = entriesOf(before, key);
+    const now = entriesOf(person, key);
+    if (canonical(was.map(saying)) !== canonical(now.map(saying)))
+      body[key] = was;
+  }
+}
+
 /** Puts one family of `wanted` into `body`, on top of what `person` has. */
 function writeFamily(
   body: PeoplePerson,
@@ -1259,10 +1547,10 @@ function writeFamily(
       return;
     }
     case "nickname": {
-      const [first, ...others] = own(person.nicknames);
-      body.nicknames = wanted.nickname
-        ? [{ ...(first ?? {}), value: wanted.nickname }, ...others]
-        : others;
+      body.nicknames = withMain(
+        person.nicknames,
+        (shown) => wanted.nickname && { ...shown, value: wanted.nickname },
+      );
       return;
     }
     case "emails":
@@ -1283,26 +1571,23 @@ function writeFamily(
       body.urls = typedEntries(own(person.urls), wanted.websites, KINDS);
       return;
     case "organization": {
-      const [first, ...others] = own(person.organizations);
       const { company, title, department } = wanted.organization;
-      const {
-        name: _n,
-        title: _t,
-        department: _d,
-        ...rest
-      }: PeopleOrganization = first ?? {};
-      const filled = company || title || department;
-      body.organizations = filled
-        ? [
-            {
-              ...rest,
-              ...(company ? { name: company } : {}),
-              ...(title ? { title } : {}),
-              ...(department ? { department } : {}),
-            },
-            ...others,
-          ]
-        : others;
+      body.organizations = withMain(person.organizations, (shown) => {
+        const {
+          name: _name,
+          title: _title,
+          department: _department,
+          ...rest
+        }: PeopleOrganization = shown ?? {};
+        return (
+          (company || title || department) && {
+            ...rest,
+            ...(company ? { name: company } : {}),
+            ...(title ? { title } : {}),
+            ...(department ? { department } : {}),
+          }
+        );
+      });
       return;
     }
     case "addresses":

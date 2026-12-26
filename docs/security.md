@@ -80,7 +80,7 @@ Contacts are personal data of the user's and of other people, so they're handled
 - **Pictures** are only ever the provider's own: Google's photo URLs (shown as `<img>` with `referrerPolicy="no-referrer"`), Outlook's fetched through Graph with the account's token into object URLs, and pictures embedded in a CardDAV card as `data:` URLs. A card's `PHOTO` that points elsewhere on the web is ignored, so opening a contact never contacts a third party.
 - **Permissions** are asked for when needed: Google's write scope on the first change (until then contacts are read-only), Outlook's `Contacts.ReadWrite` at connect or with **Allow contacts** ([Scopes per provider](#scopes-per-provider)). CardDAV uses the calendar server's login, kept by the native side.
 - **vCard files** are read in the page (`src/providers/vcard/`, ical.js) and go nowhere but into the address book the user picked in the preview; exports are written by the platform (download, the save dialog, or Android's share sheet).
-- **Writes don't overwrite** changes made elsewhere: Google's etag, Graph's `If-Match` and CardDAV's `If-Match` / `If-None-Match` make a stale write fail (`contactChanged`) and reload instead.
+- **Writes don't overwrite** changes made elsewhere: Google's etag, Graph's `If-Match` and CardDAV's `If-Match` / `If-None-Match` make a stale write fail (`contactChanged`); the editor then reloads the contact and applies only what the user changed, asking when both changed the same detail.
 
 ## What is stored where
 

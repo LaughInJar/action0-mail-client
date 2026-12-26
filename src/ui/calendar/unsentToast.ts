@@ -1,7 +1,7 @@
 import type { UnsentMail } from "../../core/calendar";
 import type { I18n } from "../../i18n/context";
 import type { UiStore } from "../../state/uiStore";
-import { errorMessage } from "../common/errorMessage";
+import { showRetryToast } from "../common/retryToast";
 
 /**
  * Says that a change was saved while the mails about it couldn't be sent,
@@ -19,22 +19,12 @@ export function showUnsentToast(
     readonly revert?: () => void;
   },
 ) {
-  store.getState().showToast({
-    message: texts.message(errorMessage(unsent.error, t)),
-    tone: "error",
-    sticky: true,
-    action: {
-      label: t.calendar.sendAgain,
-      run: () => {
-        unsent.resend().then(
-          () => {
-            store.getState().showToast({ message: texts.sent, tone: "info" });
-          },
-          (error: unknown) => {
-            showUnsentToast(store, t, { ...unsent, error }, texts);
-          },
-        );
-      },
+  showRetryToast(store, t, unsent.error, {
+    message: texts.message,
+    label: t.calendar.sendAgain,
+    retry: async () => {
+      await unsent.resend();
+      store.getState().showToast({ message: texts.sent, tone: "info" });
     },
     ...(texts.revert ? { revert: texts.revert } : {}),
   });

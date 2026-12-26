@@ -354,7 +354,10 @@ describe("GraphContactsProvider", () => {
     expect(graph.contacts).toEqual([]);
 
     const restored = await removal.undo();
-    expect(restored.map((c) => c.displayName).sort()).toEqual(["Anna", "Max"]);
+    expect(restored.contacts.map((c) => c.displayName).sort()).toEqual([
+      "Anna",
+      "Max",
+    ]);
     const anna = graph.contacts.find((c) => c.displayName === "Anna");
     expect(anna).toMatchObject({
       parentFolderId: "suppliers-id",
@@ -363,9 +366,9 @@ describe("GraphContactsProvider", () => {
     });
     expect(anna?.id).not.toBe(stored.id);
     expect(await anna?.photo?.text()).toBe("png");
-    expect(restored.find((c) => c.displayName === "Anna")?.addressBookId).toBe(
-      "suppliers-id",
-    );
+    expect(
+      restored.contacts.find((c) => c.displayName === "Anna")?.addressBookId,
+    ).toBe("suppliers-id");
   });
 
   it("deletes a contact that's already gone without complaint", async () => {
@@ -376,14 +379,151 @@ describe("GraphContactsProvider", () => {
     await expect(provider.remove([anna])).resolves.toBeDefined();
   });
 
+  it("keeps what it deleted when others can't be, and undo brings that back", async () => {
+    const { graph, provider } = setup();
+    graph.addContact({ displayName: "Anna", givenName: "Anna" });
+    const max = graph.addContact({ displayName: "Max", givenName: "Max" });
+    graph.addContact({ displayName: "Paul", givenName: "Paul" });
+    const { contacts } = await provider.load(undefined);
+    graph.failures.set(`DELETE me/contacts/${max.id}`, 423);
+
+    const removal = await provider.remove(contacts);
+    expect(removal.failed).toMatchObject([
+      { contact: { displayName: "Max" }, error: { status: 423 } },
+    ]);
+    expect(graph.contacts.map((c) => c.displayName)).toEqual(["Max"]);
+    const back = await removal.undo();
+    expect(back.contacts.map((c) => c.displayName)).toEqual(["Anna", "Paul"]);
+    expect(graph.contacts).toHaveLength(3);
+  });
+
+  it("doesn't delete a contact it can't read first", async () => {
+    const { graph, provider } = setup();
+    graph.addContact({ displayName: "Anna", givenName: "Anna" });
+    const max = graph.addContact({ displayName: "Max", givenName: "Max" });
+    const { contacts } = await provider.load(undefined);
+    graph.failures.set(`GET me/contacts/${max.id}`, 423);
+    const removal = await provider.remove(contacts);
+    expect(removal.failed.map((one) => one.contact.displayName)).toEqual([
+      "Max",
+    ]);
+    expect(graph.contacts.map((c) => c.displayName)).toEqual(["Max"]);
+  });
+
+  it("goes on with an undo that failed halfway, without doubling anything", async () => {
+    const { graph, provider } = setup();
+    graph.addContactFolder("suppliers-id", "Suppliers");
+    graph.addContact({ displayName: "Anna", givenName: "Anna" });
+    graph.addContact({ displayName: "Max", givenName: "Max" }, "suppliers-id");
+    const { contacts } = await provider.load(undefined);
+    const removal = await provider.remove(contacts);
+    graph.failures.set("POST me/contactFolders/suppliers-id/contacts", 423);
+    await expect(removal.undo()).rejects.toMatchObject({ status: 423 });
+    expect(graph.contacts.map((c) => c.displayName)).toEqual(["Anna"]);
+    const back = await removal.undo();
+    expect(back.contacts.map((c) => c.displayName)).toEqual(["Anna", "Max"]);
+    expect(graph.contacts.map((c) => c.displayName)).toEqual(["Anna", "Max"]);
+  });
+
+  it("merges contacts with what action0 doesn't show and the photo", async () => {
+    const { graph, provider } = setup();
+    const kept = graph.addContact({
+      displayName: "Anna",
+      givenName: "Anna",
+      spouseName: "Peter",
+      children: ["Lea"],
+    } as never);
+    const other = graph.addContact({
+      displayName: "Anna B.",
+      givenName: "Anna",
+      mobilePhone: "1",
+      spouseName: "Paul",
+      manager: "Eva",
+      children: ["Lea", "Tim"],
+    } as never);
+    other.photo = new Blob(["png"], { type: "image/png" });
+    const snapshot = await provider.load(undefined);
+    const keep = byName(snapshot, "Anna");
+    const write = await provider.mergeInto(
+      keep,
+      [byName(snapshot, "Anna B.")],
+      { ...fieldsOf(keep), phones: [{ value: "1", kind: "mobile" }] },
+    );
+    expect(write.photoError).toBeUndefined();
+    expect(kept).toMatchObject({
+      mobilePhone: "1",
+      spouseName: "Peter",
+      manager: "Eva",
+      children: ["Lea", "Tim"],
+    });
+    expect(await kept.photo?.text()).toBe("png");
+    // Only the kept one is written.
+    expect(graph.contacts).toHaveLength(2);
+
+    await write.undo();
+    expect(kept).toMatchObject({
+      spouseName: "Peter",
+      manager: null,
+      children: ["Lea"],
+    });
+    expect(kept.mobilePhone ?? null).toBeNull();
+  });
+
+  it("merges on personal accounts too, saying that the photo stays behind", async () => {
+    const { graph, provider } = setup({ personal: true });
+    graph.addContact({ displayName: "Anna", givenName: "Anna" });
+    const other = graph.addContact({ displayName: "Max", givenName: "Max" });
+    other.photo = new Blob(["png"], { type: "image/png" });
+    const snapshot = await provider.load(undefined);
+    const keep = byName(snapshot, "Anna");
+    const write = await provider.mergeInto(keep, [byName(snapshot, "Max")], {
+      ...fieldsOf(keep),
+      notes: "merged",
+    });
+    expect(write.contact.notes).toBe("merged");
+    expect(write.photoError).toBeInstanceOf(MailError);
+  });
+
+  it("keeps a new contact whose photo can't be stored", async () => {
+    const { graph, provider } = setup();
+    graph.failures.set("PUT me/contacts/contact-1/photo/$value", 413);
+    const write = await provider.create(DEFAULT, {
+      fields: fields(),
+      photo: new Blob(["jpeg"], { type: "image/jpeg" }),
+    });
+    expect(graph.contacts.map((c) => c.id)).toEqual(["contact-1"]);
+    expect(write.contact.displayName).toBe("Anna Berger");
+    expect(write.photoError).toMatchObject({ status: 413 });
+  });
+
+  it("finishes the batch under way when an import is stopped", async () => {
+    const { graph, provider } = setup();
+    const stop = new AbortController();
+    const results = await provider.createMany(
+      DEFAULT,
+      Array.from({ length: 45 }, () => ({ fields: fields() })),
+      {
+        signal: stop.signal,
+        onProgress: () => {
+          stop.abort();
+        },
+      },
+    );
+    expect(results).toHaveLength(20);
+    expect(graph.contacts).toHaveLength(20);
+  });
+
   it("creates groups as categories, and finds existing ones", async () => {
     const { graph, provider } = setup();
     const team = await provider.createGroup(" Team ");
     expect(team).toMatchObject({ id: "Team", name: "Team" });
     expect(team.color).toMatch(/^#/);
     expect(graph.categories.map((c) => c.displayName)).toEqual(["Team"]);
+    expect(team.existed).toBeUndefined();
     await expect(provider.createGroup("Team")).resolves.toMatchObject({
       name: "Team",
+      // Not this call's: nothing to take back later.
+      existed: true,
     });
   });
 

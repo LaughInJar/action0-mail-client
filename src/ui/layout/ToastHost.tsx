@@ -22,6 +22,10 @@ export function ToastHost({ onUndo }: { onUndo: () => void }) {
     };
   }, [toast, dismissToast]);
 
+  const undoable = toast?.undo ?? toast?.restoreDraft ?? toast?.revert;
+  // Two buttons leave no room for the text beside them on phones.
+  const stacked = toast?.action && undoable;
+
   // The live region stays mounted so screen readers announce new toasts.
   return (
     <div
@@ -31,13 +35,15 @@ export function ToastHost({ onUndo }: { onUndo: () => void }) {
     >
       {toast && (
         <div
-          className={`pointer-events-auto flex max-w-full items-center gap-3 rounded-lg py-2 pr-2 pl-4 text-sm shadow-lg ${
+          className={`pointer-events-auto flex max-w-full items-center gap-3 rounded-lg py-2 pr-2 pl-4 text-sm shadow-lg ${stacked ? "max-sm:flex-wrap max-sm:justify-end max-sm:gap-y-0" : ""} ${
             toast.tone === "error"
               ? "bg-red-700 text-white"
               : "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
           }`}
         >
-          <span className="min-w-0">{toast.message}</span>
+          <span className={`min-w-0 ${stacked ? "max-sm:basis-full" : ""}`}>
+            {toast.message}
+          </span>
           {toast.link && (
             <a
               href={toast.link.href}
@@ -60,7 +66,7 @@ export function ToastHost({ onUndo }: { onUndo: () => void }) {
               {toast.action.label}
             </button>
           )}
-          {(toast.undo ?? toast.restoreDraft ?? toast.revert) && (
+          {undoable && (
             <button
               type="button"
               onClick={onUndo}

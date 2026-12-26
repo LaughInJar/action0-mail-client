@@ -260,6 +260,12 @@ function loadRoutes(
   };
 }
 
+const max = () => {
+  const contact = contactOf(MAX);
+  if (!contact) throw new Error("Max didn't map");
+  return contact;
+};
+
 const anna = () => {
   const contact = contactOf(ANNA);
   if (!contact) throw new Error("Anna didn't map");
@@ -573,6 +579,39 @@ describe("GoogleContactsProvider.update", () => {
     ]);
   });
 
+  it("changes the company and nickname that are shown, not the first ones", async () => {
+    const primary = { metadata: { primary: true } };
+    const person: PeoplePerson = {
+      ...MAX,
+      organizations: [
+        { name: "Old Ltd", title: "Intern" },
+        { name: "Bauer GmbH", title: "Boss", ...primary },
+      ],
+      nicknames: [{ value: "Maxi" }, { value: "Mäx", ...primary }],
+    };
+    const seen = serve({
+      "GET people/c2": () => person,
+      "PATCH people/c2:updateContact": ({ body }) => ({
+        ...person,
+        ...(body as PeoplePerson),
+      }),
+    });
+    const contact = contactOf(person);
+    if (!contact) throw new Error("unmapped");
+    expect(contact.organization.company).toBe("Bauer GmbH");
+    await provider().update(contact, {
+      ...fieldsOf(contact),
+      nickname: "Mac",
+      organization: { ...contact.organization, company: "Bauer AG" },
+    });
+    const body = seen.at(-1)?.body as PeoplePerson;
+    expect(body.organizations?.map((job) => job.name)).toEqual([
+      "Old Ltd",
+      "Bauer AG",
+    ]);
+    expect(body.nicknames?.map((name) => name.value)).toEqual(["Maxi", "Mac"]);
+  });
+
   it("refuses to overwrite a contact changed elsewhere", async () => {
     let patched = 0;
     serve({
@@ -696,6 +735,50 @@ describe("GoogleContactsProvider.create", () => {
     });
   });
 
+  it("keeps a new contact whose photo Google refuses", async () => {
+    serve({
+      "POST people:createContact": () => ({
+        ...MAX,
+        resourceName: "people/new",
+      }),
+      "POST people:batchCreateContacts": () => ({
+        createdPeople: [{ person: { ...MAX, resourceName: "people/new" } }],
+      }),
+      "PATCH people/new:updateContactPhoto": () =>
+        HttpResponse.json({ error: { message: "Bad." } }, { status: 400 }),
+    });
+    const write = await provider().create(asAddressBook(), {
+      fields: fieldsOf(max()),
+      photo: new Blob([new Uint8Array([1])], { type: "image/jpeg" }),
+    });
+    expect(write.contact.id).toBe("people/new");
+    expect(write.photoError).toMatchObject({ status: 400 });
+  });
+
+  it("finishes the batch under way when an import is stopped", async () => {
+    let made = 0;
+    const seen = serve({
+      "POST people:batchCreateContacts": ({ body }) => ({
+        createdPeople: (body as { contacts: unknown[] }).contacts.map(() => ({
+          person: { ...MAX, resourceName: `people/n${String(made++)}` },
+        })),
+      }),
+    });
+    const stop = new AbortController();
+    const results = await provider().createMany(
+      asAddressBook(),
+      Array.from({ length: 450 }, () => ({ fields: fieldsOf(max()) })),
+      {
+        signal: stop.signal,
+        onProgress: () => {
+          stop.abort();
+        },
+      },
+    );
+    expect(results).toHaveLength(200);
+    expect(seen).toHaveLength(1);
+  });
+
   it("imports in batches of 200, reporting progress and failures one by one", async () => {
     const batches: number[] = [];
     let next = 0;
@@ -739,6 +822,112 @@ describe("GoogleContactsProvider.create", () => {
   });
 });
 
+describe("GoogleContactsProvider.mergeInto", () => {
+  const donor: PeoplePerson = {
+    ...MAX,
+    phoneNumbers: [{ value: "+43 1 77", type: "Assistant" }],
+    relations: [{ person: "Eva", type: "sister" }],
+    events: [
+      { date: { month: 6, day: 1 }, type: "anniversary" },
+      { date: { month: 9, day: 9 }, type: "graduation" },
+    ],
+    photos: [{ url: PHOTO }],
+  };
+
+  it("adds what action0 doesn't show and the photo, and undo takes both back", async () => {
+    const kept: PeoplePerson = { ...ANNA, photos: [] };
+    let current = kept;
+    const seen = serve({
+      "GET people:batchGet": () => ({ responses: [{ person: donor }] }),
+      "GET people/c1": () => current,
+      "PATCH people/c1:updateContact": ({ body }) => {
+        current = { ...current, ...(body as PeoplePerson), etag: "e9" };
+        return current;
+      },
+      "PATCH people/c1:updateContactPhoto": () => {
+        current = { ...current, photos: [{ url: PHOTO }] };
+        return { person: current };
+      },
+      "DELETE people/c1:deleteContactPhoto": () => {
+        current = { ...current, photos: [] };
+        return undefined;
+      },
+    });
+    const keep = contactOf(kept);
+    const other = contactOf(donor);
+    if (!keep || !other) throw new Error("unmapped");
+    const write = await provider().mergeInto(keep, [other], {
+      ...fieldsOf(keep),
+      phones: [...keep.phones, ...other.phones],
+    });
+    const body = seen.find(
+      (request) => request.path === "people/c1:updateContact",
+    )?.body as PeoplePerson;
+    // With the label Google had for it.
+    expect(body.phoneNumbers?.at(-1)).toMatchObject({
+      value: "+43 1 77",
+      type: "Assistant",
+    });
+    expect(body.relations).toEqual([{ person: "Eva", type: "sister" }]);
+    // The anniversary both have stays one.
+    expect(body.events).toMatchObject([
+      { type: "anniversary" },
+      { type: "graduation" },
+    ]);
+    expect(write.contact.photo).toBeDefined();
+    expect(write.photoError).toBeUndefined();
+
+    await write.undo();
+    expect(current.photos).toEqual([]);
+    expect(current.relations).toEqual([]);
+    expect(current.events).toMatchObject([{ type: "anniversary" }]);
+    expect(current.phoneNumbers?.map((phone) => phone.value)).toEqual([
+      "+43 664 1234567",
+      "+43 1 999",
+    ]);
+  });
+
+  it("keeps the merged fields when only the photo fails", async () => {
+    const kept: PeoplePerson = { ...ANNA, photos: [] };
+    serve({
+      "GET people:batchGet": () => ({ responses: [{ person: donor }] }),
+      "GET people/c1": () => kept,
+      "PATCH people/c1:updateContact": ({ body }) => ({
+        ...kept,
+        ...(body as PeoplePerson),
+      }),
+      "PATCH people/c1:updateContactPhoto": () =>
+        HttpResponse.json({ error: { message: "No." } }, { status: 400 }),
+    });
+    const keep = contactOf(kept);
+    const other = contactOf(donor);
+    if (!keep || !other) throw new Error("unmapped");
+    const write = await provider().mergeInto(keep, [other], {
+      ...fieldsOf(keep),
+      notes: "both",
+    });
+    expect(write.contact.notes).toBe("both");
+    expect(write.photoError).toMatchObject({ status: 400 });
+  });
+
+  it("changes nothing when one of the others can't be read", async () => {
+    const seen = serve({
+      "GET people:batchGet": () => ({
+        responses: [
+          {
+            requestedResourceName: "people/c2",
+            status: { code: 13, message: "Internal." },
+          },
+        ],
+      }),
+    });
+    await expect(
+      provider().mergeInto(anna(), [max()], fieldsOf(anna())),
+    ).rejects.toMatchObject({ code: "provider" });
+    expect(seen.every((request) => request.method === "GET")).toBe(true);
+  });
+});
+
 describe("GoogleContactsProvider.remove", () => {
   it("deletes contacts and brings them back with everything they had", async () => {
     let next = 0;
@@ -765,9 +954,7 @@ describe("GoogleContactsProvider.remove", () => {
         person: { resourceName: "people/r0" },
       }),
     });
-    const max = contactOf(MAX);
-    if (!max) throw new Error("Max didn't map");
-    const removal = await provider().remove([anna(), max]);
+    const removal = await provider().remove([anna(), max()]);
 
     expect(
       seen.find((request) => request.path === "people:batchDeleteContacts")
@@ -777,7 +964,7 @@ describe("GoogleContactsProvider.remove", () => {
     });
 
     const restored = await removal.undo();
-    expect(restored.map((contact) => contact.id)).toEqual([
+    expect(restored.contacts.map((contact) => contact.id)).toEqual([
       "people/r0",
       "people/r1",
     ]);
@@ -823,14 +1010,119 @@ describe("GoogleContactsProvider.remove", () => {
     ).toMatchObject({ photoBytes: "AQID" });
   });
 
+  it("doesn't delete what it can't read first, and keeps the rest deleted", async () => {
+    const seen = serve({
+      "GET people:batchGet": () => ({
+        responses: [
+          { person: ANNA, requestedResourceName: "people/c1" },
+          {
+            requestedResourceName: "people/c2",
+            status: { code: 13, message: "Internal." },
+          },
+        ],
+      }),
+      "DELETE people/c1:deleteContact": () => undefined,
+    });
+    const removal = await provider().remove([anna(), max()]);
+    expect(removal.failed).toMatchObject([
+      { contact: { id: "people/c2" }, error: { code: "provider" } },
+    ]);
+    expect(seen.filter((request) => request.method !== "GET")).toMatchObject([
+      { method: "DELETE", path: "people/c1:deleteContact" },
+    ]);
+  });
+
+  it("says when a photo couldn't be brought back, and goes on where an undo stopped", async () => {
+    let tries = 0;
+    const seen = serve({
+      "GET people:batchGet": () => ({
+        responses: [{ person: ANNA }, { person: MAX }],
+      }),
+      "POST people:batchDeleteContacts": () => undefined,
+      "POST people:batchCreateContacts": ({ body }) => ({
+        createdPeople: (
+          body as { contacts: { contactPerson: PeoplePerson }[] }
+        ).contacts.map(({ contactPerson }) =>
+          contactPerson.names?.[0]?.givenName === "Max" && tries++ === 0
+            ? { status: { code: 13, message: "Internal." } }
+            : {
+                person: {
+                  ...contactPerson,
+                  resourceName: `people/new-${contactPerson.names?.[0]?.givenName ?? ""}`,
+                },
+              },
+        ),
+      }),
+      "PATCH people/new-Anna:updateContactPhoto": () =>
+        HttpResponse.json({ error: { message: "Too big." } }, { status: 400 }),
+    });
+    const removal = await provider().remove([anna(), max()]);
+    await expect(removal.undo()).rejects.toMatchObject({ code: "provider" });
+    const back = await removal.undo();
+    expect(back.contacts.map((contact) => contact.id)).toEqual([
+      "people/new-Anna",
+      "people/new-Max",
+    ]);
+    expect(back.photosLost).toBe(1);
+    // The second try only made the one that was missing.
+    expect(
+      seen
+        .filter((request) => request.path === "people:batchCreateContacts")
+        .map(
+          (request) =>
+            (request.body as { contacts: unknown[] }).contacts.length,
+        ),
+    ).toEqual([2, 1]);
+  });
+
+  it("asks for everything Google keeps, so undo has it", async () => {
+    const seen = serve({
+      "GET people:batchGet": () => ({
+        responses: [
+          {
+            person: {
+              ...MAX,
+              relations: [{ person: "Eva", type: "sister" }],
+              userDefined: [{ key: "Customer", value: "17" }],
+            },
+          },
+        ],
+      }),
+      "DELETE people/c2:deleteContact": () => undefined,
+      "POST people:batchCreateContacts": () => ({
+        createdPeople: [{ person: { ...MAX, resourceName: "people/r" } }],
+      }),
+    });
+    const removal = await provider().remove([max()]);
+    const fields = seen[0]?.params.get("personFields")?.split(",") ?? [];
+    for (const field of [
+      "events",
+      "imClients",
+      "relations",
+      "sipAddresses",
+      "userDefined",
+      "genders",
+    ])
+      expect(fields).toContain(field);
+    await removal.undo();
+    expect(seen.at(-1)?.body).toMatchObject({
+      contacts: [
+        {
+          contactPerson: {
+            relations: [{ person: "Eva", type: "sister" }],
+            userDefined: [{ key: "Customer", value: "17" }],
+          },
+        },
+      ],
+    });
+  });
+
   it("deletes one contact on its own", async () => {
     const seen = serve({
       "GET people:batchGet": () => ({ responses: [{ person: MAX }] }),
       "DELETE people/c2:deleteContact": () => undefined,
     });
-    const max = contactOf(MAX);
-    if (!max) throw new Error("Max didn't map");
-    await provider().remove([max]);
+    await provider().remove([max()]);
     expect(seen.at(-1)).toMatchObject({
       method: "DELETE",
       path: "people/c2:deleteContact",
@@ -905,9 +1197,7 @@ describe("GoogleContactsProvider groups, Other contacts and access", () => {
     serve({});
     const blob = await provider().photo(anna());
     expect(blob?.size).toBe(3);
-    const max = contactOf(MAX);
-    if (!max) throw new Error("Max didn't map");
-    expect(await provider().photo(max)).toBeUndefined();
+    expect(await provider().photo(max())).toBeUndefined();
   });
 });
 
@@ -1034,16 +1324,37 @@ describe("GoogleContactsProvider label and photo changes", () => {
     expect(photos[2]).toBe("AQID");
   });
 
+  it("asks for the photo in its original size, and keeps the new one when the old can't be put back", async () => {
+    const seen = serve({
+      "PATCH people/c1:updateContactPhoto": () => ({
+        person: { ...ANNA, photos: [{ url: `${PHOTO}&v=1` }] },
+      }),
+      "DELETE people/c1:deleteContactPhoto": () => undefined,
+    });
+    const asked: string[] = [];
+    server.use(
+      http.get("https://lh3.googleusercontent.com/*", ({ request }) => {
+        asked.push(request.url);
+        return new HttpResponse(null, { status: 404 });
+      }),
+    );
+    const write = await provider().setPhoto(
+      anna(),
+      new Blob([new Uint8Array([9])], { type: "image/jpeg" }),
+    );
+    expect(asked[0]).toMatch(/=s0$/);
+    await expect(write.undo()).rejects.toMatchObject({ reason: "photoLost" });
+    expect(seen.some((request) => request.method === "DELETE")).toBe(false);
+  });
+
   it("removes nothing when undoing a photo set on a contact without one", async () => {
     const seen = serve({
       "PATCH people/c2:updateContactPhoto": () => ({ person: MAX }),
       "DELETE people/c2:deleteContactPhoto": () => undefined,
       "GET people/c2": () => MAX,
     });
-    const max = contactOf(MAX);
-    if (!max) throw new Error("Max didn't map");
     const write = await provider().setPhoto(
-      max,
+      max(),
       new Blob([new Uint8Array([1])], { type: "image/jpeg" }),
     );
     await write.undo();

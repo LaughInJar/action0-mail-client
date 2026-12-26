@@ -385,3 +385,11 @@ _Approved decisions go here, newest last, one line each with a short rationale._
   - Reminders are looked for 30 days ahead. Google's email reminders are kept and count towards its limit of five.
   - Calendars and address books on CalDAV servers keep what they know when the server is busy or its answer can't be read. Invitations to one date of someone else's series show and can be answered; mails about one date describe only that date, and updates say "Updated".
   - Opening another event replaces the open one in the history, so × always goes back to the calendar.
+- **Contacts fixes decisions:**
+  - Saving a contact writes only what was changed in the editor. Changes made elsewhere meanwhile are kept as well; action0 asks only when both changed the same detail (save mine, keep the others; "Keep editing" is the default). The editor stays open when the contact is deleted elsewhere, and saving creates it again.
+  - Nothing half done is thrown away: contacts that were deleted stay deleted when others can't be, a merged contact stays when a duplicate can't be deleted, an import that's stopped or partly fails keeps what it did. One message names both parts, with Undo; an undo that fails halfway can be tried again and goes on with the rest.
+  - A contact is saved even if its photo isn't: a lasting toast offers "Send photo again". Undo never deletes a photo because the old one couldn't be read.
+  - Merging also takes over what action0 doesn't show (what a contact can have only once stays the kept contact's) and a photo if the kept contact has none (not on personal Outlook accounts, which can't change photos; on work accounts it stays after undo).
+  - What an account has no room for is named before saving and before merging; merging a selection or everything asks first.
+  - Imports read old files in their character set (named in the file, else Windows-1252 when it isn't UTF-8) and create only groups that are needed; groups made for a change go away when it fails or is undone.
+  - "Add to contacts" says when the contacts can't be loaded instead of offering a second contact.

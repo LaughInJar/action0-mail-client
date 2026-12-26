@@ -263,6 +263,42 @@ const KNOWN = new Set([
   "SORT-STRING",
 ]);
 
+/**
+ * Properties action0 doesn't show that a card can only have once (or that
+ * apps read as if it could): merging keeps the kept card's.
+ */
+const ONCE = new Set([
+  "ANNIVERSARY",
+  "BIRTHPLACE",
+  "CLASS",
+  "DEATHDATE",
+  "DEATHPLACE",
+  "GENDER",
+  "GEO",
+  "GRAMGENDER",
+  "MAILER",
+  "TZ",
+  "X-ANNIVERSARY",
+  "X-ASSISTANT",
+  "X-EVOLUTION-ANNIVERSARY",
+  "X-EVOLUTION-ASSISTANT",
+  "X-EVOLUTION-FILE-AS",
+  "X-EVOLUTION-MANAGER",
+  "X-EVOLUTION-SPOUSE",
+  "X-GENDER",
+  "X-KADDRESSBOOK-X-ANNIVERSARY",
+  "X-KADDRESSBOOK-X-ASSISTANTSNAME",
+  "X-KADDRESSBOOK-X-MANAGERSNAME",
+  "X-KADDRESSBOOK-X-SPOUSESNAME",
+  "X-MAIDENNAME",
+  "X-MANAGER",
+  "X-PHONETIC-FIRST-NAME",
+  "X-PHONETIC-LAST-NAME",
+  "X-PHONETIC-MIDDLE-NAME",
+  "X-PHONETIC-ORG",
+  "X-SPOUSE",
+]);
+
 /** Apple's standard labels (`_$!<Mobile>!$_`) as kinds. */
 const APPLE_KINDS: Record<string, PhoneKind> = {
   mobile: "mobile",
@@ -692,6 +728,11 @@ class Writer {
     this.#nextGroup = highest + 1;
   }
 
+  /** A group no line of the card has yet ("item3"). */
+  newGroup(): string {
+    return `item${String(this.#nextGroup++)}`;
+  }
+
   #types(types: readonly string[]): (readonly [string, string])[] {
     if (types.length === 0) return [];
     const cased = types.map((type) =>
@@ -710,7 +751,7 @@ class Writer {
   ): string {
     if (!label || !labelled)
       return lineOf({ name, params: this.#types(types), value });
-    const group = `item${String(this.#nextGroup++)}`;
+    const group = this.newGroup();
     return (
       lineOf({ name, group, params: this.#types(types), value }) +
       lineOf({ name: "X-ABLabel", group, value: escape(label) })
@@ -843,8 +884,9 @@ const ORG_LINE = (fields: ContactFields, rest: readonly string[] = []) =>
       ...rest,
     ]
       .map(escape)
-      .join(";")
-      .replace(/;+$/, ""),
+      // Without the empty units at the end (a company may end in "\;").
+      .filter((_unit, index, units) => units.slice(index).some(Boolean))
+      .join(";"),
   });
 
 /** The text lines of a list of words (CATEGORIES). */
@@ -910,7 +952,10 @@ const sameJson = (a: unknown, b: unknown) => canonical(a) === canonical(b);
  * changed are rewritten; values that stayed keep their lines (labels,
  * parameters, groups), and everything action0 doesn't read stays as it is.
  * VERSION stays first. With `photo`, the embedded photo is set (or removed:
- * `null`). Returns the text unchanged when nothing changed.
+ * `null`). With `donors` (merging), their lines are used for values they
+ * have, and what they have besides those is added: properties action0
+ * doesn't show, and a photo if the card has none. Returns the text
+ * unchanged when nothing changed.
  */
 export function editCard(
   ICAL: Ical,
@@ -920,9 +965,11 @@ export function editCard(
     readonly now?: number;
     readonly uid?: string;
     readonly photo?: CardPhoto | null;
+    readonly donors?: readonly string[];
   } = {},
 ): string {
   const parsed = parse(ICAL, card);
+  const donors = (options.donors ?? []).map((donor) => parse(ICAL, donor));
   const before = parsed.read.fields;
   const { lines, byName } = parsed;
   const groups = new Set(
@@ -949,12 +996,40 @@ export function editCard(
   const indexesOf = (...names: string[]) =>
     names.flatMap((name) => byName.get(name) ?? []);
 
+  /** Lines of another card with a group of their own here, if they have one. */
+  const adopted = (from: readonly Line[]): string => {
+    const names = new Map<string, string>();
+    return from
+      .map((line) => {
+        if (!line.group) return withLineEnd(line.raw);
+        const name = names.get(line.group) ?? writer.newGroup();
+        names.set(line.group, name);
+        return foldLine(`${name}${line.text.slice(line.group.length)}`);
+      })
+      .join("");
+  };
+
   /** A list family: unchanged values keep their lines, in the new order. */
   const list = <T>(
-    entries: readonly Entry<T>[],
+    of: (card: Parsed) => readonly Entry<T>[],
     next: readonly T[],
     write: (value: T) => string,
   ) => {
+    const entries = of(parsed);
+    /** The value as another card has it (its label, its PO box). */
+    const donated = (value: T) => {
+      for (const donor of donors) {
+        if (donor.version !== parsed.version) continue;
+        const entry = of(donor).find((item) => sameJson(item.value, value));
+        const own = entry?.lines.flatMap((index) => donor.lines[index] ?? []);
+        if (!own) continue;
+        const group = own.find((line) => line.group)?.group;
+        return adopted(
+          group ? donor.lines.filter((line) => line.group === group) : own,
+        );
+      }
+      return undefined;
+    };
     if (
       sameJson(
         entries.map((entry) => entry.value),
@@ -965,7 +1040,7 @@ export function editCard(
     const unused = [...entries];
     const raws = next.map((value) => {
       const at = unused.findIndex((entry) => sameJson(entry.value, value));
-      if (at < 0) return write(value);
+      if (at < 0) return donated(value) ?? write(value);
       const [entry] = unused.splice(at, 1);
       return (entry?.lines ?? [])
         .map((index) => lines[index]?.raw ?? "")
@@ -996,10 +1071,26 @@ export function editCard(
         ? lineOf({ name: "NICKNAME", value: escape(after.nickname.trim()) })
         : "",
     );
-  list(parsed.emails, after.emails, (email) => writer.email(email));
-  list(parsed.phones, after.phones, (phone) => writer.phone(phone));
-  list(parsed.addresses, after.addresses, (address) => writer.address(address));
-  list(parsed.websites, after.websites, (site) => writer.website(site));
+  list(
+    (of) => of.emails,
+    after.emails,
+    (email) => writer.email(email),
+  );
+  list(
+    (of) => of.phones,
+    after.phones,
+    (phone) => writer.phone(phone),
+  );
+  list(
+    (of) => of.addresses,
+    after.addresses,
+    (address) => writer.address(address),
+  );
+  list(
+    (of) => of.websites,
+    after.websites,
+    (site) => writer.website(site),
+  );
   if (
     before.organization.company !== after.organization.company ||
     before.organization.department !== after.organization.department
@@ -1047,6 +1138,14 @@ export function editCard(
         options.photo ? writer.photo(options.photo) : "",
       );
   }
+  for (const extra of hiddenLines(parsed, donors)) {
+    changed = true;
+    added.push(adopted(extra));
+  }
+  if (donors.length > 0 && indexesOf("PHOTO").length === 0) {
+    const photo = donors.find((donor) => donor.read.photo)?.read.photo;
+    if (photo) rewrite([], writer.photo(photo));
+  }
   if (options.uid && !parsed.read.uid) {
     changed = true;
     added.push(lineOf({ name: "UID", value: escape(options.uid) }));
@@ -1090,6 +1189,39 @@ export function editCard(
   return end < 0 ? withLineEnd(out.join("")) + added.join("") : out.join("");
 }
 
+/**
+ * What the donors have that action0 doesn't show and `card` lacks: the
+ * lines to add, each with the ones of its group (Apple's labels).
+ */
+function hiddenLines(card: Parsed, donors: readonly Parsed[]): Line[][] {
+  const names = new Set(card.lines.map((line) => line.name));
+  const saying = (line: Line) =>
+    `${line.name}:${line.text.slice(line.text.indexOf(":") + 1)}`;
+  const said = new Set(card.lines.map(saying));
+  const result: Line[][] = [];
+  for (const donor of donors) {
+    for (const line of donor.lines) {
+      if (KNOWN.has(line.name) || said.has(saying(line))) continue;
+      if (ONCE.has(line.name) && names.has(line.name)) continue;
+      const group = line.group
+        ? donor.lines.filter((other) => other.group === line.group)
+        : [line];
+      // It only says something about a value that's shown (its country's
+      // address format), which brings it along.
+      if (
+        group.some(
+          (other) => KNOWN.has(other.name) && other.name !== "X-ABLABEL",
+        )
+      )
+        continue;
+      names.add(line.name);
+      for (const other of group) said.add(saying(other));
+      result.push(group);
+    }
+  }
+  return result;
+}
+
 /** A raw line with a line end (the last line of a text may have none). */
 function withLineEnd(raw: string): string {
   return raw === "" || /(\r\n|\n|\r)$/.test(raw) ? raw : `${raw}\r\n`;
@@ -1107,6 +1239,52 @@ export function storableCard(
 }
 
 // ---------------------------------------------------------------- files
+
+/**
+ * The text of a .vcf file. Newer ones are UTF-8; old exports are often in
+ * the computer's own character set, which a vCard 2.1 line may name
+ * (`CHARSET=`). Without a name, bytes that aren't UTF-8 are taken as
+ * Windows-1252, the most common one.
+ */
+export function decodeVcf(bytes: Uint8Array): string {
+  const decode = (part: Uint8Array, charset: string) =>
+    new TextDecoder(charset, { fatal: true }).decode(part);
+  const attempt = (part: Uint8Array, charset: string) => {
+    try {
+      return decode(part, charset);
+    } catch {
+      return undefined;
+    }
+  };
+  const [first, second] = bytes;
+  if (first === 0xff && second === 0xfe)
+    return new TextDecoder("utf-16le").decode(bytes);
+  if (first === 0xfe && second === 0xff)
+    return new TextDecoder("utf-16be").decode(bytes);
+  const whole = attempt(bytes, "utf-8");
+  if (whole !== undefined) return whole;
+  // Line by line: a file can mix character sets.
+  const parts: string[] = [];
+  let charset: string | undefined;
+  let start = 0;
+  while (start < bytes.length) {
+    const newline = bytes.indexOf(0x0a, start);
+    const end = newline < 0 ? bytes.length : newline + 1;
+    const line = bytes.subarray(start, end);
+    // A folded line goes on in the character set of its first one.
+    if (line[0] !== 0x20 && line[0] !== 0x09) {
+      const ascii = new TextDecoder("windows-1252").decode(line);
+      charset = /^[^:]*;CHARSET="?([^;:"]+)/i.exec(ascii)?.[1]?.trim();
+    }
+    parts.push(
+      (charset ? attempt(line, charset) : undefined) ??
+        attempt(line, "utf-8") ??
+        new TextDecoder("windows-1252").decode(line),
+    );
+    start = end;
+  }
+  return parts.join("");
+}
 
 async function base64Of(blob: Blob): Promise<string> {
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -1140,9 +1318,11 @@ export function createContactCards(
 ): ContactCards {
   const now = options.now ?? Date.now;
   return {
-    parse: async (vcf) => {
+    parse: async (file) => {
       const ICAL = await loadIcal();
-      return splitCards(vcf).flatMap((raw): ParsedCard[] => {
+      return splitCards(
+        typeof file === "string" ? file : decodeVcf(file),
+      ).flatMap((raw): ParsedCard[] => {
         const card = cardVersion(raw) === "2.1" ? fromVcard21(raw) : raw;
         let read: ReadCard;
         try {

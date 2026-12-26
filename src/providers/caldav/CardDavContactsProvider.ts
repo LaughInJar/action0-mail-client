@@ -10,6 +10,7 @@ import {
   type ContactGroup,
   type ContactGroupId,
   type ContactRemoval,
+  type KeptContact,
   type ContactsAccess,
   type ContactSnapshot,
   type ContactsProvider,
@@ -19,7 +20,7 @@ import {
   type NewContact,
   type ProgressOptions,
 } from "../../core/contacts";
-import { isMailError, MailError } from "../../core/errors";
+import { asMailError, isMailError, MailError } from "../../core/errors";
 import { loadIcal, type Ical } from "../ical/icalendar";
 import {
   cardPhotoOf,
@@ -167,15 +168,14 @@ export class CardDavContactsProvider implements ContactsProvider {
     let next = 0;
     let done = 0;
     const worker = async () => {
-      while (next < contacts.length) {
+      // Stopped: the ones under way are finished, so they're known.
+      while (next < contacts.length && !signal?.aborted) {
         const index = next++;
         const contact = contacts[index];
         if (!contact) continue;
-        signal?.throwIfAborted();
         try {
-          results[index] = await this.#create(ICAL, entry, contact, signal);
+          results[index] = await this.#create(ICAL, entry, contact, undefined);
         } catch (error) {
-          if (signal?.aborted) throw error;
           results[index] = asMailError(error);
         }
         options.onProgress?.(++done);
@@ -310,6 +310,27 @@ export class CardDavContactsProvider implements ContactsProvider {
     };
   }
 
+  async mergeInto(
+    keep: Contact,
+    others: readonly Contact[],
+    fields: ContactFields,
+    signal?: AbortSignal,
+  ): Promise<ContactWrite> {
+    const entry = await this.#writableBook(keep.addressBookId, signal);
+    const object = await this.#current(entry, keep, signal);
+    const donors: string[] = [];
+    for (const other of others) {
+      const book = await this.#writableBook(other.addressBookId, signal);
+      donors.push((await this.#current(book, other, signal)).text);
+    }
+    const ICAL = await loadIcal();
+    const text = editCard(ICAL, object.text, fields, {
+      now: this.#now(),
+      donors,
+    });
+    return this.#rewrite(ICAL, entry, object, text, signal);
+  }
+
   async remove(
     contacts: readonly Contact[],
     signal?: AbortSignal,
@@ -319,41 +340,45 @@ export class CardDavContactsProvider implements ContactsProvider {
       readonly url: string;
       readonly text: string;
     }[] = [];
-    const restore = () =>
-      Promise.all(
-        removed.map(({ entry, url, text }) =>
-          this.#put(entry, url, text, undefined, undefined),
-        ),
-      );
-    try {
-      for (const contact of contacts) {
+    const failed: KeptContact[] = [];
+    /** The server doesn't answer or let us in: the rest would fail as well. */
+    let refused: MailError | undefined;
+    for (const contact of contacts) {
+      if (refused) {
+        failed.push({ contact, error: refused });
+        continue;
+      }
+      try {
         const entry = await this.#writableBook(contact.addressBookId, signal);
         const object = await this.#current(entry, contact, signal);
         await this.#delete(entry, object.url, object.etag, signal);
         removed.push({ entry, url: object.url, text: object.text });
+      } catch (cause) {
+        const error = asMailError(cause);
+        // Gone already: that's what was wanted.
+        if (error.reason === "contactGone") continue;
+        failed.push({ contact, error });
+        if (error.code === "network" || error.code === "auth-required")
+          refused = error;
       }
-    } catch (error) {
-      // Nothing half done: the ones already deleted come back.
-      await restore().catch(() => undefined);
-      throw error;
     }
+    if (failed[0] && failed.length === contacts.length) throw failed[0].error;
     return {
+      failed,
       undo: async (undoSignal) => {
         const ICAL = await loadIcal();
         const back: Contact[] = [];
         for (const { entry, url, text } of removed) {
-          const written = await this.#put(
-            entry,
-            url,
-            text,
-            undefined,
-            undoSignal,
-          );
+          // Back from an earlier try that failed further on.
+          const there = entry.store.get(url);
+          const written = there?.etag
+            ? { etag: there.etag, text: crlf(there.text) }
+            : await this.#put(entry, url, text, undefined, undoSignal);
           back.push(
             this.#contact(ICAL, entry, url, written.etag, written.text),
           );
         }
-        return back;
+        return { contacts: back, photosLost: 0 };
       },
     };
   }
@@ -687,16 +712,6 @@ function contactOf(
       ? { photo: { kind: "url" as const, url: photoUrl(card.photo) } }
       : {}),
   };
-}
-
-function asMailError(error: unknown): MailError {
-  return isMailError(error)
-    ? error
-    : new MailError(
-        "provider",
-        error instanceof Error ? error.message : String(error),
-        { cause: error },
-      );
 }
 
 function httpError(answer: { readonly status: number }): MailError {

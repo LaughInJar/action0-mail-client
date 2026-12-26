@@ -251,6 +251,68 @@ describe("changing a card in place", () => {
     });
   });
 
+  it("keeps a company that ends with a semicolon", async () => {
+    const ICAL = await loadIcal();
+    const card = apple.replace(
+      "ORG:Berger & Partner;Projects;Vienna office",
+      "ORG:Foo\\;",
+    );
+    const fields = fieldsOfCard(ICAL, card);
+    if (!fields) throw new Error("unread");
+    expect(fields.organization.company).toBe("Foo;");
+    const edited = editCard(
+      ICAL,
+      card,
+      {
+        ...fields,
+        organization: { ...fields.organization, company: "Bar;" },
+      },
+      { now: NOW },
+    );
+    expect(edited).toContain("\r\nORG:Bar\\;\r\n");
+    expect(fieldsOfCard(ICAL, edited)?.organization.company).toBe("Bar;");
+  });
+
+  it("takes over what action0 doesn't show from the cards merged into it", async () => {
+    const ICAL = await loadIcal();
+    const fields = fieldsOfCard(ICAL, apple);
+    if (!fields) throw new Error("unread");
+    const donor = [
+      "BEGIN:VCARD",
+      "VERSION:3.0",
+      "FN:Anna B.",
+      "N:B.;Anna;;;",
+      "item2.IMPP;X-SERVICE-TYPE=Matrix:matrix:anna",
+      "item2.X-ABLabel:Chat",
+      "IMPP;X-SERVICE-TYPE=Skype:skype:anna.b",
+      "X-SPOUSE:Paul",
+      "X-MANAGER:Eva",
+      "UID:anna-2",
+      "REV:2020-01-01T00:00:00Z",
+      "PRODID:-//Donor//EN",
+      "END:VCARD",
+      "",
+    ].join("\r\n");
+    const kept = apple.replace("UID:", "X-SPOUSE:Peter\r\nUID:");
+    const merged = editCard(ICAL, kept, fields, {
+      now: NOW,
+      donors: [donor],
+    });
+    // In a group of its own here: item2 is another label already.
+    expect(merged).toMatch(
+      /\r\nitem(\d+)\.IMPP;X-SERVICE-TYPE=Matrix:matrix:anna\r\nitem\1\.X-ABLabel:Chat\r\n/,
+    );
+    expect(merged).not.toContain("item2.IMPP");
+    expect(merged.match(/skype:anna\.b/g)).toHaveLength(1);
+    expect(merged).toContain("X-MANAGER:Eva\r\n");
+    // Only one of these per card: the kept one's.
+    expect(merged).toContain("X-SPOUSE:Peter\r\n");
+    expect(merged).not.toContain("X-SPOUSE:Paul");
+    expect(merged).not.toContain("anna-2");
+    expect(merged).not.toContain("Donor");
+    expect(fieldsOfCard(ICAL, merged)).toEqual(fields);
+  });
+
   it("drops Apple's labels with their values and labels new ones", async () => {
     const ICAL = await loadIcal();
     const fields = fieldsOfCard(ICAL, apple);
@@ -433,6 +495,41 @@ describe("vCard files", () => {
     expect(parsed[2]?.card).toContain("VERSION:3.0");
     expect(parsed[2]?.more).toBe(false);
     expect(await cards.parse("nothing here")).toEqual([]);
+  });
+
+  it("reads files in the character sets old programs wrote", async () => {
+    const cards = createContactCards({ now: () => NOW });
+    /** Text as bytes, one per character (Latin-1). */
+    const latin1 = (text: string) =>
+      Uint8Array.from(text, (char) => char.charCodeAt(0));
+    const card = (...lines: string[]) =>
+      ["BEGIN:VCARD", "VERSION:2.1", ...lines, "END:VCARD", ""].join("\r\n");
+    const nameOf = async (bytes: Uint8Array) => {
+      const [parsed] = await cards.parse(bytes);
+      return parsed?.fields.name;
+    };
+    const jorg = { given: "Jörg", middle: "", family: "Müller" };
+    // Named on the line, and not named at all.
+    expect(
+      await nameOf(latin1(card("N;CHARSET=Windows-1252:Müller;Jörg"))),
+    ).toEqual(jorg);
+    expect(await nameOf(latin1(card("N:Müller;Jörg")))).toEqual(jorg);
+    // Another one that's named: "Жук" in Windows-1251.
+    expect(
+      await nameOf(latin1(card("N;CHARSET=windows-1251:\u00c6\u00f3\u00ea;"))),
+    ).toEqual({ given: "", middle: "", family: "Жук" });
+    // UTF-8, with a wrong name on the line, and UTF-16.
+    expect(
+      await nameOf(
+        new TextEncoder().encode(card("N;CHARSET=ISO-8859-1:Müller;Jörg")),
+      ),
+    ).toEqual(jorg);
+    const wide = card("N:Müller;Jörg");
+    const utf16 = new Uint8Array(2 + wide.length * 2);
+    utf16.set([0xff, 0xfe]);
+    for (let at = 0; at < wide.length; at++)
+      utf16[2 + at * 2] = wide.charCodeAt(at);
+    expect(await nameOf(utf16)).toEqual(jorg);
   });
 
   it("exports cards as stored, and others as 3.0 with photos", async () => {

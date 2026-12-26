@@ -6,7 +6,7 @@
  * `CardDavContactsProvider`.
  */
 import { fold, words } from "../../core/contacts";
-import { MailError } from "../../core/errors";
+import { asMailError, MailError } from "../../core/errors";
 import type { EmailAddress } from "../../core/model";
 import { waitFor } from "../../lib/shared";
 import { loadIcal, type Ical, type IcalComponent } from "../ical/icalendar";
@@ -209,13 +209,23 @@ export class CardDavAddressBooks {
     return waitFor(this.#listed, signal);
   }
 
-  /** Every contact address matching `query`, best first. */
+  /**
+   * Every contact address matching `query`, best first. A book that can't
+   * be loaded doesn't keep the others from answering (it's searched as far
+   * as it's known); rejects only when none can.
+   */
   async search(query: string, signal?: AbortSignal): Promise<ContactMatch[]> {
     const books = await this.books(signal);
     const ICAL = await loadIcal();
     const matches = new Map<string, ContactMatch>();
+    const failures: unknown[] = [];
     for (const book of books) {
-      await book.store.sync(signal);
+      try {
+        await book.store.sync(signal);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        failures.push(error);
+      }
       for (const object of book.store.objects()) {
         let read = this.#read.get(object.url);
         if (!read || read.etag !== object.etag || read.etag === undefined) {
@@ -235,6 +245,8 @@ export class CardDavAddressBooks {
         }
       }
     }
+    if (matches.size === 0 && failures.length === books.length && failures[0])
+      throw asMailError(failures[0]);
     return [...matches.values()].sort(
       (a, b) =>
         b.score - a.score ||

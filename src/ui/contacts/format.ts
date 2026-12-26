@@ -1,5 +1,12 @@
-import type { Birthday, PostalAddress } from "../../core/contacts";
+import type {
+  Birthday,
+  ContactFields,
+  LeftOut,
+  PostalAddress,
+  SingleField,
+} from "../../core/contacts";
 import type { WritableBook } from "../../data/contacts";
+import type { I18n } from "../../i18n/context";
 
 /** A postal address as lines ("Hauptplatz 3", "8010 Graz", …). */
 export function addressLines(address: PostalAddress): string[] {
@@ -36,4 +43,56 @@ export function bookLabel(
   return ofSource.length > 1
     ? `${entry.source.label} · ${entry.book.name}`
     : entry.source.label;
+}
+
+/** Values an account has no room for, as a list ("anna@x, the groups"). */
+export function leftOutText(leftOut: readonly LeftOut[], t: I18n): string {
+  const c = t.contacts;
+  return [
+    ...new Set(
+      leftOut.map(({ field, value }) =>
+        field === "birthday"
+          ? c.withoutYear
+          : field === "groups"
+            ? c.noGroups
+            : value,
+      ),
+    ),
+  ].join(", ");
+}
+
+/** What a single value is called ("Company"). */
+export function fieldName(field: SingleField, t: I18n): string {
+  const c = t.contacts;
+  const names: Record<SingleField, string> = {
+    given: c.firstName,
+    middle: c.middleName,
+    family: c.lastName,
+    nickname: c.nickname,
+    company: c.company,
+    title: c.jobTitle,
+    department: c.department,
+    birthday: c.birthday,
+    notes: c.notes,
+  };
+  return names[field];
+}
+
+/** A single value as text ("empty" without one; long notes cut). */
+export function fieldText(
+  fields: ContactFields,
+  field: SingleField,
+  t: I18n,
+): string {
+  const { name, organization, birthday } = fields;
+  const values: Record<SingleField, string> = {
+    ...name,
+    ...organization,
+    nickname: fields.nickname,
+    notes: fields.notes,
+    birthday: birthday ? formatBirthday(birthday, t.locale) : "",
+  };
+  const value = values[field].trim();
+  if (!value) return t.contacts.nothing;
+  return value.length > 80 ? `${value.slice(0, 80)}…` : value;
 }

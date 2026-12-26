@@ -10,6 +10,7 @@ import {
   displayNameOf,
   EMPTY_FIELDS,
   fieldsOf,
+  fitTo,
   nameOf,
   normalized,
   sameFields,
@@ -39,7 +40,7 @@ import { Sheet } from "../common/Sheet";
 import { useSaveShortcut } from "../common/useSaveShortcut";
 import { Icon } from "../common/Icon";
 import { ContactAvatar } from "./ContactAvatar";
-import { bookLabel } from "./format";
+import { bookLabel, leftOutText } from "./format";
 import { PhotoCropper } from "./PhotoCropper";
 import { useContactActions } from "./useContactActions";
 
@@ -50,6 +51,8 @@ export type EditorTarget =
       readonly source: ContactSource;
       readonly contact: Contact;
       readonly snapshot: ContactSnapshot | undefined;
+      /** It was deleted elsewhere meanwhile: saving creates it again. */
+      readonly gone?: boolean;
     }
   | {
       readonly kind: "new";
@@ -129,6 +132,10 @@ export function ContactEditor({
   const actions = useContactActions();
   const formRef = useRef<HTMLFormElement>(null);
   const [initial] = useState(() => initialForm(target));
+  /** The contact as it was when editing began: only what changed since is saved. */
+  const [base] = useState(() =>
+    target.kind === "edit" ? target.contact : undefined,
+  );
   const [form, setForm] = useState(initial);
   const [groupName, setGroupName] = useState("");
   /** The picture: as it is, a new one (cropped), or none any more. */
@@ -158,6 +165,10 @@ export function ContactEditor({
     target.kind === "edit" ? target.snapshot : target.snapshotOf(source.key);
   const capabilities = source.provider.capabilities;
   const fields = form.fields;
+  /** What the account has no room for (a missing year is asked for on saving). */
+  const leftOut = fitTo(capabilities, normalized(fields)).leftOut.filter(
+    ({ field }) => field !== "birthday",
+  );
 
   const dirty =
     !sameFields(form.fields, initial.fields) ||
@@ -212,7 +223,7 @@ export function ContactEditor({
       if (book === undefined) return;
       const saved = await actions.save({
         source,
-        ...(target.kind === "edit" ? { contact: target.contact } : {}),
+        ...(base ? { contact: base } : {}),
         book,
         fields: normalized(fields),
         newGroups: form.newGroups,
@@ -220,6 +231,8 @@ export function ContactEditor({
           ? {}
           : { photo: photo === "remove" ? null : photo.blob }),
       });
+      // The user goes on editing.
+      if (!saved) return;
       onDirty(false);
       onSaved(source, saved);
     } catch (cause) {
@@ -562,6 +575,19 @@ export function ContactEditor({
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-zinc-200 p-3 dark:border-zinc-800">
+          {target.kind === "edit" && target.gone && (
+            <p role="status" className="w-full text-sm">
+              {c.goneWhileEditing}
+            </p>
+          )}
+          {leftOut.length > 0 && (
+            <p
+              role="status"
+              className="w-full text-sm break-words text-amber-800 dark:text-amber-300"
+            >
+              {c.noRoomFor(leftOutText(leftOut, t))}
+            </p>
+          )}
           {error && (
             <p
               role="alert"
