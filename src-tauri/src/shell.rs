@@ -50,6 +50,17 @@ struct TrayParts {
     quit: MenuItem<Wry>,
 }
 
+impl TrayParts {
+    /// What pointing at the icon shows. Linux: the title, which is the
+    /// tooltip's heading there and the icon's name in the desktop's settings.
+    fn describe(&self, text: &str) {
+        #[cfg(target_os = "linux")]
+        let _ = self.icon.set_title(Some(text));
+        #[cfg(not(target_os = "linux"))]
+        let _ = self.icon.set_tooltip(Some(text));
+    }
+}
+
 impl Shell {
     pub fn new(hidden_start: bool) -> Self {
         Self {
@@ -77,6 +88,11 @@ impl Shell {
     fn set_unsent(&self, unsent: bool) {
         self.unsent.store(unsent, Ordering::Release);
         self.unanswered.store(false, Ordering::Release);
+    }
+
+    /// Whether there's a tray icon to bring the hidden window back with.
+    fn has_tray(&self) -> bool {
+        self.tray.lock().expect("shell lock").is_some()
     }
 }
 
@@ -133,15 +149,13 @@ pub fn on_second_instance(app: &AppHandle, args: Vec<String>) {
     let _ = args;
 }
 
-/// Sets up the tray, the hidden-window tick, and the first window.
-pub fn setup(app: &AppHandle) -> tauri::Result<()> {
-    let shell = app.state::<Shell>();
+/// The tray icon with its menu. The desktop sees its id (Linux).
+fn create_tray(app: &AppHandle) -> tauri::Result<TrayParts> {
     let show_item = MenuItem::with_id(app, "show", "Show action0", true, None::<&str>)?;
     let compose_item = MenuItem::with_id(app, "compose", "New mail", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_item, &compose_item, &quit_item])?;
-    let mut builder = TrayIconBuilder::with_id("main")
-        .tooltip("action0")
+    let mut builder = TrayIconBuilder::with_id("action0")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -163,13 +177,24 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
-    let icon = builder.build(app)?;
-    *shell.tray.lock().expect("shell lock") = Some(TrayParts {
-        icon,
+    let tray = TrayParts {
+        icon: builder.build(app)?,
         show: show_item,
         compose: compose_item,
         quit: quit_item,
-    });
+    };
+    tray.describe("action0");
+    Ok(tray)
+}
+
+/// Sets up the tray, the hidden-window tick, and the first window.
+pub fn setup(app: &AppHandle) -> tauri::Result<()> {
+    let shell = app.state::<Shell>();
+    // Without a tray (Linux without a session bus) action0 still works.
+    match create_tray(app) {
+        Ok(tray) => *shell.tray.lock().expect("shell lock") = Some(tray),
+        Err(error) => eprintln!("No tray icon: {error}"),
+    }
 
     // mailto: links of the first start, and later ones.
     #[cfg(target_os = "windows")]
@@ -205,7 +230,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         });
     }
 
-    if !shell.hidden_start {
+    if !shell.hidden_start || !shell.has_tray() {
         show(app);
     }
 
@@ -228,11 +253,12 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// Closing the window hides it to the tray (unless the user turned that
-/// off: then it quits, after asking if mail would be lost).
+/// off, or there's no tray: then it quits, after asking if mail would be
+/// lost).
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = event {
         let shell = window.state::<Shell>();
-        if shell.close_to_tray.load(Ordering::Relaxed) {
+        if shell.close_to_tray.load(Ordering::Relaxed) && shell.has_tray() {
             api.prevent_close();
             let _ = window.hide();
             let _ = window.emit(EVENT_CLOSED_TO_TRAY, ());
@@ -280,7 +306,7 @@ pub fn shell_configure(shell: State<'_, Shell>, close_to_tray: bool, texts: Tray
 
 /// The unread count on the icons: the dock/launcher badge where there is
 /// one, an overlay on Windows' taskbar (a PNG the UI drew), and the tray
-/// (a label next to it on Linux and macOS, the tooltip elsewhere).
+/// (its tooltip, and a label next to it on macOS).
 #[tauri::command]
 pub fn shell_set_unread(
     window: Window,
@@ -298,8 +324,8 @@ pub fn shell_set_unread(
     #[cfg(not(target_os = "windows"))]
     let _ = overlay;
     if let Some(tray) = shell.tray.lock().expect("shell lock").as_ref() {
-        let _ = tray.icon.set_tooltip(Some(tooltip));
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        tray.describe(&tooltip);
+        #[cfg(target_os = "macos")]
         let _ = tray.icon.set_title((count > 0).then(|| count.to_string()));
     }
 }
