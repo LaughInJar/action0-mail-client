@@ -26,7 +26,7 @@ Once a decision is approved, record it under "Decisions log" below so it persist
 
 Features the user asked for, in order; each goes through the four steps when it's next. Remove an entry once its PR is merged.
 
-1. Colour, busy/free and attachments for calendar events (plan approved, see the decisions log).
+_Empty at the moment._
 
 _Shelved until the user brings it back: iOS app (needs an Apple Developer account)._
 
@@ -430,3 +430,4 @@ _Approved decisions go here, newest last, one line each with a short rationale._
   - Attachments: listed in the details and opened like mail attachments (Google's open in Drive); added in the editor with a paperclip or by dropping files, uploaded on saving, removable, undoable; 25 MB per event at most.
   - Outlook keeps the files in the event; a new event with guests is created without them, gets its files, then its guests, so the invitation has them. Google's are files in the user's Drive: adding asks once for `drive.file` (only files action0 creates) and needs the Drive API in the Google Cloud project; guests get read access when saving, without a mail from Drive, and the editor says so. A guest Google can't give it to without a mail (no Google account) is named in a lasting message with "Open in Drive". CalDAV keeps them inside the event (2 MB at most, or less if the server says so); links are opened.
   - Not included: picking files from Drive or OneDrive, Google's focus time and out-of-office event types. Everything ships in one PR.
+- **Adding a second account decisions:** a new account always gets the provider's account choice. Google on Android asks Play services for it (`SELECT_ACCOUNT`, `play-services-auth` 21.5 or newer), only when no account is named: reconnecting, more access and renewals name theirs, and the prompt would override it. Yahoo/AOL always ask for the login (`prompt=login`). Google and Microsoft in the web and desktop apps, and Microsoft on Android, already did (`select_account`).

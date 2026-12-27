@@ -53,6 +53,7 @@ import java.util.UUID
 @InvokeArg
 class GoogleArgs {
   var scopes: Array<String> = arrayOf()
+  /** Whose access; null: the user picks the account. */
   var account: String? = null
   var interactive: Boolean = false
 }
@@ -328,7 +329,14 @@ class Action0Plugin(private val activity: Activity) : Plugin(activity) {
     }
     val request = AuthorizationRequest.builder()
       .setRequestedScopes(args.scopes.map { Scope(it) })
-      .apply { args.account?.let { setAccount(Account(it, "com.google")) } }
+      .apply {
+        val account = args.account
+        // Without either, Play services quietly takes the account that
+        // granted access before, and a second one could never be added.
+        // (The prompt overrides the account, so never both.)
+        if (account != null) setAccount(Account(account, "com.google"))
+        else setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT)
+      }
       .build()
     Identity.getAuthorizationClient(activity)
       .authorize(request)
