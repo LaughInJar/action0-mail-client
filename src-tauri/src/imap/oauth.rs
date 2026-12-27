@@ -31,7 +31,9 @@ impl OAuthProvider {
         format!("{}/get_token", self.base())
     }
 
-    /// The sign-in page's address.
+    /// The sign-in page's address. It always asks for the login: a browser
+    /// that's still signed in would otherwise answer for that account, not
+    /// for the one being added.
     pub fn authorize_url(
         self,
         client: &Client,
@@ -49,6 +51,7 @@ impl OAuthProvider {
                 ("state", state),
                 ("code_challenge", challenge),
                 ("code_challenge_method", "S256"),
+                ("prompt", "login"),
             ],
         )
         .expect("the authorize URL parses")
@@ -123,6 +126,7 @@ mod tests {
         assert_eq!(query["scope"], "mail-w");
         assert_eq!(query["code_challenge_method"], "S256");
         assert_eq!(query["state"], "st");
+        assert_eq!(query["prompt"], "login");
         assert_eq!(query["client_id"], "dj0yJmk9");
         assert_eq!(
             OAuthProvider::Yahoo.token_endpoint(),

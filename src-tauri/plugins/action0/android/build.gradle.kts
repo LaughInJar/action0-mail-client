@@ -35,7 +35,7 @@ dependencies {
     // The periodic background check.
     implementation("androidx.work:work-runtime-ktx:2.10.5")
     // Google sign-in: AuthorizationClient.
-    implementation("com.google.android.gms:play-services-auth:21.4.0")
+    implementation("com.google.android.gms:play-services-auth:22.0.0")
     implementation("com.fasterxml.jackson.core:jackson-databind:2.15.3")
     implementation(project(":tauri-android"))
     // The widgets' logic (org.json is part of Android, but not of the JVM).
