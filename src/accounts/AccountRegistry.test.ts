@@ -6,7 +6,7 @@ import type { Account } from "../core/model";
 import { createDemoData } from "../providers/fake/demoData";
 import { FakeMailProvider } from "../providers/fake/FakeMailProvider";
 import { MemoryStorage } from "../test/memoryStorage";
-import { ACCOUNTS_KEY, loadAccounts } from "./accountStorage";
+import { ACCOUNTS_KEY, loadAccounts, saveAccounts } from "./accountStorage";
 import { AccountRegistry } from "./AccountRegistry";
 import type { ProviderModule } from "./types";
 
@@ -164,5 +164,71 @@ describe("AccountRegistry", () => {
     here.subscribe(listener);
     here.adoptStored();
     expect(listener).not.toHaveBeenCalled();
+  });
+
+  describe("the order", () => {
+    const account = (name: string, type: Account["type"] = "gmail") => ({
+      id: asAccountId(`${type}:${name}@example.com`),
+      type,
+      email: `${name}@example.com`,
+    });
+    const [anna, max, olga] = [
+      account("anna"),
+      account("max"),
+      account("olga"),
+    ];
+    const work = account("work", "microsoft");
+    const listed = (registry: AccountRegistry) =>
+      registry.list().map((handle) => handle.account);
+    const start = (storage: Storage) => {
+      const registry = new AccountRegistry({
+        modules: [gmailLikeModule()],
+        storage,
+      });
+      registry.restore();
+      return registry;
+    };
+
+    it("can be changed, and stays after a restart", () => {
+      const storage = new MemoryStorage();
+      saveAccounts(storage, [anna, max, olga]);
+      const registry = start(storage);
+      const [handle] = registry.list();
+      const listener = vi.fn();
+      registry.subscribe(listener);
+      registry.setOrder([max.id, olga.id, anna.id]);
+      expect(listed(registry)).toEqual([max, olga, anna]);
+      // The same session and provider as before.
+      expect(registry.list()[2]).toBe(handle);
+      expect(listener).toHaveBeenCalled();
+      expect(listed(start(storage))).toEqual([max, olga, anna]);
+    });
+
+    it("leaves accounts it doesn't know of in their place", () => {
+      const storage = new MemoryStorage();
+      // Microsoft isn't set up, and Olga was added in another tab.
+      saveAccounts(storage, [anna, work, max]);
+      const registry = start(storage);
+      saveAccounts(storage, [anna, work, max, olga]);
+      registry.setOrder([max.id, anna.id]);
+      expect(listed(registry)).toEqual([max, anna]);
+      expect(loadAccounts(storage)).toEqual([max, work, anna, olga]);
+
+      registry.registerModule({ ...gmailLikeModule(), type: "microsoft" });
+      expect(listed(registry)).toEqual([max, work, anna]);
+    });
+
+    it("is taken over from another tab", () => {
+      const storage = new MemoryStorage();
+      saveAccounts(storage, [anna, max]);
+      const [here, there] = [start(storage), start(storage)];
+      const handles = here.list();
+      const listener = vi.fn();
+      here.subscribe(listener);
+      there.setOrder([max.id, anna.id]);
+      here.adoptStored();
+      expect(here.list()).toEqual([handles[1], handles[0]]);
+      expect(listener).toHaveBeenCalledOnce();
+    });
   });
 });

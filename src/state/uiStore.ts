@@ -156,6 +156,11 @@ export type ContextMenuState = { readonly at: MenuPosition } & (
       readonly mailboxId: MailboxId;
     }
   | {
+      /** An account in the folder tree. */
+      readonly kind: "account";
+      readonly accountId: AccountId;
+    }
+  | {
       /** One message in the reader (also inside a conversation). */
       readonly kind: "message";
       readonly accountId: AccountId;

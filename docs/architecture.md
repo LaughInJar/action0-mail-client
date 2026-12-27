@@ -152,7 +152,7 @@ Only settings-like state is persisted to localStorage (`partialize`): column wid
 The web app can be open in several tabs, which share localStorage but not memory. Two things keep them in step:
 
 - **Each tab writes only what it changed.** The UI store's storage (`src/state/sharedStorage.ts`) compares the state with what the tab last had, applies the difference to what's stored now (field by field, `mergeChange`) and writes nothing if there is none. `AccountRegistry` changes the stored list instead of replacing it. A tab that was asleep therefore can't bring back old settings or a removed account.
-- **Changes apply in the other tabs at once.** `watchOtherTabs()` (`src/app/otherTabs.ts`, installed by `AppProviders`) listens to the `storage` event: `uiStore.adoptStored()` takes over settings, templates, reminder marks, account colours and the theme, `registry.adoptStored()` accounts added or removed (removed ones are forgotten with their session), entered client IDs register their module, changed signatures are read again. Column widths, folded folders and the list's order stay each tab's own; the next tab starts with what was stored last.
+- **Changes apply in the other tabs at once.** `watchOtherTabs()` (`src/app/otherTabs.ts`, installed by `AppProviders`) listens to the `storage` event: `uiStore.adoptStored()` takes over settings, templates, reminder marks, account colours and the theme, `registry.adoptStored()` accounts added, removed (forgotten with their session) or put in another order, entered client IDs register their module, changed signatures are read again. Column widths, folded folders and the list's order stay each tab's own; the next tab starts with what was stored last.
 
 Tokens are per tab (sessionStorage), so a Google account added in one tab shows Reconnect in the others.
 
@@ -181,7 +181,7 @@ Mailbox management (create, rename, recolour, delete labels/folders/categories) 
 
 ### Context menus
 
-Right-click, a long press (`useLongPress`) or the Menu key / Shift+F10 (`isMenuKey`) put a `ContextMenuState` into the UI store: what the menu is for (`rows`, `mailbox`, `message` or `event`) and where it opens (`MenuPosition`: at the pointer, or below the focused element, flipping up when there's no room). `ContextMenuHost` (`src/ui/common/`) shows the mail menus (`RowMenu`, `MailboxMenu`, `MessageMenu`); `CalendarApp` shows `EventMenu`, since only it knows the placed events, and `ContactsApp` keeps its `ContactMenu` (and the sidebar its source menu) in its own state the same way. A sender's or recipient's name in the reader opens a `PersonMenu` (`usePersonMenu`). Going elsewhere (Back included) closes any of them.
+Right-click, a long press (`useLongPress`) or the Menu key / Shift+F10 (`isMenuKey`) put a `ContextMenuState` into the UI store: what the menu is for (`rows`, `mailbox`, `account`, `message` or `event`) and where it opens (`MenuPosition`: at the pointer, or below the focused element, flipping up when there's no room). `ContextMenuHost` (`src/ui/common/`) shows the mail menus (`RowMenu`, `MailboxMenu`, `AccountMenu`, `MessageMenu`); `CalendarApp` shows `EventMenu`, since only it knows the placed events, and `ContactsApp` keeps its `ContactMenu` (and the sidebar its source menu) in its own state the same way. A sender's or recipient's name in the reader opens a `PersonMenu` (`usePersonMenu`). Going elsewhere (Back included) closes any of them.
 
 - `ContextMenu` is the one component behind them: a popup at the pointer, or a bottom sheet on phones; an ARIA menu with ↑/↓, Home/End, Enter and Esc, and `data-own-keys`, so the app's shortcuts rest meanwhile. A click only counts after a press that started while the menu was open, so the finger lifting from a long press doesn't choose anything.
 - The entries reuse the toolbar's items (`mailActionItems`, `answerItems`, turned into entries by `entriesOf`), so a menu offers exactly what the toolbar does, with the same labels and rules. Rows act on the selection when the row is part of it, else on that row only. A message in the reader passes `exact`: the action is for that message, not its conversation.
@@ -203,6 +203,12 @@ Rows are native drag sources (mouse only). `dragging` in the UI store holds the 
 
 - `useHoverOpen` opens a collapsed item after a second (`HOVER_OPEN_MS`), only in the account the messages belong to. What it opened is in `openedByDrag` in the store, not saved, and gone when the drag ends. A drop moves the items above its target into `toggledNodes`, so they stay open.
 - `useDragScroll` (`src/ui/common/`) scrolls the list while the pointer is within 40 px of its top or bottom, faster towards the edge. It listens to `dragenter` too, and after every step the tree looks up what's below the pointer again: not every browser sends `dragover` while the pointer rests. It sets its own scroll position in every frame, so browsers that scroll by themselves at the edge don't add to it.
+
+### The order of the accounts
+
+The order of the stored account list is the order everywhere: whatever lists accounts goes through `useAccounts()` (or `registry.list()`) and must not sort them itself. `AccountRegistry.setOrder(ids)` changes it. Accounts it isn't told about (their provider isn't set up, or another tab added them) keep their place in the stored list, and `registerModule` puts accounts that load later where they're stored.
+
+`useAccountOrder()` (`src/ui/accounts/`) is what the UI calls, with an undo toast. In the tree an account's header is a drag source of its own (mouse only): `accountDrag` in `MailboxTree` holds it, apart from `dragging` for mail, and everything inside an account's `[data-account-section]` is one drop target. `DropLine` is sticky, so it shows even when that end of a long account is scrolled out of view. Elements that change their place in the page lose the focus, so the tree (Alt+↑/↓) and the Accounts list focus theirs again.
 
 ### Live updates
 

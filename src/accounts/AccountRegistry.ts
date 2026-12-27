@@ -61,10 +61,11 @@ export class AccountRegistry {
     this.#dormant = this.#dormant.filter(
       (account) => account.type !== module.type,
     );
-    this.#handles = [
-      ...this.#handles,
-      ...waking.flatMap((account) => this.#load(account)),
-    ];
+    this.#handles = inOrder(
+      [...this.#handles, ...waking.flatMap((account) => this.#load(account))],
+      (handle) => handle.account.id,
+      loadAccounts(this.#storage).map((account) => account.id),
+    );
     this.#emitter.emit();
   }
 
@@ -116,6 +117,15 @@ export class AccountRegistry {
     return handle;
   }
 
+  /**
+   * Puts the accounts in this order, here and in the stored list. Accounts
+   * that aren't named (not loaded, or added by another tab) keep their place.
+   */
+  setOrder(ids: readonly AccountId[]): void {
+    this.#handles = inOrder(this.#handles, (handle) => handle.account.id, ids);
+    this.#persist((accounts) => inOrder(accounts, (a) => a.id, ids));
+  }
+
   /** Signs out (revoking the token where possible) and forgets the account. */
   async remove(id: AccountId): Promise<void> {
     const handle = this.get(id);
@@ -128,7 +138,7 @@ export class AccountRegistry {
   /**
    * Takes over the stored account list after another tab changed it:
    * accounts added there appear (each tab signs in for itself), accounts
-   * removed there are forgotten here too.
+   * removed there are forgotten here too, and their order is the same.
    */
   adoptStored(): void {
     const accounts = loadAccounts(this.#storage);
@@ -139,7 +149,11 @@ export class AccountRegistry {
       (account) => !this.#modules.has(account.type),
     );
     const gone = this.#handles.filter((handle) => !kept.includes(handle));
-    if (gone.length === 0 && kept.length === this.#handles.length) return;
+    if (
+      kept.length === this.#handles.length &&
+      kept.every((handle, index) => handle === this.#handles[index])
+    )
+      return;
     this.#handles = kept;
     this.#emitter.emit();
     for (const handle of gone) void this.#forget(handle);
@@ -177,6 +191,26 @@ export class AccountRegistry {
     saveAccounts(this.#storage, change(loadAccounts(this.#storage)));
     this.#emitter.emit();
   }
+}
+
+/**
+ * `items` with those named in `ids` in that order, in the places they have
+ * together now; the others stay where they are.
+ */
+function inOrder<T>(
+  items: readonly T[],
+  idOf: (item: T) => AccountId,
+  ids: readonly AccountId[],
+): T[] {
+  const rank = new Map(ids.map((id, index) => [id, index]));
+  const rankOf = (item: T) => rank.get(idOf(item));
+  const named = items
+    .filter((item) => rankOf(item) !== undefined)
+    .sort((a, b) => (rankOf(a) ?? 0) - (rankOf(b) ?? 0));
+  let next = 0;
+  return items.map((item) =>
+    rankOf(item) === undefined ? item : (named[next++] ?? item),
+  );
 }
 
 /** An account with its session, mail provider and (if any) calendars, filters and contacts. */
