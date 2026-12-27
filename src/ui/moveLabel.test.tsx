@@ -1,5 +1,11 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FakeMailProvider } from "../providers/fake/FakeMailProvider";
 import { demoHash, renderApp } from "../test/renderApp";
 
@@ -22,7 +28,7 @@ function dataTransfer() {
 
 /** Fires a drag event with modifier keys (jsdom has no DragEvent constructor). */
 function drag(
-  type: "dragover" | "drop",
+  type: "dragover" | "dragleave" | "drop",
   element: Element,
   data: object,
   ctrlKey = false,
@@ -282,6 +288,109 @@ describe("drag and drop", () => {
     fireEvent.dragStart(selected, { dataTransfer: data });
     drag("drop", treeItem(/^Receipts/), data);
     expect(await toastText("Moved 2 messages to Receipts")).toBeInTheDocument();
+  });
+});
+
+describe("dragging over collapsed folders", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const clients = () => screen.queryByRole("treeitem", { name: /^Clients/ });
+  const social = () => screen.queryByRole("treeitem", { name: /^Social/ });
+  const pass = (ms: number) => {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  };
+
+  /** Folds Work, then starts dragging a message. */
+  async function start() {
+    const rendered = renderApp();
+    await subject("Welcome to the demo");
+    fireEvent.click(
+      treeItem(/^Work/).querySelector("[data-toggle]") ?? document.body,
+    );
+    expect(clients()).not.toBeInTheDocument();
+    const row = await option(/Packing list/);
+    const data = dataTransfer();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.dragStart(row, { dataTransfer: data });
+    return { ...rendered, row, data };
+  }
+
+  it("opens one after a second, and closes it when the drag is cancelled", async () => {
+    const { row, data } = await start();
+    drag("dragover", treeItem(/^Work/), data);
+    pass(900);
+    // Moving within the item doesn't start the time over.
+    drag("dragover", treeItem(/^Work/), data);
+    expect(clients()).not.toBeInTheDocument();
+    pass(150);
+    expect(clients()).toBeInTheDocument();
+
+    // It stays open while the drag goes on.
+    drag("dragover", treeItem(/^Receipts/), data);
+    pass(2000);
+    expect(clients()).toBeInTheDocument();
+
+    fireEvent.dragEnd(row);
+    expect(clients()).not.toBeInTheDocument();
+  });
+
+  it("starts the time over on another item, and stops it outside", async () => {
+    const { data } = await start();
+    drag("dragover", treeItem(/^Work/), data);
+    pass(700);
+    drag("dragover", treeItem(/^Receipts/), data);
+    drag("dragover", treeItem(/^Work/), data);
+    pass(700);
+    expect(clients()).not.toBeInTheDocument();
+    drag("dragleave", screen.getByRole("tree"), data);
+    pass(2000);
+    expect(clients()).not.toBeInTheDocument();
+  });
+
+  it("keeps what's above the drop's target open, and closes the others", async () => {
+    const { data } = await start();
+    // Categories can't hold mail itself, but opens too.
+    drag("dragover", treeItem(/^Categories/), data);
+    pass(1050);
+    expect(social()).toBeInTheDocument();
+    drag("dragover", treeItem(/^Work/), data);
+    pass(1050);
+    const target = treeItem(/^Clients/);
+    drag("dragover", target, data);
+    drag("drop", target, data);
+
+    expect(
+      await toastText(/^Moved 1 message to .*Clients$/),
+    ).toBeInTheDocument();
+    expect(clients()).toBeInTheDocument();
+    expect(social()).not.toBeInTheDocument();
+  });
+
+  it("closes the target itself again", async () => {
+    const { data } = await start();
+    drag("dragover", treeItem(/^Work/), data);
+    pass(1050);
+    expect(clients()).toBeInTheDocument();
+    drag("drop", treeItem(/^Work/), data);
+    expect(await toastText("Moved 1 message to Work")).toBeInTheDocument();
+    expect(clients()).not.toBeInTheDocument();
+  });
+
+  it("leaves folders open that were open before", async () => {
+    const { row, data } = await start();
+    fireEvent.dragEnd(row);
+    fireEvent.click(
+      treeItem(/^Work/).querySelector("[data-toggle]") ?? document.body,
+    );
+    fireEvent.dragStart(row, { dataTransfer: data });
+    drag("dragover", treeItem(/^Work/), data);
+    pass(1050);
+    fireEvent.dragEnd(row);
+    expect(clients()).toBeInTheDocument();
   });
 });
 

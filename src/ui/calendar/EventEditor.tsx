@@ -443,7 +443,8 @@ function Form({
           {c.files.drop}
         </div>
       )}
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-sm">
+      {/* `relative`: hidden labels are absolute, and would make the page itself scroll. */}
+      <div className="relative min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-sm">
         <div>
           <label htmlFor={ids.title} className="sr-only">
             {c.titleLabel}

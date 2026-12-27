@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   useAccountHandle,
   useAccountRegistry,
@@ -16,9 +16,13 @@ import { useT } from "../../i18n/context";
 import { mailboxTexts } from "../labels/mailboxTexts";
 import { useAsk } from "../common/useAsk";
 
+/** What the sidebar and its parts call after something was chosen. */
+type SidebarProps = Pick<MailboxTreeProps, "onNavigate">;
+
 /** Column (a): app title, account/mailbox tree and account management. */
-export function Sidebar({ onNavigate }: MailboxTreeProps) {
+export function Sidebar({ onNavigate }: SidebarProps) {
   const compose = useComposeActions();
+  const scroller = useRef<HTMLDivElement>(null);
   const t = useT();
   return (
     <nav
@@ -46,8 +50,16 @@ export function Sidebar({ onNavigate }: MailboxTreeProps) {
         </div>
       )}
       <FolderFilter />
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <MailboxTree {...(onNavigate ? { onNavigate } : {})} />
+      <div
+        ref={scroller}
+        // `relative` keeps the items' screen reader texts inside: they're
+        // absolute, and would make the page itself scroll.
+        className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain"
+      >
+        <MailboxTree
+          scroller={scroller}
+          {...(onNavigate ? { onNavigate } : {})}
+        />
         <LabelButtons {...(onNavigate ? { onNavigate } : {})} />
       </div>
       <AccountsPanel />
@@ -56,7 +68,7 @@ export function Sidebar({ onNavigate }: MailboxTreeProps) {
 }
 
 /** "New label" and "Manage labels" for the account being shown. */
-function LabelButtons({ onNavigate }: MailboxTreeProps) {
+function LabelButtons({ onNavigate }: SidebarProps) {
   const route = useRoute();
   const handle = useAccountHandle(route?.accountId);
   const setLabelDialog = useUi((state) => state.setLabelDialog);
