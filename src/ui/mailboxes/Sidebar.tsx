@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   useAccountHandle,
   useAccountRegistry,
   useAccounts,
   useMailServerAccounts,
 } from "../../accounts/context";
+import type { AccountId } from "../../core/ids";
 import { useRoute, useRouter, useUi } from "../../state/context";
+import { useAccountOrder } from "../accounts/useAccountOrder";
 import { Icon } from "../common/Icon";
+import { IconButton } from "../common/IconButton";
 import { useComposeActions } from "../composer/useComposeActions";
 import { AppSwitch } from "../layout/AppSwitch";
 import { SidebarHeader } from "../layout/SidebarHeader";
@@ -106,14 +109,41 @@ function LabelButtons({ onNavigate }: SidebarProps) {
   );
 }
 
-/** Lists accounts with "Sign out", and offers to add more. */
+/**
+ * Lists accounts with "Sign out" and, with several, buttons that change
+ * their order; offers to add more.
+ */
 function AccountsPanel() {
   const registry = useAccountRegistry();
   const accounts = useAccounts();
   const route = useRoute();
   const router = useRouter();
   const setAddAccountOpen = useUi((state) => state.setAddAccountOpen);
+  const order = useAccountOrder();
+  const several = accounts.length > 1;
   const a = useT().accounts;
+  const listRef = useRef<HTMLUListElement>(null);
+  /** The account just moved, and which way: its button keeps the focus. */
+  const moved = useRef<{ id: AccountId; step: -1 | 1 } | null>(null);
+  useLayoutEffect(() => {
+    const last = moved.current;
+    moved.current = null;
+    if (!last) return;
+    const buttons = Array.from(
+      listRef.current?.querySelectorAll<HTMLElement>("[data-account]") ?? [],
+    )
+      .find((item) => item.dataset.account === last.id)
+      ?.querySelectorAll<HTMLButtonElement>("[data-move] button");
+    if (!buttons) return;
+    // At the end of the list only the other one works.
+    const [up, down] = buttons;
+    const [same, other] = last.step === -1 ? [up, down] : [down, up];
+    (same?.disabled ? other : same)?.focus();
+  }, [accounts]);
+  const move = (id: AccountId, step: -1 | 1) => {
+    moved.current = { id, step };
+    order.moveBy(id, step);
+  };
 
   return (
     <details className="group border-t border-zinc-200 text-sm dark:border-zinc-800">
@@ -125,13 +155,19 @@ function AccountsPanel() {
           className="size-3.5 transition-transform group-open:rotate-90"
         />
       </summary>
-      <ul className="space-y-1 px-2 pb-2">
-        {accounts.map(({ account }) => (
+      <ul
+        ref={listRef}
+        className="max-h-[50dvh] space-y-1 overflow-y-auto px-2 pb-2"
+      >
+        {accounts.map(({ account }, index) => (
           <li
             key={account.id}
-            className="flex items-center gap-2 rounded-md px-2 py-1"
+            data-account={account.id}
+            className="flex flex-wrap items-center gap-x-2 rounded-md px-2 py-1"
           >
-            <span className="min-w-0 flex-1 truncate text-zinc-700 dark:text-zinc-300">
+            <span
+              className={`min-w-0 truncate text-zinc-700 dark:text-zinc-300 ${several ? "basis-full" : "flex-1"}`}
+            >
               {account.email}
             </span>
             {account.type === "imap" && (
@@ -152,6 +188,26 @@ function AccountsPanel() {
               <Icon name="log-out" className="size-3.5" />
               {a.signOut}
             </button>
+            {several && (
+              <span data-move className="ml-auto flex">
+                <IconButton
+                  label={a.moveUp}
+                  icon="chevron-up"
+                  disabled={index === 0}
+                  onClick={() => {
+                    move(account.id, -1);
+                  }}
+                />
+                <IconButton
+                  label={a.moveDown}
+                  icon="chevron-down"
+                  disabled={index === accounts.length - 1}
+                  onClick={() => {
+                    move(account.id, 1);
+                  }}
+                />
+              </span>
+            )}
           </li>
         ))}
         <li>

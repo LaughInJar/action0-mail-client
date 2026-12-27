@@ -1,6 +1,7 @@
 import {
   createContext,
   useContext,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -33,6 +34,8 @@ import {
 import { findFolded } from "../../lib/text";
 import { useMailActions } from "../actions/useMailActions";
 import { useAccountColors } from "../accounts/accountColors";
+import { useAccountOrder } from "../accounts/useAccountOrder";
+import { useCoarsePointer } from "../layout/useBreakpoint";
 import { useCurrentList } from "../messages/useCurrentList";
 import {
   ALL_INBOXES_FROM,
@@ -74,6 +77,18 @@ interface DropHighlight {
 }
 
 const DropContext = createContext<DropHighlight | null>(null);
+
+/** An account being dragged to another place, and the one it's over. */
+interface AccountDrag {
+  readonly id: AccountId;
+  readonly over: AccountId | null;
+}
+
+/** Where a dragged account would go: before or after which account. */
+const AccountDropContext = createContext<{
+  readonly at: AccountId;
+  readonly edge: "before" | "after";
+} | null>(null);
 
 /** The folder filter's text (blank when not filtering). */
 const FilterContext = createContext("");
@@ -136,6 +151,8 @@ function parentKeys(tree: HTMLElement | null, item: HTMLElement): string[] {
  * the ⋯ button on the selected one, right-click, long-press, or Shift+F10
  * and the Menu key. Mail dragged over a collapsed item opens it after a
  * while; when the drag ends it closes, unless it's above the drop's target.
+ * With several accounts their order can be changed: by dragging an
+ * account's header (mouse), with Alt+↑/↓ on it, or in its menu.
  */
 export function MailboxTree({ onNavigate, scroller }: MailboxTreeProps) {
   const accounts = useAccounts();
@@ -149,6 +166,28 @@ export function MailboxTree({ onNavigate, scroller }: MailboxTreeProps) {
   const queryClient = useQueryClient();
   const openCombined = useOpenCombined();
   const [drop, setDrop] = useState<DropHighlight | null>(null);
+  const order = useAccountOrder();
+  const [accountDrag, setAccountDrag] = useState<AccountDrag | null>(null);
+  const accountDrop = useMemo(() => {
+    if (!accountDrag?.over || accountDrag.over === accountDrag.id) return null;
+    const indexOf = (id: AccountId) =>
+      accounts.findIndex(({ account }) => account.id === id);
+    const up = indexOf(accountDrag.over) < indexOf(accountDrag.id);
+    return { at: accountDrag.over, edge: up ? "before" : "after" } as const;
+  }, [accountDrag, accounts]);
+  /** The key of the account moved with the keyboard: it keeps the focus. */
+  const movedKey = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    // An element that changes its place in the page loses the focus.
+    const key = movedKey.current;
+    movedKey.current = null;
+    if (key === null) return;
+    Array.from(
+      treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [],
+    )
+      .find((item) => item.dataset.key === key)
+      ?.focus();
+  }, [accounts]);
   // The tree is the tab stop until the focus is in it, then none is: Tab
   // and Shift+Tab leave. The open mailbox alone can't be the stop, since it
   // may be in a collapsed branch or filtered out.
@@ -163,16 +202,17 @@ export function MailboxTree({ onNavigate, scroller }: MailboxTreeProps) {
   );
 
   /**
-   * Opens the context menu of a mailbox `item`: at a pointer position,
-   * below an anchor element, or below the item itself. False if the item
-   * has no menu (account headers, All inboxes, Sent in the desktop app).
+   * Opens the context menu of a mailbox or account `item`: at a pointer
+   * position, below an anchor element, or below the item itself. False if
+   * the item has no menu (a single account, All inboxes, Sent in the
+   * desktop app).
    */
   const openMenu = (
     item: HTMLElement,
     at?: { x: number; y: number } | Element,
   ) => {
     const { accountId, mailboxId, menu } = item.dataset;
-    if (!accountId || !mailboxId || menu !== "true") return false;
+    if (!accountId || menu !== "true") return false;
     let position;
     if (at && "x" in at && !(at instanceof Element))
       position = { x: at.x, y: at.y, flipY: at.y };
@@ -184,15 +224,17 @@ export function MailboxTree({ onNavigate, scroller }: MailboxTreeProps) {
         flipY: rect.top,
       };
     }
-    store.getState().setContextMenu({
-      kind: "mailbox",
-      accountId: asAccountId(accountId),
-      mailboxId: asMailboxId(mailboxId),
-      at: position,
-    });
+    const about = { accountId: asAccountId(accountId), at: position };
+    store
+      .getState()
+      .setContextMenu(
+        mailboxId
+          ? { kind: "mailbox", mailboxId: asMailboxId(mailboxId), ...about }
+          : { kind: "account", ...about },
+      );
     return true;
   };
-  // A long press opens the menu (a mailbox's); elsewhere it's a tap.
+  // A long press opens the item's menu; without one it's a tap.
   const pressOpenedMenu = useRef(false);
   const longPress = useLongPress((target) => {
     const item = (target as HTMLElement).closest<HTMLElement>(
@@ -292,19 +334,53 @@ export function MailboxTree({ onNavigate, scroller }: MailboxTreeProps) {
     );
     return copy ? "copy" : "move";
   };
+  /**
+   * Shows where the dragged account goes when it's dropped on `target`: an
+   * account's header or anything in it. False if it can't go there.
+   */
+  const dragAccountOver = (target: EventTarget | null) => {
+    const id = (target as Element | null)?.closest<HTMLElement>(
+      "[data-account-section]",
+    )?.dataset.accountSection;
+    const over = id === undefined ? null : asAccountId(id);
+    setAccountDrag((current) =>
+      current && current.over !== over ? { ...current, over } : current,
+    );
+    return over !== null && over !== accountDrag?.id;
+  };
   const dragLeft = () => {
     hoverOpen(null);
     setDrop(null);
+    if (accountDrag) setAccountDrag({ ...accountDrag, over: null });
   };
   useDragScroll({
     scroller,
-    dragging: () => store.getState().dragging !== null,
+    dragging: () => accountDrag !== null || store.getState().dragging !== null,
     onScrolled: (x, y) => {
-      dragOver(itemAt(document.elementFromPoint(x, y)));
+      const target = document.elementFromPoint(x, y);
+      if (accountDrag) dragAccountOver(target);
+      else dragOver(itemAt(target));
     },
   });
 
+  /** Only accounts are dragged from here (their headers). */
+  const onDragStart = (event: DragEvent<HTMLDivElement>) => {
+    const item = itemAt(event.target);
+    const id = item?.dataset.accountId;
+    if (!item?.draggable || id === undefined) return;
+    event.dataTransfer.effectAllowed = "move";
+    // Firefox only starts a drag with some data set; nothing else takes this.
+    event.dataTransfer.setData("application/x-a0-account", id);
+    setAccountDrag({ id: asAccountId(id), over: null });
+  };
+
   const onDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (accountDrag) {
+      if (!dragAccountOver(event.target)) return;
+      event.dataTransfer.dropEffect = "move";
+      event.preventDefault();
+      return;
+    }
     held.current = { ctrlKey: event.ctrlKey, altKey: event.altKey };
     const effect = dragOver(itemAt(event.target));
     if (effect === undefined) return;
@@ -313,6 +389,13 @@ export function MailboxTree({ onNavigate, scroller }: MailboxTreeProps) {
   };
 
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (accountDrag) {
+      setAccountDrag(null);
+      if (!accountDrop) return;
+      event.preventDefault();
+      order.moveTo(accountDrag.id, accountDrop.at);
+      return;
+    }
     const target = dropTargetOf(itemAt(event.target));
     dragLeft();
     if (!target || target.otherAccount) return;
@@ -381,6 +464,19 @@ export function MailboxTree({ onNavigate, scroller }: MailboxTreeProps) {
     const index = items.indexOf(current);
     const expanded = current.getAttribute("aria-expanded");
     const focus = (item: HTMLElement | undefined) => item?.focus();
+    const { key, accountId, mailboxId } = current.dataset;
+    if (
+      event.altKey &&
+      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+      accountId !== undefined &&
+      mailboxId === undefined
+    ) {
+      event.preventDefault();
+      movedKey.current = key ?? null;
+      const step = event.key === "ArrowUp" ? -1 : 1;
+      if (!order.moveBy(asAccountId(accountId), step)) movedKey.current = null;
+      return;
+    }
 
     switch (event.key) {
       case "ArrowDown":
@@ -472,6 +568,10 @@ export function MailboxTree({ onNavigate, scroller }: MailboxTreeProps) {
       onPointerMove={longPress.onPointerMove}
       onPointerUp={longPress.onPointerUp}
       onPointerCancel={longPress.onPointerCancel}
+      onDragStart={onDragStart}
+      onDragEnd={() => {
+        setAccountDrag(null);
+      }}
       // Resting on a new item, some browsers send no `dragover` for it.
       onDragEnter={onDragOver}
       onDragOver={onDragOver}
@@ -488,9 +588,11 @@ export function MailboxTree({ onNavigate, scroller }: MailboxTreeProps) {
             {accounts.length >= ALL_INBOXES_FROM && (
               <CombinedBranch route={route} />
             )}
-            {accounts.map((handle) => (
-              <AccountBranch key={handle.account.id} handle={handle} />
-            ))}
+            <AccountDropContext value={accountDrop}>
+              {accounts.map((handle) => (
+                <AccountBranch key={handle.account.id} handle={handle} />
+              ))}
+            </AccountDropContext>
           </DropContext>
         </CountsContext>
       </FilterContext>
@@ -545,11 +647,13 @@ function AccountBranch({ handle }: AccountBranchProps) {
   const openedByDrag = useUi((state) => state.openedByDrag.has(key));
   const expanded = filter !== "" || !toggledNodes.has(key) || openedByDrag;
   const a = useT().accounts;
+  const several = useAccounts().length >= ALL_INBOXES_FROM;
   // Only needed to tell accounts apart in All inboxes.
-  const accounts = useAccounts();
   const colors = useAccountColors();
-  const color =
-    accounts.length >= ALL_INBOXES_FROM ? colors.get(account.id) : undefined;
+  const color = several ? colors.get(account.id) : undefined;
+  const coarse = useCoarsePointer();
+  const accountDrop = useContext(AccountDropContext);
+  const dropEdge = accountDrop?.at === account.id && accountDrop.edge;
 
   let body;
   if (!expanded) body = null;
@@ -573,17 +677,24 @@ function AccountBranch({ handle }: AccountBranchProps) {
     ));
 
   return (
-    <>
+    <div
+      role="none"
+      data-account-section={account.id}
+      className={`space-y-px rounded-md ${dropEdge ? "bg-blue-50 dark:bg-blue-500/15" : ""}`}
+    >
+      {dropEdge === "before" && <DropLine edge="before" />}
       <div
         role="treeitem"
         aria-level={1}
         aria-expanded={expanded}
         aria-selected={false}
         tabIndex={-1}
+        draggable={several && !coarse}
         data-key={key}
         data-account-id={account.id}
         data-has-children="true"
         data-selectable="false"
+        data-menu={String(several)}
         className={`${rowClass(false)} pl-2`}
       >
         <Chevron expanded={expanded} />
@@ -607,7 +718,26 @@ function AccountBranch({ handle }: AccountBranchProps) {
         )}
       </div>
       <SelectionContext value={selection}>{body}</SelectionContext>
-    </>
+      {dropEdge === "after" && <DropLine edge="after" />}
+    </div>
+  );
+}
+
+/**
+ * The line where a dragged account would go: before or after the account
+ * it's in. It stays in view while that end of a long account isn't.
+ */
+function DropLine({ edge }: { readonly edge: "before" | "after" }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-drop-edge={edge}
+      className={`pointer-events-none sticky z-10 block h-0 ${edge === "before" ? "top-0 mb-0" : "bottom-0 -mt-px"}`}
+    >
+      <span
+        className={`absolute inset-x-0 h-0.5 rounded-full bg-blue-600 dark:bg-blue-400 ${edge === "before" ? "top-0" : "bottom-0"}`}
+      />
+    </span>
   );
 }
 
