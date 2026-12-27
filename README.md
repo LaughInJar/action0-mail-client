@@ -2,6 +2,99 @@
 
 A fast, keyboard-first mail client that runs entirely in the browser. It is a static web app with no backend: it signs in with OAuth in the browser and talks to the mail provider's REST API directly. It installs like an app from the browser (see [Installing the web app](#installing-the-web-app)), and the same app also comes as a desktop app for Linux, Windows and macOS (see [Desktop app](#desktop-app)).
 
+<p>
+  <a href="docs/screenshots/inbox-light.webp">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/inbox-dark.webp" />
+      <img src="docs/screenshots/inbox-light.webp" alt="All inboxes: the folders of two accounts, the message list and an open conversation" />
+    </picture>
+  </a>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/calendar-light.webp">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/calendar-dark.webp" />
+          <img src="docs/screenshots/calendar-light.webp" alt="A week in the calendar with events in the colours of their calendars" />
+        </picture>
+      </a>
+      <br />
+      <sub><b>Calendar:</b> the calendars of every account in one week</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/composer-light.webp">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/composer-dark.webp" />
+          <img src="docs/screenshots/composer-light.webp" alt="A new mail in the composer, docked at the bottom right over the open conversation" />
+        </picture>
+      </a>
+      <br />
+      <sub><b>Writing:</b> a small window beside your mail, saved as you type</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/contacts-light.webp">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/contacts-dark.webp" />
+          <img src="docs/screenshots/contacts-light.webp" alt="The contacts of two accounts in one list, and one contact's details" />
+        </picture>
+      </a>
+      <br />
+      <sub><b>Contacts:</b> the address books of every account in one list</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/palette-light.webp">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/palette-dark.webp" />
+          <img src="docs/screenshots/palette-light.webp" alt="The command palette listing folders and actions that match what was typed" />
+        </picture>
+      </a>
+      <br />
+      <sub><b>Command palette:</b> every folder and action from one field</sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <a href="docs/screenshots/phone-list-light.webp">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/phone-list-dark.webp" />
+          <img src="docs/screenshots/phone-list-light.webp" alt="The message list on a phone" />
+        </picture>
+      </a>
+      <br />
+      <sub><b>On a phone:</b> all inboxes</sub>
+    </td>
+    <td width="33%" valign="top">
+      <a href="docs/screenshots/phone-reader-light.webp">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/phone-reader-dark.webp" />
+          <img src="docs/screenshots/phone-reader-light.webp" alt="A conversation on a phone" />
+        </picture>
+      </a>
+      <br />
+      <sub>a conversation</sub>
+    </td>
+    <td width="33%" valign="top">
+      <a href="docs/screenshots/phone-agenda-light.webp">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/phone-agenda-dark.webp" />
+          <img src="docs/screenshots/phone-agenda-light.webp" alt="The agenda on a phone" />
+        </picture>
+      </a>
+      <br />
+      <sub>the agenda</sub>
+    </td>
+  </tr>
+</table>
+
+The pictures show the demo, which needs no account: see [Quick start](#quick-start).
+
 **Status:** Gmail: reading, archive, read/unread, move, labels, stars, Trash and Spam, search, writing, attachments, live updates, unsubscribe and label management, settings and signatures, conversation view. Microsoft (Outlook.com, Microsoft 365 / Exchange Online): the same with folders, and categories as labels. Other mail servers (IMAP/SMTP: GMX, web.de, iCloud, Yahoo, Fastmail, your own server) in the desktop and Android apps. Calendar: Google and Microsoft calendars, CalDAV calendar servers (in the apps) and iCal subscriptions in one view, with answers to invitations, and creating and editing events. AI assistant: summaries, questions about mail and help writing, with your own Claude, OpenAI, Gemini, OpenRouter or local model, or your ChatGPT plan in the apps. Filters and automatic replies for Gmail, Microsoft and mail servers with Sieve. Contacts: Google Contacts, Outlook contacts and CardDAV address books (in the apps), viewed and edited in one place, with groups, vCard import and export, and finding duplicates.
 
 - Three columns: accounts and folders, message list, message. On tablets the folders move into a drawer; on phones you see one pane at a time and the back button works.

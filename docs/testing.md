@@ -9,6 +9,7 @@ action0 is tested at four levels: pure functions, provider adapters against mock
 - [Patterns and pitfalls](#patterns-and-pitfalls)
 - [Rust tests](#rust-tests)
 - [Manual checks in headless Chrome](#manual-checks-in-headless-chrome)
+- [README screenshots](#readme-screenshots)
 - [CI](#ci)
 
 Setting up a development environment is covered in [development.md](development.md).
@@ -398,3 +399,17 @@ cargo test --locked
 `npm run check` runs the Node steps in CI's order, and its build creates the `dist/` the Rust steps need. A format failure is fixed with `npm run format` (it covers Markdown too) or `cargo fmt`. A UI test that passes locally but times out on CI usually needs one of the fixes under [Patterns and pitfalls](#patterns-and-pitfalls).
 
 Release builds run in a separate workflow, `.github/workflows/release.yml`; see [releasing.md](releasing.md).
+
+## README screenshots
+
+The pictures in the [README](../README.md) are in `docs/screenshots/`, each light and dark (GitHub shows the one that fits the reader's theme). `scripts/screenshots.js` takes them from the demo, so nobody's mail is in them. Take new ones when the interface they show has changed visibly:
+
+```bash
+npm install --no-save puppeteer-core # not a dependency; the next npm install removes it
+npm run dev                          # in another terminal
+node scripts/screenshots.js          # or only some: node scripts/screenshots.js calendar palette
+```
+
+- The script opens the demo in a fresh profile each time, in English, with conversation view on, at the same moment (Wednesday, 14 October 2026, 10:12), so new pictures match the old ones. `CHROME` names another browser than `/usr/bin/google-chrome-stable`.
+- What a picture shows is a scene in `SCENES`: the window size and the way there from the start. A new one also needs its `<picture>` in the README.
+- Look at the pictures before committing them, and only commit those that changed for a reason: each one stays in the repository's history.

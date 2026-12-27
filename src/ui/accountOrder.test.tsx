@@ -152,7 +152,12 @@ describe("the order of the accounts", () => {
       services.registry.setOrder([DEMO_WORK_ACCOUNT.id, DEMO_ACCOUNT.id]);
     });
     await user.keyboard("c");
-    const from = await screen.findByRole("combobox", { name: "From" });
+    // The composer loads on first use.
+    const from = await screen.findByRole(
+      "combobox",
+      { name: "From" },
+      { timeout: 5000 },
+    );
     const options = within(from)
       .getAllByRole("option")
       .map((option) => option.textContent);
