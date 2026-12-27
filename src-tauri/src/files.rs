@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use tauri::ipc::{InvokeBody, Request};
+use tauri::ipc::Request;
 use tauri::{AppHandle, Manager, Runtime};
 
 /// The cache folder for handed-over files.
@@ -28,12 +28,10 @@ pub struct Written {
     pub mime_type: String,
 }
 
-/// Writes a request's raw body (the name in `x-a0-name`, the type in
+/// Writes the bytes of a request (`body.rs`; the name in `x-a0-name`, the type in
 /// `x-a0-type`, both percent-encoded) to a folder of its own in the cache.
 pub fn write<R: Runtime>(app: &AppHandle<R>, request: &Request<'_>) -> Result<Written, String> {
-    let InvokeBody::Raw(bytes) = request.body() else {
-        return Err("No file came.".into());
-    };
+    let bytes = crate::body::bytes(request)?;
     let header = |name: &str| {
         request
             .headers()

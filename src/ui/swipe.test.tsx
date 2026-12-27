@@ -259,7 +259,8 @@ describe("what a swipe means in a list", () => {
     await swipe(row, 240);
     const sheet = await screen.findByRole("dialog", { name: /Snooze/ });
     expect(services.uiStore.getState().snoozeMenu?.keys).toEqual([key]);
-    expect(within(sheet).getAllByRole("menuitem").length).toBeGreaterThan(2);
+    // Tomorrow and "Pick date & time…": on Sunday evenings there are no others.
+    expect(within(sheet).getAllByRole("menuitem").length).toBeGreaterThan(1);
     await user.keyboard("{Escape}");
 
     act(() => {

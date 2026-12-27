@@ -67,6 +67,10 @@ Commands only the Android app registers:
 | `mobile_set_theme`               | Status and navigation bar icons, and the window background below the page, follow the theme         |
 | `mobile_print`                   | Prints the page through Android's print service (`print`; its dialog also saves a PDF)              |
 
+### Bytes from the UI
+
+Android's web view can't read a request's body, so Tauri's payloads are always JSON there: bytes passed to `invoke` would arrive as an array of numbers, slowly (25 MB took 8 seconds). `android.ts` therefore wraps `invoke` in `withBase64Bodies()` (`common.ts`): bytes go as `{ base64 }`, everything else as it is. `body::bytes()` (`body.rs`) reads them for `net_fetch`, `caldav_request`, `imap_send`, `imap_append` and the file commands. Use that wrapped `invoke` and `body::bytes()` for every new command that takes bytes. Answers aren't affected: they arrive as raw bytes.
+
 ## The Kotlin plugin
 
 `src-tauri/plugins/action0/` is a Tauri plugin crate whose `android/` folder is a Gradle library (namespace `app.action0.plugin`, Play services auth, `androidx.browser`, WorkManager). `src/lib.rs` is the Rust API the app calls it through (`Action0Ext::action0()`, then `google_authorize`, `auth_tab`, `vault_key`, …, each a `run_mobile_plugin` call); on other platforms the plugin does nothing.

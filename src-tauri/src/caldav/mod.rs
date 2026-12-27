@@ -36,7 +36,7 @@ use base64::engine::general_purpose::STANDARD;
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use tauri::State;
-use tauri::ipc::{InvokeBody, Request, Response};
+use tauri::ipc::{Request, Response};
 
 use crate::imap::tls::{self, Seen};
 use crate::imap::{Imap, MailServerError, ServerRole};
@@ -628,7 +628,7 @@ pub async fn caldav_forget_certificate(
     caldav.forget_certificate(&key)
 }
 
-/// One request to a calendar server: the body is the raw invoke payload,
+/// One request to a calendar server: the body is the invoke payload,
 /// the rest is in the [`REQUEST_HEADER`]; the answer is framed like
 /// `net_fetch`'s, with the final URL in its metadata.
 #[tauri::command]
@@ -643,10 +643,7 @@ pub async fn caldav_request(
         .and_then(|value| value.to_str().ok())
         .ok_or_else(|| MailServerError::server("The request header is missing."))?;
     let meta = parse_meta(header)?;
-    let body = match request.body() {
-        InvokeBody::Raw(bytes) => bytes.clone(),
-        InvokeBody::Json(_) => Vec::new(),
-    };
+    let body = crate::body::bytes(&request).map_err(MailServerError::server)?;
     let (work, abort) = futures::future::abortable(caldav.request(&imap, &meta, body));
     caldav
         .running

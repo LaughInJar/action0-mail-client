@@ -1,10 +1,10 @@
 //! Network requests for the UI, made here instead of in the web view:
-//! CORS doesn't apply, and bodies cross the bridge as raw bytes (no JSON
-//! number arrays), so 25 MB attachments are fine.
+//! CORS doesn't apply, and bodies cross the bridge as raw bytes, on Android
+//! as base64 (no JSON number arrays), so 25 MB attachments are fine.
 //!
-//! The UI sends the body as the raw invoke payload and the rest of the
-//! request in the `x-a0-request` header (percent-encoded JSON). The answer
-//! is `[u32 big-endian meta length][meta JSON][body]`.
+//! The UI sends the body as the invoke payload (see `body.rs`) and the rest
+//! of the request in the `x-a0-request` header (percent-encoded JSON). The
+//! answer is `[u32 big-endian meta length][meta JSON][body]`.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -13,7 +13,7 @@ use std::time::Duration;
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use tauri::State;
-use tauri::ipc::{InvokeBody, Request, Response};
+use tauri::ipc::{Request, Response};
 
 /// Header that carries the request's metadata.
 pub const REQUEST_HEADER: &str = "x-a0-request";
@@ -139,10 +139,7 @@ pub async fn net_fetch(
         .and_then(|value| value.to_str().ok())
         .ok_or_else(|| "The request header is missing.".to_string())?;
     let meta = parse_meta(header)?;
-    let body = match request.body() {
-        InvokeBody::Raw(bytes) => bytes.clone(),
-        InvokeBody::Json(_) => Vec::new(),
-    };
+    let body = crate::body::bytes(&request)?;
 
     let method = reqwest::Method::from_bytes(meta.method.as_bytes())
         .map_err(|_| "Bad method.".to_string())?;

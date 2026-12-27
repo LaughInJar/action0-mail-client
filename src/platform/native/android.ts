@@ -18,10 +18,11 @@ import {
   asError,
   catchLinks,
   fileRequest,
-  invoke,
+  invoke as plainInvoke,
   linkFollower,
   startVault,
   waiting,
+  withBase64Bodies,
   type NativeStart,
 } from "./common";
 import { createNativeAiBackend } from "./ai";
@@ -29,6 +30,9 @@ import { createNativeCaldavBridge } from "./caldav";
 import { createNativeSieveBridge } from "./sieve";
 import { createNativeImapBridge } from "./imap";
 import { createNativeFetch } from "./nativeFetch";
+
+/** Bytes arrive only as base64 on Android. */
+const invoke = withBase64Bodies(plainInvoke);
 
 /** Where new releases are announced (the APK is on the release page). */
 const LATEST_RELEASE =

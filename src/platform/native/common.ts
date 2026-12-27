@@ -38,6 +38,37 @@ export const invoke: Invoke = (command, args, options) =>
     options?.headers ? { headers: options.headers } : undefined,
   );
 
+/**
+ * An `invoke` whose raw bytes go as `{ base64 }`: on Android the web view
+ * can't pass bytes to the native side (see `src-tauri/src/body.rs`).
+ */
+export function withBase64Bodies(invoke: Invoke): Invoke {
+  return async (command, args, options) =>
+    invoke(
+      command,
+      args instanceof ArrayBuffer || ArrayBuffer.isView(args)
+        ? { base64: await base64Of(args) }
+        : args,
+      options,
+    );
+}
+
+/** Read by the browser in the background: big files don't hold up the app. */
+function base64Of(bytes: ArrayBuffer | Uint8Array): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      // `data:application/octet-stream;base64,…`
+      const url = reader.result as string;
+      resolve(url.slice(url.indexOf(",") + 1));
+    };
+    reader.onerror = () => {
+      reject(reader.error ?? new Error("The content couldn't be read."));
+    };
+    reader.readAsDataURL(new Blob([bytes as BlobPart]));
+  });
+}
+
 /** What a command failed with (often just a text) as an `Error`. */
 export function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
