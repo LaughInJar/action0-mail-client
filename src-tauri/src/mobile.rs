@@ -107,8 +107,8 @@ async fn with_file(
     .map_err(|e| e.to_string())
 }
 
-/// Opens a file (raw body; name and type in `x-a0-name`, `x-a0-type`) with
-/// another app.
+/// Opens a file (its bytes are the body, see `body.rs`; name and type in
+/// `x-a0-name`, `x-a0-type`) with another app.
 #[tauri::command]
 pub async fn mobile_open_file(app: AppHandle, request: Request<'_>) -> Result<(), String> {
     with_file(&app, &request, |side, file| {

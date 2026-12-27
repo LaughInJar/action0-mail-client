@@ -3,6 +3,7 @@
 
 mod ai;
 mod background;
+mod body;
 pub mod caldav;
 mod files;
 pub mod imap;

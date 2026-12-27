@@ -114,7 +114,7 @@ use futures::future::BoxFuture;
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tauri::ipc::{InvokeBody, Request};
+use tauri::ipc::Request;
 use tauri::{AppHandle, State};
 use tokio::sync::oneshot;
 
@@ -672,7 +672,7 @@ async fn renew_at(
         })
 }
 
-/// Reads a raw-body request's arguments from the [`REQUEST_HEADER`].
+/// Reads the arguments of a request whose body is bytes from the [`REQUEST_HEADER`].
 pub fn header_json<T: DeserializeOwned>(request: &Request<'_>) -> Result<T, MailServerError> {
     let header = request
         .headers()
@@ -686,12 +686,9 @@ pub fn header_json<T: DeserializeOwned>(request: &Request<'_>) -> Result<T, Mail
         .map_err(|error| MailServerError::server(format!("Bad request header: {error}")))
 }
 
-/// A raw-body request's body.
-pub fn raw_body(request: &Request<'_>) -> Vec<u8> {
-    match request.body() {
-        InvokeBody::Raw(bytes) => bytes.clone(),
-        InvokeBody::Json(_) => Vec::new(),
-    }
+/// The bytes of such a request; an error if they didn't arrive.
+pub fn raw_body(request: &Request<'_>) -> Result<Vec<u8>, MailServerError> {
+    crate::body::bytes(request).map_err(MailServerError::server)
 }
 
 /// Looks up an address's server settings.
@@ -801,7 +798,7 @@ pub async fn imap_send(request: Request<'_>, imap: State<'_, Imap>) -> Result<()
         from: meta.from,
         to: meta.to,
     };
-    imap.send(&meta.key, &envelope, &raw_body(&request)).await
+    imap.send(&meta.key, &envelope, &raw_body(&request)?).await
 }
 
 /// One mail operation of `bridge.ts`'s `ImapCalls` (`name`), with its request.
@@ -846,7 +843,7 @@ pub async fn imap_append(
         &meta.key,
         &meta.mailbox_id,
         &meta.flags,
-        raw_body(&request),
+        raw_body(&request)?,
     )
     .await?;
     Ok(Appended { id })
