@@ -349,6 +349,8 @@ export interface UiState extends selection.SelectionState {
   /** Sticky toasts another one covers; they come back after it, newest first. */
   readonly waitingToasts: readonly Toast[];
   readonly dragging: DragState | null;
+  /** Tree nodes opened by holding a drag over them; they close when it ends. */
+  readonly openedByDrag: ReadonlySet<string>;
   readonly picker: PickerState | null;
   readonly confirm: ConfirmState | null;
   /** The Add account dialog is open. */
@@ -438,6 +440,8 @@ export interface UiActions {
   /** Hides the toast with this id (if it is still the current one). */
   readonly dismissToast: (id: number) => void;
   readonly setDragging: (dragging: DragState | null) => void;
+  /** Opens a tree node until the drag ends. */
+  readonly openForDrag: (key: string) => void;
   readonly setPicker: (picker: PickerState | null) => void;
   readonly setConfirm: (confirm: ConfirmState | null) => void;
   readonly setAddAccountOpen: (open: boolean) => void;
@@ -663,6 +667,7 @@ export function createUiStore(storage: Storage | undefined): UiStore {
           toast: null,
           waitingToasts: [],
           dragging: null,
+          openedByDrag: new Set(),
           picker: null,
           confirm: null,
           addAccountOpen: false,
@@ -807,7 +812,14 @@ export function createUiStore(storage: Storage | undefined): UiStore {
             );
           },
           setDragging: (dragging) => {
-            set({ dragging });
+            set({ dragging, openedByDrag: new Set() });
+          },
+          openForDrag: (key) => {
+            set((s) =>
+              s.dragging
+                ? { openedByDrag: new Set(s.openedByDrag).add(key) }
+                : {},
+            );
           },
           setPicker: (picker) => {
             set({ picker });

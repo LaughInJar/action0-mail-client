@@ -230,7 +230,12 @@ describe("Focused Inbox", () => {
     const rendered = await start();
     const { user } = rendered;
     await user.click(screen.getByRole("button", { name: "Settings" }));
-    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    // Loaded on first use, which can take a while.
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name: "Settings" },
+      { timeout: 5000 },
+    );
     const group = within(dialog).getByRole("group", { name: "Focused Inbox" });
     const rules = await within(group).findByRole("list", {
       name: "Senders always sorted",

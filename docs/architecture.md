@@ -197,6 +197,13 @@ Right-click, a long press (`useLongPress`) or the Menu key / Shift+F10 (`isMenuK
 - `MailActions.leavesList()` tells from the same prediction as the action itself whether the row leaves the list. Then it slides out, closes up and the action runs; otherwise it springs back and the action runs at once. A row that's still there afterwards comes back.
 - Several selected rows, a second finger, a long press and `pointercancel` end a swipe.
 
+### Dragging mail into the tree
+
+Rows are native drag sources (mouse only). `dragging` in the UI store holds the dragged rows, because `dragover` handlers can't read the drag's data; `MailboxTree` works out from it where a drop may go.
+
+- `useHoverOpen` opens a collapsed item after a second (`HOVER_OPEN_MS`), only in the account the messages belong to. What it opened is in `openedByDrag` in the store, not saved, and gone when the drag ends. A drop moves the items above its target into `toggledNodes`, so they stay open.
+- `useDragScroll` (`src/ui/common/`) scrolls the list while the pointer is within 40 px of its top or bottom, faster towards the edge. It listens to `dragenter` too, and after every step the tree looks up what's below the pointer again: not every browser sends `dragover` while the pointer rests. It sets its own scroll position in every frame, so browsers that scroll by themselves at the edge don't add to it.
+
 ### Live updates
 
 `useMailSync` (`src/ui/sync/`) checks every account every 60 s while the app is in front, every 5 minutes in the background, and right away when the tab comes back, the network returns or the desktop app asks (`onPollRequest`). For each account, `createMailSync()` (`src/data/sync.ts`) calls `provider.changesSince(token)` (Gmail's history API, Graph's delta queries) and applies the change set to every cached list of that account: rows update, new mail is inserted by date, removed mail goes away, open searches refetch, counts refresh. Nothing reloads, nothing jumps; the list offers "↑ N new messages" when you're scrolled down. New unread Inbox mail is reported as arrivals, which become desktop notifications while the app isn't in front. Sync pauses while the app's own changes are on their way, so it never brings back a row that just left; if one started or finished while the answer was on its way (`changesMade`), the answer may be from before it, and the check is repeated (three times at most, then the next check takes over from the same token). `onChecked` tells listeners about every check that got through; the Android app passes on what's on screen that way, so its background check doesn't notify about it.

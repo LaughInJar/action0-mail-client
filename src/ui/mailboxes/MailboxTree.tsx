@@ -7,6 +7,7 @@ import {
   type DragEvent,
   type KeyboardEvent,
   type MouseEvent,
+  type RefObject,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAccounts, useAuthStatus } from "../../accounts/context";
@@ -45,7 +46,9 @@ import { focusViews, isFocusView, isSplit } from "../../core/focus";
 import { useFocusSetting } from "../messages/useFocusedInbox";
 import { mailboxIcon, ROLE_ICONS } from "./mailboxIcon";
 import { wantsAppMenu } from "../common/menuPosition";
+import { useDragScroll } from "../common/useDragScroll";
 import { useLongPress } from "../messages/useLongPress";
+import { useHoverOpen } from "./useHoverOpen";
 import {
   badgeCount,
   buildMailboxTree,
@@ -99,6 +102,28 @@ const total = (counts: ReadonlyMap<AccountId, number>) =>
 export interface MailboxTreeProps {
   /** Called after a mailbox was chosen (e.g. to close the drawer). */
   readonly onNavigate?: () => void;
+  /** What the tree scrolls in: dragging mail to its edges scrolls it. */
+  readonly scroller: RefObject<HTMLElement | null>;
+}
+
+/** The keys that decide whether a drop only adds a label. */
+type DragKeys = Pick<DragEvent, "ctrlKey" | "altKey">;
+
+/** The keys of the tree items above `item`, the nearest first. */
+function parentKeys(tree: HTMLElement | null, item: HTMLElement): string[] {
+  const parents = new Map(
+    Array.from(
+      tree?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [],
+      ({ dataset }) => [dataset.key, dataset.parentKey],
+    ),
+  );
+  const keys: string[] = [];
+  let key = item.dataset.parentKey;
+  while (key !== undefined) {
+    keys.push(key);
+    key = parents.get(key);
+  }
+  return keys;
 }
 
 /**
@@ -109,9 +134,10 @@ export interface MailboxTreeProps {
  * While the folder filter has text, only matches and their parents show,
  * all expanded. The user's own labels have a menu (rename, colour, ...):
  * the ⋯ button on the selected one, right-click, long-press, or Shift+F10
- * and the Menu key.
+ * and the Menu key. Mail dragged over a collapsed item opens it after a
+ * while; when the drag ends it closes, unless it's above the drop's target.
  */
-export function MailboxTree({ onNavigate }: MailboxTreeProps) {
+export function MailboxTree({ onNavigate, scroller }: MailboxTreeProps) {
   const accounts = useAccounts();
   const route = useRoute();
   const router = useRouter();
@@ -176,10 +202,7 @@ export function MailboxTree({ onNavigate }: MailboxTreeProps) {
   });
 
   /** The mailbox under a drag, if the dragged messages may go there. */
-  const dropTargetOf = (target: EventTarget) => {
-    const item = (target as HTMLElement).closest<HTMLElement>(
-      '[role="treeitem"]',
-    );
+  const dropTargetOf = (item: HTMLElement | null) => {
     const dragging = store.getState().dragging;
     if (!item || !dragging) return undefined;
     const {
@@ -210,6 +233,7 @@ export function MailboxTree({ onNavigate }: MailboxTreeProps) {
       .find((handle) => handle.account.id === accountId)
       ?.provider.capabilities.mailboxKinds.includes("folder");
     return {
+      item,
       key,
       role,
       mailboxId: asMailboxId(mailboxId),
@@ -225,46 +249,79 @@ export function MailboxTree({ onNavigate }: MailboxTreeProps) {
   // Ctrl (Linux/Windows) or Alt/Option (macOS) while dropping: only add the
   // label. Spam and Trash aren't labels, so there it always moves.
   const wantsCopy = (
-    event: DragEvent,
+    held: DragKeys,
     target: { readonly role: string | undefined; readonly category: boolean },
   ) =>
     target.category ||
-    ((event.ctrlKey || event.altKey) &&
+    ((held.ctrlKey || held.altKey) &&
       actions.canLabel &&
       target.role !== "trash" &&
       target.role !== "junk");
 
-  const onDragOver = (event: DragEvent<HTMLDivElement>) => {
-    const target = dropTargetOf(event.target);
+  const itemAt = (target: EventTarget | null) =>
+    (target as HTMLElement | null)?.closest<HTMLElement>('[role="treeitem"]') ??
+    null;
+  const hoverOpen = useHoverOpen();
+  /** Keys held at the last `dragover`: scrolling below the pointer has none. */
+  const held = useRef<DragKeys>({ ctrlKey: false, altKey: false });
+
+  /**
+   * Shows where a drop on `item` goes, and opens it after a while if it's
+   * collapsed. What the drop would do, or undefined if it can't.
+   */
+  const dragOver = (item: HTMLElement | null) => {
+    hoverOpen(item);
+    const target = dropTargetOf(item);
     if (!target) {
       setDrop(null);
-      return;
+      return undefined;
     }
     if (target.otherAccount) {
-      event.dataTransfer.dropEffect = "none";
       setDrop((current) =>
         current?.key === target.key && current.otherAccount === true
           ? current
           : { key: target.key, copy: false, otherAccount: true },
       );
-      return;
+      return "none";
     }
-    event.preventDefault();
-    const copy = wantsCopy(event, target);
-    event.dataTransfer.dropEffect = copy ? "copy" : "move";
+    const copy = wantsCopy(held.current, target);
     setDrop((current) =>
       current?.key === target.key && current.copy === copy
         ? current
         : { key: target.key, copy, category: target.category },
     );
+    return copy ? "copy" : "move";
+  };
+  const dragLeft = () => {
+    hoverOpen(null);
+    setDrop(null);
+  };
+  useDragScroll({
+    scroller,
+    dragging: () => store.getState().dragging !== null,
+    onScrolled: (x, y) => {
+      dragOver(itemAt(document.elementFromPoint(x, y)));
+    },
+  });
+
+  const onDragOver = (event: DragEvent<HTMLDivElement>) => {
+    held.current = { ctrlKey: event.ctrlKey, altKey: event.altKey };
+    const effect = dragOver(itemAt(event.target));
+    if (effect === undefined) return;
+    event.dataTransfer.dropEffect = effect;
+    if (effect !== "none") event.preventDefault();
   };
 
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
-    const target = dropTargetOf(event.target);
-    setDrop(null);
+    const target = dropTargetOf(itemAt(event.target));
+    dragLeft();
     if (!target || target.otherAccount) return;
     event.preventDefault();
-    store.getState().setDragging(null);
+    // What's above the target stays open, to show where the mail went.
+    const { openedByDrag, setDragging } = store.getState();
+    for (const key of parentKeys(treeRef.current, target.item))
+      if (openedByDrag.has(key)) toggleNode(key);
+    setDragging(null);
     if (wantsCopy(event, target))
       actions.setLabels([target.mailboxId], [], target.keys);
     else actions.moveTo(target.mailboxId, target.keys);
@@ -415,10 +472,12 @@ export function MailboxTree({ onNavigate }: MailboxTreeProps) {
       onPointerMove={longPress.onPointerMove}
       onPointerUp={longPress.onPointerUp}
       onPointerCancel={longPress.onPointerCancel}
+      // Resting on a new item, some browsers send no `dragover` for it.
+      onDragEnter={onDragOver}
       onDragOver={onDragOver}
       onDragLeave={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null))
-          setDrop(null);
+          dragLeft();
       }}
       onDrop={onDrop}
       className="space-y-px px-2 py-2 focus:outline-none"
@@ -483,7 +542,8 @@ function AccountBranch({ handle }: AccountBranchProps) {
   }, [route, account.id, mailboxes, split]);
   const toggledNodes = useUi((state) => state.toggledNodes);
   const key = `account:${account.id}`;
-  const expanded = filter !== "" || !toggledNodes.has(key);
+  const openedByDrag = useUi((state) => state.openedByDrag.has(key));
+  const expanded = filter !== "" || !toggledNodes.has(key) || openedByDrag;
   const a = useT().accounts;
   // Only needed to tell accounts apart in All inboxes.
   const accounts = useAccounts();
@@ -521,6 +581,7 @@ function AccountBranch({ handle }: AccountBranchProps) {
         aria-selected={false}
         tabIndex={-1}
         data-key={key}
+        data-account-id={account.id}
         data-has-children="true"
         data-selectable="false"
         className={`${rowClass(false)} pl-2`}
@@ -711,10 +772,13 @@ function MailboxBranch({
   const toggledNodes = useUi((state) => state.toggledNodes);
   const filter = useContext(FilterContext);
   const key = `${accountId}/${mailbox.id}`;
+  const openedByDrag = useUi((state) => state.openedByDrag.has(key));
   const hasChildren = children.length > 0;
   const expanded =
     hasChildren &&
-    (filter !== "" || expandedByDefault(mailbox) !== toggledNodes.has(key));
+    (filter !== "" ||
+      openedByDrag ||
+      expandedByDefault(mailbox) !== toggledNodes.has(key));
   const selected = selectedId === mailbox.id;
   const badge = badgeCount(mailbox);
   const drop = useContext(DropContext);

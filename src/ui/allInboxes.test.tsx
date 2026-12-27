@@ -201,6 +201,32 @@ describe("All inboxes", () => {
     expect(await toastText("Moved 1 message to Projects")).toBeInTheDocument();
   });
 
+  it("opens only the message's own account under a drag", async () => {
+    await start();
+    const row = await option(/Re: Planning for next quarter/);
+    await screen.findByRole("treeitem", { name: /^Projects/ });
+    const accounts = [
+      treeItem(/^demo@example\.com/),
+      treeItem(/^demo@work\.example/),
+    ] as const;
+    for (const item of accounts) fireEvent.click(item);
+    const data = dataTransfer();
+    fireEvent.dragStart(row, { dataTransfer: data });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      for (const item of accounts) {
+        drag("dragover", item, data);
+        act(() => {
+          vi.advanceTimersByTime(1100);
+        });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(accounts[0]).toHaveAttribute("aria-expanded", "false");
+    expect(accounts[1]).toHaveAttribute("aria-expanded", "true");
+  });
+
   it("searches every Inbox, or everywhere", async () => {
     const { user } = await start();
     await user.type(
